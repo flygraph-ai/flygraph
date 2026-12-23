@@ -32,7 +32,7 @@ flygraph/
 │   │   ├── Cargo.toml
 │   │   └── src/
 │   │       └── lib.rs         # façade: 11 ops + observers (as_of, kinds_of, …)
-│   └── flygraph-door/         # or flygraph-cli
+│   └── flygraph-cli/
 │       ├── Cargo.toml         # [[bin]] name = "graph"
 │       └── src/
 │           ├── main.rs

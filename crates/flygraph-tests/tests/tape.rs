@@ -7,9 +7,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flygraph_tests::oracle::{
-    LEAN_PAYLOAD_CEILING, LogEvent, MAX_EVENT_ID, MAX_PAYLOAD, Op, Outcome, Reason, Record, Reject,
-    Store, active_claims, active_edges, active_nodes, as_of, bytes_hex, check, decode_record,
-    encode_record, genesis, genesis_event, kinds_of, op_size, render_outcome, replay, write_event,
+    EdgeView, LEAN_PAYLOAD_CEILING, LogEvent, MAX_EVENT_ID, MAX_PAYLOAD, NodeView, Op, Outcome,
+    Reason, Record, Reject, Store, active_claims, active_edges, active_nodes, as_of, bytes_hex,
+    check, decode_record, encode_record, genesis, genesis_event, kinds_of, op_size, render_outcome,
+    replay, write_event,
 };
 
 struct Rng {
@@ -667,10 +668,13 @@ fn pick_claim(store: &Store, rng: &mut Rng) -> Option<u64> {
 fn pick_candidate(store: &Store, rng: &mut Rng) -> Option<Op> {
     match rng.usize(12) {
         0 => Some(Op::AddKind {
-            kind: format!("r{}", rng.next() % 50),
+            kind: format!("r{}é", rng.next() % 50),
         }),
         1 => pick_kind(store, rng).map(|kind| Op::RetireKind { kind }),
-        2 => pick_kind(store, rng).map(|kind| Op::CreateNode { kind, value: None }),
+        2 => pick_kind(store, rng).map(|kind| Op::CreateNode {
+            kind,
+            value: Some("café".to_string()),
+        }),
         3 => pick_label_node(store, rng),
         4 => pick_node(store, rng).map(|node| Op::RetireNode { node }),
         5 => pick_create_edge(store, rng),
@@ -1211,13 +1215,25 @@ fn build_r8trace(lean: &Path) -> Result<PathBuf, String> {
     Ok(binary)
 }
 
+fn lean_version_ok(lean: &Path) -> bool {
+    match Command::new(lean).arg("--version").output() {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).contains("4.37.1"),
+        Err(_) => false,
+    }
+}
+
 fn r8trace_bin() -> Option<PathBuf> {
     static BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
     BIN.get_or_init(|| match lean_on_path() {
-        Some(lean) => match build_r8trace(&lean) {
-            Ok(path) => Some(path),
-            Err(err) => panic!("{err}"),
-        },
+        Some(lean) => {
+            if require_lean() && !lean_version_ok(&lean) {
+                panic!("lean version");
+            }
+            match build_r8trace(&lean) {
+                Ok(path) => Some(path),
+                Err(err) => panic!("{err}"),
+            }
+        }
         None => {
             if require_lean() {
                 panic!("lean");
@@ -1253,8 +1269,12 @@ fn run_r8trace(bin: &Path, input: &str) -> (i32, String) {
         std::process::id(),
         id
     ));
-    if let Ok(mut file) = File::create(&path) {
-        let _ = file.write_all(input.as_bytes());
+    let mut file = match File::create(&path) {
+        Ok(file) => file,
+        Err(_) => panic!("temp"),
+    };
+    if file.write_all(input.as_bytes()).is_err() {
+        panic!("write");
     }
     let output = Command::new(bin).arg(&path).output();
     let _ = fs::remove_file(&path);
@@ -1280,10 +1300,11 @@ fn oracle_render_logs(logs: &[Vec<LogEvent>]) -> String {
 }
 
 fn trace_cases() -> usize {
-    match env::var("FLYGRAPH_TRACE_CASES") {
+    let parsed = match env::var("FLYGRAPH_TRACE_CASES") {
         Ok(value) => value.parse::<usize>().unwrap_or(1000),
         Err(_) => 1000,
-    }
+    };
+    if parsed < 1000 { 1000 } else { parsed }
 }
 
 fn collect_diff_logs(count: usize) -> Vec<Vec<LogEvent>> {
@@ -1388,4 +1409,259 @@ fn lean_required_flag_without_hiding_oracle() {
     }
     let outcome: Outcome = replay(&[genesis_event(0)]);
     assert!(outcome.fault.is_none());
+}
+
+#[test]
+fn rejection_precedence_pairs() {
+    let exhausted = Store::with_last(MAX_EVENT_ID, 10);
+    assert_eq!(
+        check(
+            &exhausted,
+            9,
+            &Op::AddKind {
+                kind: "k".to_string()
+            }
+        ),
+        Some(Reject::IdsExhausted)
+    );
+    let (mut log, mut store) = seeded_graph(3);
+    store = push_op(&mut log, store, 10, Op::RetireNode { node: 4 });
+    assert_eq!(
+        check(
+            &store,
+            11,
+            &Op::CreateEdge {
+                src: 99,
+                dst: 4,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointUnknown)
+    );
+    store = push_op(
+        &mut log,
+        store,
+        11,
+        Op::AcquireClaim {
+            node: 5,
+            holder: "h".to_string(),
+            expires_at: 40,
+        },
+    );
+    assert_eq!(
+        check(
+            &store,
+            12,
+            &Op::AcquireClaim {
+                node: 5,
+                holder: "other".to_string(),
+                expires_at: 12
+            }
+        ),
+        Some(Reject::ExpiryNotFuture)
+    );
+    let claim = store.last_id();
+    assert_eq!(
+        check(
+            &store,
+            40,
+            &Op::TransferClaim {
+                old: claim,
+                holder: "n".to_string(),
+                expires_at: 40
+            }
+        ),
+        Some(Reject::ClaimExpired)
+    );
+    assert_eq!(
+        check(
+            &store,
+            20,
+            &Op::TransferClaim {
+                old: claim,
+                holder: "n".to_string(),
+                expires_at: 20
+            }
+        ),
+        Some(Reject::ExpiryNotFuture)
+    );
+}
+
+#[test]
+fn node_held_expires_at_boundary() {
+    let (mut log, mut store) = seeded_graph(4);
+    store = push_op(
+        &mut log,
+        store,
+        10,
+        Op::AcquireClaim {
+            node: 4,
+            holder: "h".to_string(),
+            expires_at: 20,
+        },
+    );
+    assert_eq!(
+        check(
+            &store,
+            19,
+            &Op::AcquireClaim {
+                node: 4,
+                holder: "other".to_string(),
+                expires_at: 30
+            }
+        ),
+        Some(Reject::NodeHeld)
+    );
+    assert_eq!(
+        check(
+            &store,
+            20,
+            &Op::AcquireClaim {
+                node: 4,
+                holder: "other".to_string(),
+                expires_at: 30
+            }
+        ),
+        None
+    );
+}
+
+#[test]
+fn replay_fault_order_and_low_seq() {
+    let undecodable_first = vec![LogEvent {
+        seq: 1,
+        timestamp: 0,
+        payload: vec![0x00],
+    }];
+    assert_fault(&undecodable_first, Reason::Undecodable);
+    let (mut log, _) = start_log(1);
+    log.push(LogEvent {
+        seq: 1,
+        timestamp: 2,
+        payload: encode_record(&Record::Op(Op::AddKind {
+            kind: "n".to_string(),
+        })),
+    });
+    assert_fault(&log, Reason::WrongSeq);
+}
+
+fn labeled_observer_store() -> (Vec<LogEvent>, Store) {
+    let (mut log, mut store) = seeded_graph(5);
+    store = push_op(
+        &mut log,
+        store,
+        10,
+        Op::AddKind {
+            kind: "gone".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        11,
+        Op::RetireKind {
+            kind: "gone".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        12,
+        Op::LabelNode {
+            node: 4,
+            kind: "n".to_string(),
+            value: Some("latest".to_string()),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        13,
+        Op::AddKind {
+            kind: "rel".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        14,
+        Op::LabelEdge {
+            edge: 6,
+            kind: "rel".to_string(),
+        },
+    );
+    (log, store)
+}
+
+fn assert_live_graph(store: &Store) {
+    assert_eq!(
+        kinds_of(store),
+        vec!["n".to_string(), "e".to_string(), "rel".to_string()]
+    );
+    assert_eq!(
+        active_nodes(store),
+        vec![
+            NodeView {
+                node: 4,
+                kind: "n".to_string(),
+                value: Some("latest".to_string()),
+            },
+            NodeView {
+                node: 5,
+                kind: "n".to_string(),
+                value: Some("v".to_string()),
+            },
+        ]
+    );
+    assert_eq!(
+        active_edges(store),
+        vec![EdgeView {
+            edge: 6,
+            src: 4,
+            dst: 5,
+            kind: "rel".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn observers_match_exact_live_sets() {
+    let (mut log, mut store) = labeled_observer_store();
+    assert_live_graph(&store);
+    store = push_op(
+        &mut log,
+        store,
+        15,
+        Op::AcquireClaim {
+            node: 4,
+            holder: "h".to_string(),
+            expires_at: 30,
+        },
+    );
+    let claim = store.last_id();
+    assert_eq!(active_claims(&store, 29).len(), 1);
+    assert_eq!(active_claims(&store, 29)[0].claim, claim);
+    assert!(active_claims(&store, 30).is_empty());
+    check_observers(&log);
+    store = push_op(&mut log, store, 16, Op::RetireNode { node: 5 });
+    assert!(active_edges(&store).is_empty());
+    assert_eq!(active_nodes(&store).len(), 1);
+    assert_eq!(active_claims(&store, 16).len(), 1);
+    store = push_op(&mut log, store, 17, Op::RetireClaim { claim });
+    assert!(active_claims(&store, 17).is_empty());
+}
+
+#[test]
+fn non_ascii_kind_roundtrip() {
+    let (mut log, store) = start_log(1);
+    let store = push_op(
+        &mut log,
+        store,
+        2,
+        Op::AddKind {
+            kind: "café".to_string(),
+        },
+    );
+    assert_eq!(kinds_of(&store), vec!["café".to_string()]);
+    let _ = assert_replay_ok(&log);
 }

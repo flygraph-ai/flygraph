@@ -230,6 +230,38 @@ fn file_open_roundtrip() {
     }
 }
 
+#[test]
+fn file_open_halt_offset_includes_header() {
+    let mut file = encode_file(&[vec![genesis_event()]]);
+    let frame_len = encode_frame(&[genesis_event()]).len();
+    file.extend_from_slice(&[0u8; 8]);
+    match open_file(&file) {
+        Ok(Opened::Halted {
+            batches,
+            offset,
+            damage,
+        }) => {
+            assert_eq!(batches.len(), 1);
+            assert_eq!(offset, HEADER_LEN + frame_len);
+            assert_eq!(damage, Damage::BadLengthChecksum);
+        }
+        _ => panic!("halt"),
+    }
+}
+
+#[test]
+fn file_open_refuses_first_seq_other_than_one() {
+    let header = encode_header_v(FORMAT_VERSION, 2);
+    match decode_header(&header) {
+        Ok((seq, rest)) => {
+            assert_eq!(seq, 2);
+            assert!(rest.is_empty());
+        }
+        Err(_) => panic!("decode"),
+    }
+    assert_eq!(open_file(&header), Err(HeaderError::CorruptHeader));
+}
+
 fn assert_record(bytes: &[u8], record: Record) {
     assert_eq!(encode_record(&record), bytes);
     assert_eq!(decode_record(bytes), Some(record));
@@ -357,6 +389,11 @@ fn payload_refusals() {
     assert_eq!(decode_record(&trailing), None);
     assert_eq!(decode_record(&hex("1101000000ff")), None);
     assert_eq!(decode_record(&hex("13010000006b02")), None);
+    assert_eq!(decode_record(&hex("13010000006b020100000076")), None);
+    assert_eq!(
+        decode_record(&hex("140300000000000000010000006b020100000076")),
+        None
+    );
     assert_eq!(decode_record(&hex("1503000000")), None);
     let huge = vec![0x10; MAX_PAYLOAD + 1];
     assert_eq!(decode_record(&huge), None);

@@ -1,2 +1,5 @@
 /target/
 .flygraph/
+__pycache__/
+*.pyc
+

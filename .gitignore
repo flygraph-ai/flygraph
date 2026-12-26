@@ -2,4 +2,6 @@
 .flygraph/
 __pycache__/
 *.pyc
+*.olean
+*.ilean
 

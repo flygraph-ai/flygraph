@@ -9,4 +9,6 @@ publish = false
 [lints]
 workspace = true
 
-[dependencies]
+[dev-dependencies]
+flygraph-spec = { path = "../flygraph-spec", version = "0.0.0" }
+proptest = "1.6.0"

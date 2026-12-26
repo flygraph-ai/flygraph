@@ -30,7 +30,13 @@ flygraph/
     │   ├── Cargo.toml
     │   └── src/
     │       ├── lib.rs
-    │       └── codec.rs
+    │       ├── codec.rs
+    │       ├── crc.rs
+    │       ├── frame.rs
+    │       ├── header.rs
+    │       ├── ids.rs
+    │       ├── op.rs
+    │       └── wire.rs
     ├── flygraph-store/
     │   ├── Cargo.toml
     │   └── src/
@@ -55,5 +61,8 @@ flygraph/
         │   └── oracle.rs
         └── tests/
             ├── codec_golden.rs
+            ├── spec_cover.rs
+            ├── spec_diff.rs
+            ├── spec_prop.rs
             └── tape.rs
 ```

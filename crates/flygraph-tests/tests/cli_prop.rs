@@ -72,7 +72,7 @@ fn run(dir: &Path, args: &[&str]) -> std::process::Output {
     command.env("FLYGRAPH_NOW", "10");
     match command.output() {
         Ok(output) => output,
-        Err(_) => panic!("spawn"),
+        Err(_) => panic!("spawn {}", flygraph_bin().display()),
     }
 }
 

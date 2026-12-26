@@ -67,6 +67,8 @@ flygraph/
     │       ├── fail.rs
     │       ├── json.rs
     │       └── run.rs
+    │   └── tests/
+    │       └── cli_bin.rs
     └── flygraph-tests/
         ├── Cargo.toml
         ├── src/

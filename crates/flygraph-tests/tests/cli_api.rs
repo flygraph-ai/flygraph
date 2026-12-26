@@ -85,7 +85,7 @@ fn run_env(dir: &Path, args: &[&str], now: Option<&str>) -> Output {
     }
     match command.output() {
         Ok(output) => output,
-        Err(_) => panic!("spawn"),
+        Err(_) => panic!("spawn {}", flygraph_bin().display()),
     }
 }
 
@@ -96,7 +96,7 @@ fn run_cwd(cwd: &Path, args: &[&str]) -> Output {
     command.env("FLYGRAPH_NOW", "10");
     match command.output() {
         Ok(output) => output,
-        Err(_) => panic!("spawn"),
+        Err(_) => panic!("spawn {}", flygraph_bin().display()),
     }
 }
 
@@ -603,7 +603,7 @@ fn now_flag_overrides_env() {
     command.env("FLYGRAPH_NOW", "10");
     let output = match command.output() {
         Ok(output) => output,
-        Err(_) => panic!("spawn"),
+        Err(_) => panic!("spawn {}", flygraph_bin().display()),
     };
     assert_ok(&output);
     if !stdout_text(&output).contains("\"lastTime\":42") {

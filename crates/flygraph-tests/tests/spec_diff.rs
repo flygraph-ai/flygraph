@@ -447,6 +447,21 @@ fn payload_refusals_match_oracle() {
 }
 
 #[test]
+fn encode_record_refuses_payloads_over_max() {
+    let over = Record::Op(Op::AddKind {
+        kind: "a".repeat(MAX_PAYLOAD),
+    });
+    assert_eq!(encode_record(&over), Err(CodecError::TooLarge));
+    let at_limit = Record::Op(Op::AddKind {
+        kind: "a".repeat(MAX_PAYLOAD - 5),
+    });
+    match encode_record(&at_limit) {
+        Ok(bytes) => assert_eq!(bytes.len(), MAX_PAYLOAD),
+        Err(_) => panic!("limit"),
+    }
+}
+
+#[test]
 fn op_size_matches_oracle() {
     for record in all_records() {
         match record {

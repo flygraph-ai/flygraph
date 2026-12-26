@@ -1,3 +1,4 @@
+```
 flygraph/
 ├── AGENTS.md
 ├── Cargo.toml
@@ -63,3 +64,4 @@ flygraph/
             ├── spec_diff.rs
             ├── spec_prop.rs
             └── tape.rs
+```

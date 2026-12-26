@@ -183,6 +183,13 @@ jobs:
           export PATH="/tmp/lean-4.37.1-linux/bin:$PATH"
           export LEAN_PATH="$PWD/spec/lean"
           lean .github/lean_axiom_audit.lean
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: cargo test lean differential
+        env:
+          FLYGRAPH_REQUIRE_LEAN: "1"
+        run: cargo test --locked -p flygraph-tests
 
   verify:
     runs-on: ubuntu-latest

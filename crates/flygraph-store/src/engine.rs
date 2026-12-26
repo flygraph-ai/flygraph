@@ -2,7 +2,7 @@ use crate::error::StoreError;
 use crate::lock;
 use crate::{LOCK_NAME, LOG_NAME};
 use flygraph_spec::{
-    FrameRead, HEADER_LEN, Header, HeaderError, LogEvent, decode_header, encode_frame,
+    Damage, FrameRead, HEADER_LEN, Header, HeaderError, LogEvent, decode_header, encode_frame,
     encode_header, log_header, read_frame,
 };
 use std::fs::{self, File, OpenOptions};
@@ -15,6 +15,7 @@ pub struct Store {
     header: Header,
     frames: Vec<Vec<LogEvent>>,
     len: u64,
+    halt: Option<(u64, Damage)>,
     writable: bool,
 }
 
@@ -28,8 +29,9 @@ enum Scan {
         valid: usize,
     },
     Corrupt {
+        frames: Vec<Vec<LogEvent>>,
         offset: usize,
-        damage: flygraph_spec::Damage,
+        damage: Damage,
     },
 }
 
@@ -55,6 +57,9 @@ impl Store {
     }
 
     pub fn append(&mut self, events: &[LogEvent]) -> Result<(), StoreError> {
+        if let Some((offset, damage)) = self.halt {
+            return Err(StoreError::Corrupt { offset, damage });
+        }
         if !self.writable {
             return Err(StoreError::ReadOnly);
         }
@@ -83,6 +88,10 @@ impl Store {
 
     pub fn header(&self) -> Header {
         self.header
+    }
+
+    pub fn halt(&self) -> Option<(u64, Damage)> {
+        self.halt
     }
 
     pub fn len(&self) -> u64 {
@@ -138,7 +147,7 @@ fn read_all(file: &mut File) -> Result<Vec<u8>, StoreError> {
 
 fn init_empty(dir: &Path, mut log: File, lock: File, writable: bool) -> Result<Store, StoreError> {
     if !writable {
-        return Err(StoreError::Header(HeaderError::CorruptHeader));
+        return Err(StoreError::CorruptHeader);
     }
     let header = log_header();
     let bytes = encode_header(header);
@@ -153,6 +162,7 @@ fn init_empty(dir: &Path, mut log: File, lock: File, writable: bool) -> Result<S
         header,
         frames: Vec::new(),
         len: HEADER_LEN as u64,
+        halt: None,
         writable,
     })
 }
@@ -164,19 +174,40 @@ fn load_existing(
     writable: bool,
     bytes: &[u8],
 ) -> Result<Store, StoreError> {
-    let (header, rest) = decode_header(bytes).map_err(StoreError::Header)?;
-    if header != log_header() {
-        return Err(StoreError::Header(HeaderError::CorruptHeader));
-    }
-    match scan_frames(rest) {
-        Scan::Clean { frames, valid } => ready(log, lock, header, frames, valid, writable),
+    let header = decode_store_header(bytes)?;
+    match scan_frames(&bytes[HEADER_LEN..]) {
+        Scan::Clean { frames, valid } => ready(log, lock, header, frames, valid, None, writable),
         Scan::Torn { frames, valid } => {
             recover_torn(dir, log, lock, header, frames, valid, writable)
         }
-        Scan::Corrupt { offset, damage } => Err(StoreError::Corrupt {
-            offset: (HEADER_LEN + offset) as u64,
+        Scan::Corrupt {
+            frames,
+            offset,
             damage,
-        }),
+        } => ready(
+            log,
+            lock,
+            header,
+            frames,
+            offset,
+            Some(((HEADER_LEN + offset) as u64, damage)),
+            false,
+        ),
+    }
+}
+
+fn decode_store_header(bytes: &[u8]) -> Result<Header, StoreError> {
+    let (header, _) = decode_header(bytes).map_err(map_header)?;
+    if header.first_seq != 1 {
+        return Err(StoreError::CorruptHeader);
+    }
+    Ok(header)
+}
+
+fn map_header(error: HeaderError) -> StoreError {
+    match error {
+        HeaderError::CorruptHeader => StoreError::CorruptHeader,
+        HeaderError::BadVersion => StoreError::BadVersion,
     }
 }
 
@@ -186,6 +217,7 @@ fn ready(
     header: Header,
     frames: Vec<Vec<LogEvent>>,
     valid: usize,
+    halt: Option<(u64, Damage)>,
     writable: bool,
 ) -> Result<Store, StoreError> {
     Ok(Store {
@@ -194,6 +226,7 @@ fn ready(
         header,
         frames,
         len: (HEADER_LEN + valid) as u64,
+        halt,
         writable,
     })
 }
@@ -216,7 +249,7 @@ fn recover_torn(
     log.sync_all()
         .map_err(|source| StoreError::io("sync torn", source))?;
     sync_dir(dir)?;
-    ready(log, lock, header, frames, valid, writable)
+    ready(log, lock, header, frames, valid, None, writable)
 }
 
 fn scan_frames(bytes: &[u8]) -> Scan {
@@ -238,7 +271,11 @@ fn scan_frames(bytes: &[u8]) -> Scan {
                 };
             }
             FrameRead::Corrupt(damage) => {
-                return Scan::Corrupt { offset, damage };
+                return Scan::Corrupt {
+                    frames,
+                    offset,
+                    damage,
+                };
             }
             FrameRead::Got { events, rest: next } => {
                 offset += rest.len() - next.len();
@@ -277,13 +314,16 @@ fn write_frame(log: &mut File, offset: u64, frame: &[u8]) -> Result<(), StoreErr
     Ok(())
 }
 
+#[cfg(unix)]
 fn sync_dir(dir: &Path) -> Result<(), StoreError> {
-    match File::open(dir) {
-        Ok(file) => file
-            .sync_all()
-            .map_err(|source| StoreError::io("sync dir", source)),
-        Err(_) => Ok(()),
-    }
+    let file = File::open(dir).map_err(|source| StoreError::io("open dir", source))?;
+    file.sync_all()
+        .map_err(|source| StoreError::io("sync dir", source))
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
+    Ok(())
 }
 
 pub fn log_path(dir: &Path) -> PathBuf {

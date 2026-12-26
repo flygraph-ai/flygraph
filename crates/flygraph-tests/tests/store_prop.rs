@@ -6,13 +6,18 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
 fn temp_dir() -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("flygraph-store-prop-{}-{}", std::process::id(), id));
+    let dir = std::env::temp_dir().join(format!(
+        "flygraph-store-prop-{}-{}-{:?}",
+        std::process::id(),
+        id,
+        thread::current().id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     dir
 }
@@ -207,11 +212,20 @@ proptest! {
             return Ok(());
         }
         match Store::open(&dir) {
-            Err(StoreError::Corrupt { .. } | StoreError::Header(_)) => {}
-            Ok(_) => {
-                cleanup(&dir);
-                prop_assert!(false);
+            Ok(store) => {
+                prop_assert!(store.halt().is_some());
+                drop(store);
+                let kept = match fs::read(log_path(&dir)) {
+                    Ok(bytes) => bytes,
+                    Err(_) => {
+                        cleanup(&dir);
+                        prop_assert!(false);
+                        return Ok(());
+                    }
+                };
+                prop_assert_eq!(kept, bytes);
             }
+            Err(StoreError::CorruptHeader | StoreError::BadVersion) => {}
             Err(_) => {
                 cleanup(&dir);
                 prop_assert!(false);

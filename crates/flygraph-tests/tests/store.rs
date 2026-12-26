@@ -1,5 +1,5 @@
 use flygraph_spec::{
-    Damage, FrameError, HEADER_LEN, HeaderError, LEGACY_MAGIC, LogEvent, MAX_FRAME_LEN,
+    Damage, FrameError, HEADER_LEN, Header, LEGACY_MAGIC, LogEvent, MAX_FRAME_LEN, crc32c,
     encode_frame, encode_header, encode_header_version, log_header,
 };
 use flygraph_store::{Store, StoreError, log_path};
@@ -16,7 +16,12 @@ static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
 fn temp_dir() -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("flygraph-store-{}-{}", std::process::id(), id));
+    let dir = std::env::temp_dir().join(format!(
+        "flygraph-store-{}-{}-{:?}",
+        std::process::id(),
+        id,
+        thread::current().id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     dir
 }
@@ -54,6 +59,16 @@ fn framed(events: &[LogEvent]) -> Vec<u8> {
         Ok(bytes) => bytes,
         Err(_) => panic!("frame"),
     }
+}
+
+fn seal_frame(body: &[u8]) -> Vec<u8> {
+    let len = body.len() as u32;
+    let mut out = Vec::new();
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&crc32c(&len.to_le_bytes()).to_le_bytes());
+    out.extend_from_slice(body);
+    out.extend_from_slice(&crc32c(body).to_le_bytes());
+    out
 }
 
 fn open_store(dir: &Path) -> Store {
@@ -107,6 +122,15 @@ fn oracle_batches(frames: &[Vec<LogEvent>]) -> Vec<Vec<oracle::LogEvent>> {
         .collect()
 }
 
+fn map_damage(damage: Damage) -> oracle::Damage {
+    match damage {
+        Damage::BadLengthChecksum => oracle::Damage::BadLengthChecksum,
+        Damage::BadLength => oracle::Damage::BadLength,
+        Damage::BadChecksum => oracle::Damage::BadChecksum,
+        Damage::BadBody => oracle::Damage::BadBody,
+    }
+}
+
 fn assert_ready(bytes: &[u8], frames: &[Vec<LogEvent>]) {
     match oracle::open_file(bytes) {
         Ok(Opened::Ready { batches, kept }) => {
@@ -117,8 +141,42 @@ fn assert_ready(bytes: &[u8], frames: &[Vec<LogEvent>]) {
     }
 }
 
+fn assert_halt(dir: &Path, prefix: &[Vec<LogEvent>], damage: Damage) {
+    let before = read_log(dir);
+    let store = open_store(dir);
+    assert_eq!(store.frames(), prefix);
+    match store.halt() {
+        Some((offset, got)) => {
+            assert_eq!(got, damage);
+            match oracle::open_file(&before) {
+                Ok(Opened::Halted {
+                    batches,
+                    offset: oracle_offset,
+                    damage: oracle_damage,
+                }) => {
+                    assert_eq!(batches, oracle_batches(prefix));
+                    assert_eq!(offset, oracle_offset as u64);
+                    assert_eq!(map_damage(got), oracle_damage);
+                }
+                _ => panic!("oracle halt"),
+            }
+        }
+        None => panic!("halt"),
+    }
+    drop(store);
+    assert_eq!(read_log(dir), before);
+}
+
 fn max_single_payload() -> usize {
     MAX_FRAME_LEN - 24
+}
+
+fn seeded(dir: &Path) -> Vec<u8> {
+    {
+        let mut store = open_store(dir);
+        append(&mut store, &[genesis()]);
+    }
+    read_log(dir)
 }
 
 #[test]
@@ -129,6 +187,7 @@ fn create_open_reopen_roundtrip() {
         assert!(store.is_empty());
         assert_eq!(store.last_seq(), 0);
         assert_eq!(store.header(), log_header());
+        assert_eq!(store.halt(), None);
         append(&mut store, &[genesis()]);
         append(&mut store, &[add_kind()]);
         assert_eq!(store.frames(), &[vec![genesis()], vec![add_kind()]]);
@@ -138,6 +197,7 @@ fn create_open_reopen_roundtrip() {
     }
     let store = open_store(&dir);
     assert_eq!(store.frames(), &[vec![genesis()], vec![add_kind()]]);
+    assert_eq!(store.halt(), None);
     let bytes = read_log(&dir);
     assert_ready(&bytes, store.frames());
     cleanup(&dir);
@@ -187,11 +247,7 @@ fn sequence_mismatch_is_refused() {
 #[test]
 fn torn_eof_cuts_truncate_to_last_frame() {
     let dir = temp_dir();
-    {
-        let mut store = open_store(&dir);
-        append(&mut store, &[genesis()]);
-    }
-    let prefix = read_log(&dir);
+    let prefix = seeded(&dir);
     let torn = framed(&[add_kind()]);
     let mut cut = 1;
     while cut < torn.len() {
@@ -199,6 +255,7 @@ fn torn_eof_cuts_truncate_to_last_frame() {
         append_log(&dir, &torn[..cut]);
         let store = open_store(&dir);
         assert_eq!(store.frames(), &[vec![genesis()]]);
+        assert_eq!(store.halt(), None);
         drop(store);
         let kept = read_log(&dir);
         assert_eq!(kept, prefix);
@@ -226,14 +283,28 @@ fn torn_header_prefix_on_empty_log_is_corrupt() {
     }
     write_log(&dir, &encode_header(log_header())[..16]);
     match Store::open(&dir) {
-        Err(StoreError::Header(HeaderError::CorruptHeader)) => {}
+        Err(StoreError::CorruptHeader) => {}
         _ => panic!("short header"),
     }
     cleanup(&dir);
 }
 
 #[test]
-fn mid_log_crc_corruption_halts() {
+fn first_seq_other_than_one_is_corrupt_header() {
+    let dir = temp_dir();
+    {
+        let _store = open_store(&dir);
+    }
+    write_log(&dir, &encode_header(Header { first_seq: 2 }));
+    match Store::open(&dir) {
+        Err(StoreError::CorruptHeader) => {}
+        _ => panic!("first seq"),
+    }
+    cleanup(&dir);
+}
+
+#[test]
+fn mid_log_crc_corruption_keeps_prefix() {
     let dir = temp_dir();
     {
         let mut store = open_store(&dir);
@@ -241,27 +312,65 @@ fn mid_log_crc_corruption_halts() {
         append(&mut store, &[add_kind()]);
     }
     let mut bytes = read_log(&dir);
-    let offset = HEADER_LEN + 8;
-    bytes[offset] ^= 0xFF;
+    let first_len = framed(&[genesis()]).len();
+    bytes[HEADER_LEN + first_len + 8] ^= 0xFF;
     write_log(&dir, &bytes);
-    match Store::open(&dir) {
-        Err(StoreError::Corrupt {
-            offset: 32,
-            damage: Damage::BadChecksum,
-        }) => {}
-        Err(StoreError::Corrupt { damage, .. }) => {
-            assert_eq!(damage, Damage::BadChecksum);
-        }
-        _ => panic!("crc"),
+    assert_halt(&dir, &[vec![genesis()]], Damage::BadChecksum);
+    cleanup(&dir);
+}
+
+#[test]
+fn intact_damage_at_eof_halts_without_truncate() {
+    let dir = temp_dir();
+    let prefix_bytes = seeded(&dir);
+    let prefix = [vec![genesis()]];
+
+    write_log(&dir, &prefix_bytes);
+    append_log(&dir, &[0u8; 8]);
+    assert_halt(&dir, &prefix, Damage::BadLengthChecksum);
+
+    write_log(&dir, &prefix_bytes);
+    let mut bad_len = Vec::new();
+    bad_len.extend_from_slice(&3u32.to_le_bytes());
+    bad_len.extend_from_slice(&crc32c(&3u32.to_le_bytes()).to_le_bytes());
+    append_log(&dir, &bad_len);
+    assert_halt(&dir, &prefix, Damage::BadLength);
+
+    write_log(&dir, &prefix_bytes);
+    let mut bad_crc = framed(&[add_kind()]);
+    let last = bad_crc.len() - 1;
+    bad_crc[last] ^= 0xFF;
+    append_log(&dir, &bad_crc);
+    assert_halt(&dir, &prefix, Damage::BadChecksum);
+
+    write_log(&dir, &prefix_bytes);
+    append_log(&dir, &seal_frame(&[0, 0, 0, 0]));
+    assert_halt(&dir, &prefix, Damage::BadBody);
+
+    cleanup(&dir);
+}
+
+#[test]
+fn halt_refuses_append_and_keeps_file() {
+    let dir = temp_dir();
+    let prefix_bytes = seeded(&dir);
+    append_log(&dir, &[0u8; 8]);
+    let before = read_log(&dir);
+    let mut store = open_store(&dir);
+    match store.halt() {
+        Some((_, Damage::BadLengthChecksum)) => {}
+        _ => panic!("halt"),
     }
-    assert_eq!(read_log(&dir), bytes);
-    match oracle::open_file(&bytes) {
-        Ok(Opened::Halted {
-            damage: oracle::Damage::BadChecksum,
+    match store.append(&[add_kind()]) {
+        Err(StoreError::Corrupt {
+            damage: Damage::BadLengthChecksum,
             ..
         }) => {}
-        _ => panic!("oracle crc"),
+        _ => panic!("append halt"),
     }
+    drop(store);
+    assert_eq!(read_log(&dir), before);
+    assert_ne!(before, prefix_bytes);
     cleanup(&dir);
 }
 
@@ -275,32 +384,14 @@ fn bad_magic_and_unsupported_version_refuse() {
     bad_magic[..8].copy_from_slice(&LEGACY_MAGIC);
     write_log(&dir, &bad_magic);
     match Store::open(&dir) {
-        Err(StoreError::Header(HeaderError::CorruptHeader)) => {}
+        Err(StoreError::CorruptHeader) => {}
         _ => panic!("magic"),
     }
     let bad_version = encode_header_version(2, log_header());
     write_log(&dir, &bad_version);
     match Store::open(&dir) {
-        Err(StoreError::Header(HeaderError::BadVersion)) => {}
+        Err(StoreError::BadVersion) => {}
         _ => panic!("version"),
-    }
-    cleanup(&dir);
-}
-
-#[test]
-fn zero_tail_bytes_are_damage() {
-    let dir = temp_dir();
-    {
-        let mut store = open_store(&dir);
-        append(&mut store, &[genesis()]);
-    }
-    append_log(&dir, &[0u8; 8]);
-    match Store::open(&dir) {
-        Err(StoreError::Corrupt {
-            damage: Damage::BadLengthChecksum,
-            ..
-        }) => {}
-        _ => panic!("zeros"),
     }
     cleanup(&dir);
 }
@@ -412,9 +503,15 @@ fn errors_implement_display_and_error() {
     let locked = StoreError::Locked;
     assert_eq!(locked.to_string(), "locked");
     let _: &dyn std::error::Error = &locked;
-    let header = StoreError::Header(HeaderError::BadVersion);
-    assert_eq!(header.to_string(), "badVersion");
-    let _: &dyn std::error::Error = &header;
+    let version = StoreError::BadVersion;
+    assert_eq!(version.to_string(), "badVersion");
+    let _: &dyn std::error::Error = &version;
+    let halt = StoreError::Corrupt {
+        offset: 32,
+        damage: Damage::BadChecksum,
+    };
+    assert_eq!(halt.to_string(), "badChecksum at 32");
+    let _: &dyn std::error::Error = &halt;
 }
 
 #[test]

@@ -10,7 +10,7 @@ publish = false
 workspace = true
 
 [dev-dependencies]
-flygraph-spec = { path = "../flygraph-spec", version = "0.0.0" }
-flygraph-store = { path = "../flygraph-store", version = "0.0.0" }
-flygraph-core = { path = "../flygraph-core", version = "0.0.0" }
+flygraph-spec = { path = "../flygraph-spec", version = "1.0.0" }
+flygraph-store = { path = "../flygraph-store", version = "1.0.0" }
+flygraph-core = { path = "../flygraph-core", version = "1.0.0" }
 proptest = "1.6.0"

@@ -59,14 +59,14 @@ flygraph/
     │       └── state.rs
     ├── flygraph-cli/
     │   ├── Cargo.toml
-    │   └── src/
-    │       ├── main.rs
-    │       ├── args.rs
-    │       ├── clock.rs
-    │       ├── emit.rs
-    │       ├── fail.rs
-    │       ├── json.rs
-    │       └── run.rs
+    │   ├── src/
+    │   │   ├── main.rs
+    │   │   ├── args.rs
+    │   │   ├── clock.rs
+    │   │   ├── emit.rs
+    │   │   ├── fail.rs
+    │   │   ├── json.rs
+    │   │   └── run.rs
     │   └── tests/
     │       └── cli_bin.rs
     └── flygraph-tests/

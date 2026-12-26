@@ -1,44 +1,59 @@
 ```
 flygraph/
-├── Cargo.toml                 # [workspace] members
+├── AGENTS.md
+├── Cargo.toml
 ├── Cargo.lock
+├── DIRECTORY.md
+├── LICENSE
 ├── README.md
-├── directory.md
+├── clippy.toml
+├── deny.toml
+├── .gitignore
+├── .github/
+│   ├── zero_comments.py
+│   └── workflows/
+│       └── ci.yml
 ├── spec/
 │   ├── CONTRACT.md
 │   ├── lean-toolchain
-│   ├── lakefile.toml
 │   └── lean/
+│       ├── Frame.lean
 │       ├── R1Rules.lean
 │       ├── R2Facts.lean
 │       ├── R3Codec.lean
 │       ├── R4Replay.lean
-│       └── R7Header.lean
-├── crates/
-│   ├── flygraph-spec/
-│   │   ├── Cargo.toml
-│   │   └── src/
-│   │       ├── lib.rs         # Op, Reject, ids, tags
-│   │       └── codec.rs       # R3 encode/decode only
-│   ├── flygraph-store/
-│   │   ├── Cargo.toml
-│   │   └── src/
-│   │       ├── lib.rs         # pub use engine::Engine
-│   │       ├── engine.rs      # open, write, recover
-│   │       ├── frame.rs
-│   │       ├── header.rs
-│   │       └── lock.rs
-│   ├── flygraph-core/
-│   │   ├── Cargo.toml
-│   │   └── src/
-│   │       └── lib.rs         # façade: 11 ops + observers (as_of, kinds_of, …)
-│   └── flygraph-cli/
-│       ├── Cargo.toml         # [[bin]] name = "graph"
-│       └── src/
-│           ├── main.rs
-│           └── clock.rs
-├── tests/
-│   ├── codec_golden.rs        # Lean bytes ≡ spec::codec
-│   └── tape.rs                # oracle / Lean exe vs store
-└── benches/
+│       ├── R7Header.lean
+│       ├── R8Trace.lean
+│       └── Observers.lean
+└── crates/
+    ├── flygraph-spec/
+    │   ├── Cargo.toml
+    │   └── src/
+    │       ├── lib.rs
+    │       └── codec.rs
+    ├── flygraph-store/
+    │   ├── Cargo.toml
+    │   └── src/
+    │       ├── lib.rs
+    │       ├── engine.rs
+    │       ├── frame.rs
+    │       ├── header.rs
+    │       └── lock.rs
+    ├── flygraph-core/
+    │   ├── Cargo.toml
+    │   └── src/
+    │       └── lib.rs
+    ├── flygraph-cli/
+    │   ├── Cargo.toml
+    │   └── src/
+    │       ├── main.rs
+    │       └── clock.rs
+    └── flygraph-tests/
+        ├── Cargo.toml
+        ├── src/
+        │   ├── lib.rs
+        │   └── oracle.rs
+        └── tests/
+            ├── codec_golden.rs
+            └── tape.rs
 ```

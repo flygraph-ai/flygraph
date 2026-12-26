@@ -1,0 +1,13 @@
+[package]
+name = "flygraph-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flygraph-spec = { path = "../flygraph-spec", version = "0.0.0" }
+flygraph-store = { path = "../flygraph-store", version = "0.0.0" }

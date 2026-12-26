@@ -1,0 +1,661 @@
+use flygraph_core::{FixedClock, Graph, LogEvent, Op, Record, encode_record};
+use flygraph_spec::{encode_frame, encode_header_version, log_header};
+use flygraph_store::{Store, log_path};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new() -> Self {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("flygraph-cli-{}-{}", std::process::id(), id));
+        let _ = fs::remove_dir_all(&path);
+        if fs::create_dir_all(&path).is_err() {
+            panic!("temp dir");
+        }
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn store(&self) -> PathBuf {
+        self.path.join("store")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn bin_name() -> &'static str {
+    if cfg!(windows) {
+        "flygraph.exe"
+    } else {
+        "flygraph"
+    }
+}
+
+fn flygraph_bin() -> PathBuf {
+    if let Some(path) = option_env!("CARGO_BIN_EXE_flygraph") {
+        let candidate = PathBuf::from(path);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Ok(mut dir) = std::env::current_exe() {
+        while dir.pop() {
+            let candidate = dir.join(bin_name());
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    let mut fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    fallback.pop();
+    fallback.pop();
+    fallback.push("target");
+    fallback.push("debug");
+    fallback.push(bin_name());
+    fallback
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    run_env(dir, args, None)
+}
+
+fn run_env(dir: &Path, args: &[&str], now: Option<&str>) -> Output {
+    let mut command = Command::new(flygraph_bin());
+    command.arg("--dir").arg(dir);
+    command.args(args);
+    command.env("FLYGRAPH_NOW", "10");
+    if let Some(value) = now {
+        command.env("FLYGRAPH_NOW", value);
+    }
+    match command.output() {
+        Ok(output) => output,
+        Err(_) => panic!("spawn"),
+    }
+}
+
+fn run_cwd(cwd: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(flygraph_bin());
+    command.current_dir(cwd);
+    command.args(args);
+    command.env("FLYGRAPH_NOW", "10");
+    match command.output() {
+        Ok(output) => output,
+        Err(_) => panic!("spawn"),
+    }
+}
+
+fn stdout_text(output: &Output) -> String {
+    match String::from_utf8(output.stdout.clone()) {
+        Ok(text) => text,
+        Err(_) => panic!("stdout utf8"),
+    }
+}
+
+fn stderr_text(output: &Output) -> String {
+    match String::from_utf8(output.stderr.clone()) {
+        Ok(text) => text,
+        Err(_) => panic!("stderr utf8"),
+    }
+}
+
+fn exit_code(output: &Output) -> i32 {
+    match output.status.code() {
+        Some(code) => code,
+        None => panic!("exit"),
+    }
+}
+
+fn assert_json_object(text: &str) {
+    let trimmed = text.trim();
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        panic!("json object {trimmed}");
+    }
+    if !balanced(trimmed) {
+        panic!("json balance {trimmed}");
+    }
+}
+
+fn balanced(text: &str) -> bool {
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escape = false;
+    for ch in text.chars() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0 && !in_str
+}
+
+fn assert_ok(output: &Output) {
+    assert_eq!(exit_code(output), 0);
+    let text = stdout_text(output);
+    assert_json_object(&text);
+    if !text.contains("\"ok\":true") {
+        panic!("ok true {text}");
+    }
+    if !stderr_text(output).is_empty() {
+        panic!("stderr {}", stderr_text(output));
+    }
+}
+
+fn assert_fail(output: &Output, exit: i32, category: &str, code: &str) {
+    assert_eq!(exit_code(output), exit);
+    if !stdout_text(output).is_empty() {
+        panic!("stdout {}", stdout_text(output));
+    }
+    let text = stderr_text(output);
+    assert_json_object(&text);
+    if !text.contains("\"ok\":false") {
+        panic!("ok false {text}");
+    }
+    if !text.contains(&format!("\"category\":\"{category}\"")) {
+        panic!("category {text}");
+    }
+    if !text.contains(&format!("\"code\":\"{code}\"")) {
+        panic!("code {text}");
+    }
+    if !text.contains(&format!("\"exit\":{exit}")) {
+        panic!("exit field {text}");
+    }
+}
+
+fn json_id(output: &Output) -> u64 {
+    let text = stdout_text(output);
+    let key = "\"id\":";
+    let start = match text.find(key) {
+        Some(index) => index + key.len(),
+        None => panic!("id {text}"),
+    };
+    let rest = &text[start..];
+    let end = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    match rest[..end].parse::<u64>() {
+        Ok(id) => id,
+        Err(_) => panic!("id parse {text}"),
+    }
+}
+
+fn init_store(dir: &Path) {
+    let output = run(dir, &["init"]);
+    assert_ok(&output);
+}
+
+fn seed_person(dir: &Path) -> u64 {
+    init_store(dir);
+    assert_ok(&run(dir, &["vocab", "add", "person"]));
+    let output = run(dir, &["node", "record", "person", "--value", "a"]);
+    assert_ok(&output);
+    json_id(&output)
+}
+
+fn encoded(record: &Record) -> Vec<u8> {
+    match encode_record(record) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("encode"),
+    }
+}
+
+fn framed(events: &[LogEvent]) -> Vec<u8> {
+    match encode_frame(events) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("frame"),
+    }
+}
+
+#[test]
+fn help_and_version_succeed() {
+    let temp = TempDir::new();
+    let help = run(temp.store().as_path(), &["--help"]);
+    assert_ok(&help);
+    if !stdout_text(&help).contains("claim acquire") {
+        panic!("help");
+    }
+    let version = run(temp.store().as_path(), &["-V"]);
+    assert_ok(&version);
+    if !stdout_text(&version).contains("flygraph") {
+        panic!("version");
+    }
+}
+
+#[test]
+fn missing_command_is_usage() {
+    let temp = TempDir::new();
+    let output = run(temp.store().as_path(), &[]);
+    assert_fail(&output, 2, "invalidInput", "missingCommand");
+}
+
+#[test]
+fn unknown_flag_is_usage() {
+    let temp = TempDir::new();
+    let output = run(temp.store().as_path(), &["--nope"]);
+    assert_fail(&output, 2, "invalidInput", "unknownFlag");
+}
+
+#[test]
+fn missing_store_is_not_found_and_does_not_create() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let output = run(&store, &["status"]);
+    assert_fail(&output, 3, "notFound", "notFound");
+    if store.exists() {
+        panic!("created store");
+    }
+}
+
+#[test]
+fn default_dir_is_cwd_flygraph() {
+    let temp = TempDir::new();
+    let output = run_cwd(temp.path(), &["init"]);
+    assert_ok(&output);
+    if !temp.path().join(".flygraph").join("log").is_file() {
+        panic!("default store");
+    }
+    let status = run_cwd(temp.path(), &["status"]);
+    assert_ok(&status);
+}
+
+#[test]
+fn init_status_clock_store() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let status = run(&store, &["status"]);
+    assert_ok(&status);
+    if !stdout_text(&status).contains("\"lastId\":1") {
+        panic!("status");
+    }
+    assert_ok(&run(&store, &["clock"]));
+    assert_ok(&run(&store, &["store"]));
+}
+
+#[test]
+fn vocab_node_edge_claim_ready_workflow() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    assert_ok(&run(&store, &["vocab", "add", "person"]));
+    assert_ok(&run(&store, &["vocab", "add", "knows"]));
+    let left = json_id(&run(&store, &["node", "record", "person", "--value", "a"]));
+    let right = json_id(&run(&store, &["node", "record", "person"]));
+    let edge = json_id(&run(
+        &store,
+        &[
+            "edge",
+            "record",
+            &left.to_string(),
+            &right.to_string(),
+            "knows",
+        ],
+    ));
+    assert_ok(&run(
+        &store,
+        &["node", "label", &left.to_string(), "person", "--value", "b"],
+    ));
+    assert_ok(&run(&store, &["edge", "label", &edge.to_string(), "knows"]));
+    let claim = json_id(&run(
+        &store,
+        &[
+            "claim",
+            "acquire",
+            &left.to_string(),
+            "holder",
+            "--expires-at",
+            "50",
+        ],
+    ));
+    let ready = run(&store, &["node", "ready"]);
+    assert_ok(&ready);
+    if stdout_text(&ready).contains(&format!("\"node\":{left}")) {
+        panic!("held node ready");
+    }
+    let unclaimed = run(&store, &["node", "unclaimed"]);
+    assert_ok(&unclaimed);
+    assert_ok(&run(&store, &["claim", "list"]));
+    assert_ok(&run(&store, &["claim", "get", &claim.to_string()]));
+    let moved = json_id(&run(
+        &store,
+        &[
+            "claim",
+            "transfer",
+            &claim.to_string(),
+            "next",
+            "--expires-at",
+            "80",
+        ],
+    ));
+    assert_ok(&run(&store, &["claim", "history", &moved.to_string()]));
+    assert_ok(&run(&store, &["claim", "retire", &moved.to_string()]));
+    assert_ok(&run(&store, &["edge", "get", &edge.to_string()]));
+    assert_ok(&run(&store, &["edge", "list"]));
+    assert_ok(&run(&store, &["edge", "retire", &edge.to_string()]));
+    assert_ok(&run(&store, &["node", "history", &left.to_string()]));
+    assert_ok(&run(&store, &["node", "get", &left.to_string()]));
+    assert_ok(&run(&store, &["node", "list"]));
+    assert_ok(&run(&store, &["vocab", "list"]));
+    assert_ok(&run(&store, &["event", "list"]));
+    assert_ok(&run(&store, &["node", "retire", &right.to_string()]));
+    assert_ok(&run(&store, &["vocab", "retire", "knows"]));
+}
+
+#[test]
+fn as_of_hides_later_nodes() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let node = seed_person(&store);
+    let before = run(&store, &["--as-of", "2", "node", "list"]);
+    assert_ok(&before);
+    if stdout_text(&before).contains(&format!("\"node\":{node}")) {
+        panic!("as-of leaked node");
+    }
+    let after = run(&store, &["--as-of", "3", "node", "list"]);
+    assert_ok(&after);
+    if !stdout_text(&after).contains(&format!("\"node\":{node}")) {
+        panic!("as-of missing node");
+    }
+}
+
+#[test]
+fn as_of_zero_is_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let output = run(&store, &["--as-of", "0", "node", "list"]);
+    assert_fail(&output, 2, "invalidInput", "asOf");
+}
+
+#[test]
+fn unknown_node_is_not_found() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let output = run(&store, &["node", "get", "99"]);
+    assert_fail(&output, 3, "notFound", "notFound");
+}
+
+#[test]
+fn kind_unknown_is_not_found() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let output = run(&store, &["vocab", "retire", "missing"]);
+    assert_fail(&output, 3, "notFound", "kindUnknown");
+}
+
+#[test]
+fn kind_exists_is_invariant() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    assert_ok(&run(&store, &["vocab", "add", "person"]));
+    let output = run(&store, &["vocab", "add", "person"]);
+    assert_fail(&output, 5, "invariant", "kindExists");
+}
+
+#[test]
+fn node_held_is_conflict() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let node = seed_person(&store);
+    assert_ok(&run(
+        &store,
+        &[
+            "claim",
+            "acquire",
+            &node.to_string(),
+            "holder",
+            "--expires-at",
+            "50",
+        ],
+    ));
+    let output = run(
+        &store,
+        &[
+            "claim",
+            "acquire",
+            &node.to_string(),
+            "other",
+            "--expires-at",
+            "60",
+        ],
+    );
+    assert_fail(&output, 4, "conflict", "nodeHeld");
+}
+
+#[test]
+fn claim_expired_is_conflict() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let node = seed_person(&store);
+    let claim = json_id(&run(
+        &store,
+        &[
+            "claim",
+            "acquire",
+            &node.to_string(),
+            "holder",
+            "--expires-at",
+            "20",
+        ],
+    ));
+    let output = run_env(
+        &store,
+        &[
+            "claim",
+            "transfer",
+            &claim.to_string(),
+            "next",
+            "--expires-at",
+            "80",
+        ],
+        Some("20"),
+    );
+    assert_fail(&output, 4, "conflict", "claimExpired");
+}
+
+#[test]
+fn locked_write_is_conflict() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let graph = match Graph::try_open_with_clock(&store, FixedClock::new(10)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("lock"),
+    };
+    let output = run(&store, &["vocab", "add", "person"]);
+    assert_fail(&output, 4, "conflict", "locked");
+    drop(graph);
+}
+
+#[test]
+fn replay_halt_reports_expected_seq_and_reason() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    assert_ok(&run(&store, &["vocab", "add", "person"]));
+    {
+        let mut graph = match Store::open(&store) {
+            Ok(store) => store,
+            Err(_) => panic!("store"),
+        };
+        let event = LogEvent {
+            seq: 3,
+            timestamp: 10,
+            payload: encoded(&Record::Op(Op::AddKind {
+                kind: "person".to_string(),
+            })),
+        };
+        if graph.append(std::slice::from_ref(&event)).is_err() {
+            panic!("append");
+        }
+    }
+    let output = run(&store, &["status"]);
+    assert_fail(&output, 5, "invariant", "rejected");
+    let text = stderr_text(&output);
+    if !text.contains("\"expectedSeq\":3") {
+        panic!("expectedSeq {text}");
+    }
+    if !text.contains("\"reason\":\"rejected\"") {
+        panic!("reason {text}");
+    }
+    if !text.contains("\"reject\":\"kindExists\"") {
+        panic!("reject {text}");
+    }
+}
+
+#[test]
+fn corrupt_halt_reports_offset_and_damage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    assert_ok(&run(&store, &["vocab", "add", "person"]));
+    let mut bytes = match fs::read(log_path(&store)) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("read"),
+    };
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xFF;
+    if fs::write(log_path(&store), &bytes).is_err() {
+        panic!("write");
+    }
+    let output = run(&store, &["status"]);
+    assert_eq!(exit_code(&output), 6);
+    let text = stderr_text(&output);
+    assert_json_object(&text);
+    if !text.contains("\"category\":\"storage\"") {
+        panic!("storage {text}");
+    }
+    if !text.contains("\"offset\":") {
+        panic!("offset {text}");
+    }
+    if !text.contains("\"damage\":") {
+        panic!("damage {text}");
+    }
+}
+
+#[test]
+fn bad_version_is_storage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let bytes = encode_header_version(2, log_header());
+    if fs::write(log_path(&store), bytes).is_err() {
+        panic!("header");
+    }
+    let output = run(&store, &["status"]);
+    assert_fail(&output, 6, "storage", "badVersion");
+}
+
+#[test]
+fn text_format_status() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let output = run(&store, &["--format", "text", "status"]);
+    assert_eq!(exit_code(&output), 0);
+    if !stdout_text(&output).contains("lastId 1") {
+        panic!("text {}", stdout_text(&output));
+    }
+}
+
+#[test]
+fn now_flag_overrides_env() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let mut command = Command::new(flygraph_bin());
+    command
+        .arg("--dir")
+        .arg(&store)
+        .args(["--now", "42", "init"]);
+    command.env("FLYGRAPH_NOW", "10");
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(_) => panic!("spawn"),
+    };
+    assert_ok(&output);
+    if !stdout_text(&output).contains("\"lastTime\":42") {
+        panic!("now {}", stdout_text(&output));
+    }
+}
+
+#[test]
+fn missing_expires_at_is_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let node = seed_person(&store);
+    let output = run(&store, &["claim", "acquire", &node.to_string(), "holder"]);
+    assert_fail(&output, 2, "invalidInput", "missingFlag");
+}
+
+#[test]
+fn as_of_on_write_is_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let output = run(&store, &["--as-of", "1", "vocab", "add", "person"]);
+    assert_fail(&output, 2, "invalidInput", "asOfWrite");
+}
+
+fn append_bytes(dir: &Path, bytes: &[u8]) {
+    let mut file = match OpenOptions::new().append(true).open(log_path(dir)) {
+        Ok(file) => file,
+        Err(_) => panic!("append"),
+    };
+    if file.write_all(bytes).is_err() {
+        panic!("write");
+    }
+}
+
+#[test]
+fn torn_tail_recovers_on_write() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let extra = framed(&[LogEvent {
+        seq: 2,
+        timestamp: 11,
+        payload: encoded(&Record::Op(Op::AddKind {
+            kind: "k".to_string(),
+        })),
+    }]);
+    append_bytes(&store, &extra[..3]);
+    assert_ok(&run(&store, &["vocab", "add", "person"]));
+    let list = run(&store, &["vocab", "list"]);
+    assert_ok(&list);
+    if !stdout_text(&list).contains("person") {
+        panic!("torn");
+    }
+}

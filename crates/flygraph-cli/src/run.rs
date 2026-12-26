@@ -1,0 +1,378 @@
+use crate::args::{
+    Command, Format, Invocation, allows_value, help_text, is_write, needs_expires, parse,
+};
+use crate::clock::CliClock;
+use crate::emit;
+use crate::fail::{CliResult, Fail, io_fail};
+use flygraph_core::{
+    ClaimId, CoreError, EdgeId, EventId, Graph, NodeId, Op, State, active_claims, active_edges,
+    active_nodes, effective_time, kinds_of, node_view, ready,
+};
+use std::io::{self, Write};
+use std::path::Path;
+
+pub fn main_exit() -> u8 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => 0,
+        Err(fail) => {
+            let _ = write_err(&fail);
+            fail.exit
+        }
+    }
+}
+
+fn run(args: &[String]) -> CliResult<()> {
+    let invocation = parse(args)?;
+    if invocation.help {
+        return write_ok(
+            invocation.format,
+            &emit::help_json(help_text()),
+            help_text(),
+        );
+    }
+    if invocation.version {
+        let json = emit::version_json();
+        return write_ok(invocation.format, &json, env!("CARGO_PKG_VERSION"));
+    }
+    execute(&invocation)
+}
+
+fn execute(invocation: &Invocation) -> CliResult<()> {
+    let command = match &invocation.command {
+        Some(command) => command,
+        None => return Err(Fail::usage("missingCommand", "command")),
+    };
+    check_flags(invocation, command)?;
+    let clock =
+        CliClock::from_flag(invocation.now).map_err(|_| Fail::usage("now", "FLYGRAPH_NOW"))?;
+    if matches!(command, Command::Init) {
+        return run_init(invocation, clock);
+    }
+    require_store(&invocation.dir)?;
+    if is_write(command) {
+        run_write(invocation, command, clock)
+    } else {
+        run_read(invocation, command, clock)
+    }
+}
+
+fn check_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
+    if invocation.as_of.is_some() && is_write(command) {
+        return Err(Fail::usage("asOfWrite", "--as-of"));
+    }
+    if invocation.value.is_some() && !allows_value(command) {
+        return Err(Fail::usage("unexpectedFlag", "--value"));
+    }
+    if needs_expires(command) && invocation.expires_at.is_none() {
+        return Err(Fail::usage("missingFlag", "--expires-at"));
+    }
+    if invocation.expires_at.is_some() && !needs_expires(command) {
+        return Err(Fail::usage("unexpectedFlag", "--expires-at"));
+    }
+    Ok(())
+}
+
+fn require_store(dir: &Path) -> CliResult<()> {
+    if dir.join("log").is_file() {
+        Ok(())
+    } else {
+        Err(Fail::missing_store())
+    }
+}
+
+fn run_init(invocation: &Invocation, clock: CliClock) -> CliResult<()> {
+    let graph = Graph::try_open_with_clock(&invocation.dir, clock).map_err(Fail::from_core)?;
+    write_status(invocation, &graph)
+}
+
+fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> CliResult<()> {
+    let mut graph = Graph::try_open_with_clock(&invocation.dir, clock).map_err(Fail::from_core)?;
+    let op = write_op(command, invocation)?;
+    let id = graph.write(op).map_err(Fail::from_core)?;
+    write_ok(
+        invocation.format,
+        &emit::ok_id(id.get()),
+        &emit::text_ok_id(id.get()),
+    )
+}
+
+fn write_op(command: &Command, invocation: &Invocation) -> CliResult<Op> {
+    match command {
+        Command::VocabAdd { kind } => Ok(Op::AddKind { kind: kind.clone() }),
+        Command::VocabRetire { kind } => Ok(Op::RetireKind { kind: kind.clone() }),
+        Command::NodeRecord { kind } => Ok(Op::CreateNode {
+            kind: kind.clone(),
+            value: invocation.value.clone(),
+        }),
+        Command::NodeLabel { node, kind } => Ok(Op::LabelNode {
+            node: NodeId::new(*node),
+            kind: kind.clone(),
+            value: invocation.value.clone(),
+        }),
+        Command::NodeRetire { node } => Ok(Op::RetireNode {
+            node: NodeId::new(*node),
+        }),
+        Command::EdgeRecord { src, dst, kind } => Ok(Op::CreateEdge {
+            src: NodeId::new(*src),
+            dst: NodeId::new(*dst),
+            kind: kind.clone(),
+        }),
+        Command::EdgeLabel { edge, kind } => Ok(Op::LabelEdge {
+            edge: EdgeId::new(*edge),
+            kind: kind.clone(),
+        }),
+        Command::EdgeRetire { edge } => Ok(Op::RetireEdge {
+            edge: EdgeId::new(*edge),
+        }),
+        Command::ClaimAcquire { node, holder } => claim_acquire(*node, holder, invocation),
+        Command::ClaimTransfer { claim, holder } => claim_transfer(*claim, holder, invocation),
+        Command::ClaimRetire { claim } => Ok(Op::RetireClaim {
+            claim: ClaimId::new(*claim),
+        }),
+        _ => Err(Fail::usage("unknownCommand", "write")),
+    }
+}
+
+fn claim_acquire(node: u64, holder: &str, invocation: &Invocation) -> CliResult<Op> {
+    match invocation.expires_at {
+        Some(expires_at) => Ok(Op::AcquireClaim {
+            node: NodeId::new(node),
+            holder: holder.to_string(),
+            expires_at,
+        }),
+        None => Err(Fail::usage("missingFlag", "--expires-at")),
+    }
+}
+
+fn claim_transfer(claim: u64, holder: &str, invocation: &Invocation) -> CliResult<Op> {
+    match invocation.expires_at {
+        Some(expires_at) => Ok(Op::TransferClaim {
+            old: ClaimId::new(claim),
+            holder: holder.to_string(),
+            expires_at,
+        }),
+        None => Err(Fail::usage("missingFlag", "--expires-at")),
+    }
+}
+
+fn run_read(invocation: &Invocation, command: &Command, clock: CliClock) -> CliResult<()> {
+    let graph = Graph::open_shared_with_clock(&invocation.dir, clock).map_err(Fail::from_core)?;
+    match command {
+        Command::Status | Command::Store => write_status(invocation, &graph),
+        Command::Clock => write_clock(invocation, &graph),
+        Command::VocabList => read_kinds(invocation, &graph),
+        Command::NodeGet { node } => read_node(invocation, &graph, *node),
+        Command::NodeList => read_nodes(invocation, &graph, false),
+        Command::NodeReady | Command::NodeUnclaimed => read_nodes(invocation, &graph, true),
+        Command::NodeHistory { node } => read_node_history(invocation, &graph, *node),
+        Command::EdgeGet { edge } => read_edge(invocation, &graph, *edge),
+        Command::EdgeList => read_edges(invocation, &graph),
+        Command::ClaimGet { claim } => read_claim(invocation, &graph, *claim),
+        Command::ClaimList => read_claims(invocation, &graph),
+        Command::ClaimHistory { claim } => read_claim_history(invocation, &graph, *claim),
+        Command::EventList => read_events(invocation, &graph),
+        _ => Err(Fail::usage("unknownCommand", "read")),
+    }
+}
+
+fn view_state(graph: &Graph, as_of_id: Option<u64>) -> CliResult<State> {
+    match as_of_id {
+        Some(id) => graph.as_of(EventId::new(id)).map_err(Fail::from_core),
+        None => match graph.state() {
+            Some(state) => Ok(state.clone()),
+            None => Err(Fail::from_core(CoreError::Replay {
+                expected_seq: 1,
+                reason: flygraph_core::Reason::MissingGenesis,
+            })),
+        },
+    }
+}
+
+fn view_ts(state: &State, graph: &Graph) -> i64 {
+    effective_time(state, graph.now_ms())
+}
+
+fn write_status(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let dir = invocation.dir.to_string_lossy();
+    let json = emit::status_json(
+        dir.as_ref(),
+        state.last_id(),
+        state.last_time(),
+        graph.now_ms(),
+        view_ts(&state, graph),
+    );
+    let text = emit::text_status(
+        state.last_id(),
+        state.last_time(),
+        graph.now_ms(),
+        view_ts(&state, graph),
+    );
+    write_ok(invocation.format, &json, &text)
+}
+
+fn write_clock(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let json = emit::clock_json(graph.now_ms(), view_ts(&state, graph), state.last_time());
+    let text = emit::text_clock(graph.now_ms(), view_ts(&state, graph), state.last_time());
+    write_ok(invocation.format, &json, &text)
+}
+
+fn read_kinds(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let kinds = kinds_of(&state);
+    write_ok(
+        invocation.format,
+        &emit::kinds_json(&kinds),
+        &emit::text_kinds(&kinds),
+    )
+}
+
+fn read_nodes(invocation: &Invocation, graph: &Graph, ready_only: bool) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let ts = view_ts(&state, graph);
+    let nodes = if ready_only {
+        ready(&state, ts)
+    } else {
+        active_nodes(&state)
+    };
+    write_ok(
+        invocation.format,
+        &emit::nodes_json(&nodes),
+        &emit::text_nodes(&nodes),
+    )
+}
+
+fn read_node(invocation: &Invocation, graph: &Graph, node: u64) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    match node_view(&state, NodeId::new(node)) {
+        Some(view) => write_ok(
+            invocation.format,
+            &emit::node_get_json(&view),
+            &emit::text_node(&view),
+        ),
+        None => Err(Fail::from_core(CoreError::NotFound {
+            kind: "node",
+            id: node,
+        })),
+    }
+}
+
+fn read_node_history(invocation: &Invocation, graph: &Graph, node: u64) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let rows: Vec<_> = state
+        .graph
+        .nodes
+        .iter()
+        .filter(|row| row.node.get() == node)
+        .cloned()
+        .collect();
+    if rows.is_empty() {
+        return Err(Fail::from_core(CoreError::NotFound {
+            kind: "node",
+            id: node,
+        }));
+    }
+    write_ok(
+        invocation.format,
+        &emit::node_history_json(&rows),
+        &emit::node_history_json(&rows),
+    )
+}
+
+fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let edges = active_edges(&state);
+    write_ok(
+        invocation.format,
+        &emit::edges_json(&edges),
+        &emit::text_edges(&edges),
+    )
+}
+
+fn read_edge(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    match flygraph_core::edge_view(&state, EdgeId::new(edge)) {
+        Some(view) => write_ok(
+            invocation.format,
+            &emit::edge_get_json(&view),
+            &emit::text_edge(&view),
+        ),
+        None => Err(Fail::from_core(CoreError::NotFound {
+            kind: "edge",
+            id: edge,
+        })),
+    }
+}
+
+fn read_claims(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let claims = active_claims(&state, view_ts(&state, graph));
+    write_ok(
+        invocation.format,
+        &emit::claims_json(&claims),
+        &emit::text_claims(&claims),
+    )
+}
+
+fn read_claim(invocation: &Invocation, graph: &Graph, claim: u64) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    match flygraph_core::claim_of(&state, ClaimId::new(claim)) {
+        Some(row) => write_ok(
+            invocation.format,
+            &emit::claim_get_json(row),
+            &emit::text_claim(row),
+        ),
+        None => Err(Fail::from_core(CoreError::NotFound {
+            kind: "claim",
+            id: claim,
+        })),
+    }
+}
+
+fn read_claim_history(invocation: &Invocation, graph: &Graph, claim: u64) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let rows: Vec<_> = state
+        .graph
+        .claims
+        .iter()
+        .filter(|row| row.claim.get() == claim)
+        .cloned()
+        .collect();
+    if rows.is_empty() {
+        return Err(Fail::from_core(CoreError::NotFound {
+            kind: "claim",
+            id: claim,
+        }));
+    }
+    write_ok(
+        invocation.format,
+        &emit::claim_history_json(&rows),
+        &emit::text_claims(&rows),
+    )
+}
+
+fn read_events(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    write_ok(
+        invocation.format,
+        &emit::events_json(&state.events),
+        &emit::text_events(&state.events),
+    )
+}
+
+fn write_ok(format: Format, json: &str, text: &str) -> CliResult<()> {
+    let body = emit::render(format, json, text);
+    io::stdout()
+        .write_all(body.as_bytes())
+        .map_err(|_| io_fail())
+}
+
+fn write_err(fail: &Fail) -> CliResult<()> {
+    let mut body = fail.json();
+    body.push('\n');
+    io::stderr()
+        .write_all(body.as_bytes())
+        .map_err(|_| io_fail())
+}

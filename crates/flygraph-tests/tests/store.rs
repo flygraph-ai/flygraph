@@ -766,15 +766,15 @@ fn failed_append_poisons_store() {
         Ok(path) => path,
         Err(_) => panic!("exe"),
     };
-    let status = Command::new("bash")
+    let output = Command::new("bash")
         .arg("-c")
         .arg("trap '' XFSZ; ulimit -f 1; \"$FLYGRAPH_TEST_BIN\" --exact failed_append_poisons_store --nocapture")
         .env("FLYGRAPH_POISON_CHILD", "1")
         .env("FLYGRAPH_TEST_BIN", &exe)
         .env("FLYGRAPH_POISON_DIR", &dir)
-        .status();
-    match status {
-        Ok(code) if code.success() => {}
+        .output();
+    match output {
+        Ok(done) if done.status.success() => {}
         _ => panic!("child"),
     }
     cleanup(&dir);

@@ -1,7 +1,7 @@
 use flygraph_core::{
     Category, ClaimId, CoreError, EdgeId, EventId, FixedClock, Graph, LogEvent, MAX_EVENT_ID,
     MAX_PAYLOAD, NodeId, Op, Reason, Record, Reject, State, as_of, check, effective_time,
-    encode_record, genesis, replay, step, write_event,
+    encode_record, genesis, reject_category, replay, step, write_event,
 };
 use flygraph_spec::{encode_frame, encode_header, log_header};
 use flygraph_store::{Store, log_path};
@@ -1091,7 +1091,8 @@ fn assert_locked_and_missing() {
 
 fn assert_reject_and_replay() {
     let rejected = CoreError::Rejected(Reject::NodeHeld);
-    assert_eq!(rejected.category(), Category::Invariant);
+    assert_eq!(rejected.category(), Category::Conflict);
+    assert_eq!(rejected.category().exit_code(), 4);
     assert_eq!(rejected.expected_seq(), None);
     assert_eq!(rejected.reason(), Some(Reason::Rejected(Reject::NodeHeld)));
     let replay = CoreError::Replay {
@@ -1115,10 +1116,63 @@ fn assert_error_fields() {
     assert_io_error();
 }
 
+fn assert_reject_category(reject: Reject, category: Category, exit_code: i32) {
+    assert_eq!(reject_category(reject), category);
+    let error = CoreError::Rejected(reject);
+    assert_eq!(error.category(), category);
+    assert_eq!(error.category().exit_code(), exit_code);
+}
+
+fn assert_not_found_rejects() {
+    for reject in [
+        Reject::KindUnknown,
+        Reject::NodeUnknown,
+        Reject::EdgeUnknown,
+        Reject::EndpointUnknown,
+        Reject::ClaimNodeUnknown,
+        Reject::ClaimUnknown,
+    ] {
+        assert_reject_category(reject, Category::NotFound, 3);
+    }
+}
+
+fn assert_conflict_rejects() {
+    assert_reject_category(Reject::NodeHeld, Category::Conflict, 4);
+    assert_reject_category(Reject::ClaimExpired, Category::Conflict, 4);
+}
+
+fn assert_invariant_rejects() {
+    for reject in [
+        Reject::TooLarge,
+        Reject::IdsExhausted,
+        Reject::ClockRewind,
+        Reject::KindWasRetired,
+        Reject::KindExists,
+        Reject::KindAlreadyRetired,
+        Reject::KindInactive,
+        Reject::NodeRetired,
+        Reject::EdgeRetired,
+        Reject::EndpointRetired,
+        Reject::ClaimNodeRetired,
+        Reject::ExpiryNotFuture,
+        Reject::ClaimAlreadyRetired,
+        Reject::TransferNodeRetired,
+    ] {
+        assert_reject_category(reject, Category::Invariant, 5);
+    }
+}
+
 #[test]
 fn error_categories_and_codes() {
     assert_exit_codes();
     assert_error_fields();
+}
+
+#[test]
+fn reject_variants_map_to_archive_categories() {
+    assert_not_found_rejects();
+    assert_conflict_rejects();
+    assert_invariant_rejects();
 }
 
 #[test]

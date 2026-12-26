@@ -65,10 +65,8 @@ impl CoreError {
             Self::InvalidInput { .. } => Category::InvalidInput,
             Self::NotFound { .. } => Category::NotFound,
             Self::Locked => Category::Conflict,
-            Self::Rejected(_)
-            | Self::Replay { .. }
-            | Self::Sequence { .. }
-            | Self::SeqExhausted => Category::Invariant,
+            Self::Rejected(reject) => reject_category(*reject),
+            Self::Replay { .. } | Self::Sequence { .. } | Self::SeqExhausted => Category::Invariant,
             Self::BadVersion
             | Self::CorruptHeader
             | Self::Corrupt { .. }
@@ -164,6 +162,32 @@ impl std::error::Error for CoreError {
             | Self::SeqExhausted
             | Self::Io { .. } => None,
         }
+    }
+}
+
+pub fn reject_category(reject: Reject) -> Category {
+    match reject {
+        Reject::KindUnknown
+        | Reject::NodeUnknown
+        | Reject::EdgeUnknown
+        | Reject::EndpointUnknown
+        | Reject::ClaimNodeUnknown
+        | Reject::ClaimUnknown => Category::NotFound,
+        Reject::NodeHeld | Reject::ClaimExpired => Category::Conflict,
+        Reject::TooLarge
+        | Reject::IdsExhausted
+        | Reject::ClockRewind
+        | Reject::KindWasRetired
+        | Reject::KindExists
+        | Reject::KindAlreadyRetired
+        | Reject::KindInactive
+        | Reject::NodeRetired
+        | Reject::EdgeRetired
+        | Reject::EndpointRetired
+        | Reject::ClaimNodeRetired
+        | Reject::ExpiryNotFuture
+        | Reject::ClaimAlreadyRetired
+        | Reject::TransferNodeRetired => Category::Invariant,
     }
 }
 

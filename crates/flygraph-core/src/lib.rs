@@ -9,7 +9,7 @@ mod rules;
 mod state;
 
 pub use clock::{Clock, FixedClock, SystemClock};
-pub use error::{Category, CoreError};
+pub use error::{Category, CoreError, reject_category};
 pub use flygraph_spec::{
     ClaimId, CodecError, Damage, EdgeId, EventId, FORMAT_VERSION, FrameError, FrameRead,
     HEADER_LEN, Header, HeaderError, LEGACY_MAGIC, LogEvent, MAGIC, MAX_EVENT_ID, MAX_FRAME_LEN,

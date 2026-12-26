@@ -1,4 +1,4 @@
-use crate::rules::step;
+use crate::rules::{apply_in_place, check, step};
 use crate::state::{State, genesis};
 use flygraph_spec::{LogEvent, Op, Record, Reject, decode_record, encode_record};
 
@@ -58,32 +58,57 @@ pub fn effective_time(state: &State, now: i64) -> i64 {
 pub fn replay(log: &[LogEvent]) -> Outcome {
     let mut state: Option<State> = None;
     for event in log {
-        match read_one(&state, event) {
-            Err(reason) => {
-                return Outcome {
-                    fault: Some((expected_seq(&state), reason)),
-                    state,
-                };
-            }
-            Ok(next) => state = Some(next),
+        if let Err(reason) = read_one(&mut state, event) {
+            return Outcome {
+                fault: Some((expected_seq(&state), reason)),
+                state,
+            };
         }
     }
     Outcome { state, fault: None }
 }
 
-fn read_one(state: &Option<State>, event: &LogEvent) -> Result<State, Reason> {
+fn read_one(state: &mut Option<State>, event: &LogEvent) -> Result<(), Reason> {
     if event.seq != expected_seq(state) {
         return Err(Reason::WrongSeq);
     }
-    match (decode_record(&event.payload), state) {
-        (Err(_), _) => Err(Reason::Undecodable),
-        (Ok(Record::Genesis), None) => Ok(genesis(event.timestamp)),
-        (Ok(Record::Genesis), Some(_)) => Err(Reason::RepeatedGenesis),
-        (Ok(Record::Op(_)), None) => Err(Reason::MissingGenesis),
-        (Ok(Record::Op(op)), Some(current)) => match step(current, event.timestamp, &op) {
-            Ok(next) => Ok(next),
-            Err(reject) => Err(Reason::Rejected(reject)),
-        },
+    let record = match decode_record(&event.payload) {
+        Ok(record) => record,
+        Err(_) => return Err(Reason::Undecodable),
+    };
+    apply_record(state, event.timestamp, record)
+}
+
+fn apply_record(state: &mut Option<State>, ts: i64, record: Record) -> Result<(), Reason> {
+    match record {
+        Record::Genesis => apply_genesis(state, ts),
+        Record::Op(op) => apply_op(state, ts, &op),
+    }
+}
+
+fn apply_genesis(state: &mut Option<State>, ts: i64) -> Result<(), Reason> {
+    if state.is_some() {
+        Err(Reason::RepeatedGenesis)
+    } else {
+        *state = Some(genesis(ts));
+        Ok(())
+    }
+}
+
+fn apply_op(state: &mut Option<State>, ts: i64, op: &Op) -> Result<(), Reason> {
+    match state {
+        None => Err(Reason::MissingGenesis),
+        Some(current) => apply_checked(current, ts, op),
+    }
+}
+
+fn apply_checked(state: &mut State, ts: i64, op: &Op) -> Result<(), Reason> {
+    match check(state, ts, op) {
+        Some(reject) => Err(Reason::Rejected(reject)),
+        None => {
+            apply_in_place(state, ts, op);
+            Ok(())
+        }
     }
 }
 

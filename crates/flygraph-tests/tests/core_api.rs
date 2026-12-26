@@ -14,6 +14,8 @@ use flygraph_tests::oracle::{
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
@@ -1210,6 +1212,379 @@ fn header_only_file_opens_with_genesis() {
     assert_eq!(bytes, encode_header(log_header()));
     let graph = open_graph(dir.path());
     assert_eq!(graph.last_id(), 1);
+}
+
+fn assert_reject(setup: &[Op], op: Op, ts: i64, want: Reject) {
+    let mut state = genesis(1);
+    let mut oracle_state = oracle::genesis(1);
+    for seed in setup {
+        state = match step(&state, 2, seed) {
+            Ok(next) => next,
+            Err(reject) => panic!("setup {reject}"),
+        };
+        oracle_state = match oracle::step(&oracle_state, 2, &to_oracle_op(seed)) {
+            Ok(next) => next,
+            Err(_) => panic!("oracle setup"),
+        };
+    }
+    assert_eq!(check(&state, ts, &op), Some(want));
+    assert_eq!(
+        oracle::check(&oracle_state, ts, &to_oracle_op(&op)),
+        Some(to_oracle_reject(want))
+    );
+}
+
+fn person_kind() -> Op {
+    Op::AddKind {
+        kind: "person".to_string(),
+    }
+}
+
+fn knows_kind() -> Op {
+    Op::AddKind {
+        kind: "knows".to_string(),
+    }
+}
+
+fn person_node() -> Op {
+    Op::CreateNode {
+        kind: "person".to_string(),
+        value: None,
+    }
+}
+
+#[test]
+fn dense_graph_creates_edges_claims_and_transfers() {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    write_op(&mut graph, person_kind());
+    write_op(&mut graph, knows_kind());
+    write_op(&mut graph, person_node());
+    write_op(&mut graph, person_node());
+    write_op(
+        &mut graph,
+        Op::CreateEdge {
+            src: NodeId::new(4),
+            dst: NodeId::new(5),
+            kind: "knows".to_string(),
+        },
+    );
+    write_op(
+        &mut graph,
+        Op::AcquireClaim {
+            node: NodeId::new(4),
+            holder: "h".to_string(),
+            expires_at: 40,
+        },
+    );
+    write_op(
+        &mut graph,
+        Op::TransferClaim {
+            old: ClaimId::new(7),
+            holder: "n".to_string(),
+            expires_at: 80,
+        },
+    );
+    assert_eq!(graph.active_edges().len(), 1);
+    assert_eq!(graph.active_claims(10).len(), 1);
+    assert_eq!(graph.active_claims(10)[0].claim.get(), 8);
+}
+
+#[test]
+fn label_edge_retired_endpoint_is_rejected() {
+    let setup = [
+        person_kind(),
+        knows_kind(),
+        person_node(),
+        person_node(),
+        Op::CreateEdge {
+            src: NodeId::new(4),
+            dst: NodeId::new(5),
+            kind: "knows".to_string(),
+        },
+        Op::RetireNode {
+            node: NodeId::new(4),
+        },
+    ];
+    assert_reject(
+        &setup,
+        Op::LabelEdge {
+            edge: EdgeId::new(6),
+            kind: "knows".to_string(),
+        },
+        2,
+        Reject::EndpointRetired,
+    );
+}
+
+#[test]
+fn claim_on_one_node_does_not_block_another() {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    write_op(&mut graph, person_kind());
+    write_op(&mut graph, person_node());
+    write_op(&mut graph, person_node());
+    write_op(
+        &mut graph,
+        Op::AcquireClaim {
+            node: NodeId::new(3),
+            holder: "a".to_string(),
+            expires_at: 50,
+        },
+    );
+    write_op(
+        &mut graph,
+        Op::AcquireClaim {
+            node: NodeId::new(4),
+            holder: "b".to_string(),
+            expires_at: 50,
+        },
+    );
+    assert_eq!(graph.active_claims(10).len(), 2);
+    match graph.write_at(
+        Op::AcquireClaim {
+            node: NodeId::new(3),
+            holder: "c".to_string(),
+            expires_at: 60,
+        },
+        10,
+    ) {
+        Err(CoreError::Rejected(Reject::NodeHeld)) => {}
+        other => panic!("expected nodeHeld, got {other:?}"),
+    }
+}
+
+#[test]
+fn transfer_claim_error_paths_match_oracle() {
+    let held = [
+        person_kind(),
+        person_node(),
+        Op::AcquireClaim {
+            node: NodeId::new(3),
+            holder: "h".to_string(),
+            expires_at: 9,
+        },
+    ];
+    let mut retired = held.to_vec();
+    retired.push(Op::RetireClaim {
+        claim: ClaimId::new(4),
+    });
+    assert_reject(
+        &retired,
+        Op::TransferClaim {
+            old: ClaimId::new(4),
+            holder: "n".to_string(),
+            expires_at: 12,
+        },
+        2,
+        Reject::ClaimAlreadyRetired,
+    );
+    assert_reject(
+        &held,
+        Op::TransferClaim {
+            old: ClaimId::new(4),
+            holder: "n".to_string(),
+            expires_at: 2,
+        },
+        2,
+        Reject::ExpiryNotFuture,
+    );
+    let mut node_retired = held.to_vec();
+    node_retired.push(Op::RetireNode {
+        node: NodeId::new(3),
+    });
+    assert_reject(
+        &node_retired,
+        Op::TransferClaim {
+            old: ClaimId::new(4),
+            holder: "n".to_string(),
+            expires_at: 12,
+        },
+        2,
+        Reject::TransferNodeRetired,
+    );
+    assert_reject(
+        &held,
+        Op::TransferClaim {
+            old: ClaimId::new(4),
+            holder: "n".to_string(),
+            expires_at: 12,
+        },
+        9,
+        Reject::ClaimExpired,
+    );
+}
+
+#[test]
+fn endpoint_sides_and_reject_precedence() {
+    let base = [person_kind(), knows_kind(), person_node(), person_node()];
+    assert_reject(
+        &base,
+        Op::CreateEdge {
+            src: NodeId::new(9),
+            dst: NodeId::new(5),
+            kind: "knows".to_string(),
+        },
+        2,
+        Reject::EndpointUnknown,
+    );
+    assert_reject(
+        &base,
+        Op::CreateEdge {
+            src: NodeId::new(4),
+            dst: NodeId::new(9),
+            kind: "knows".to_string(),
+        },
+        2,
+        Reject::EndpointUnknown,
+    );
+    let mut src_retired = base.to_vec();
+    src_retired.push(Op::RetireNode {
+        node: NodeId::new(4),
+    });
+    assert_reject(
+        &src_retired,
+        Op::CreateEdge {
+            src: NodeId::new(4),
+            dst: NodeId::new(5),
+            kind: "knows".to_string(),
+        },
+        2,
+        Reject::EndpointRetired,
+    );
+    let mut dst_retired = base.to_vec();
+    dst_retired.push(Op::RetireNode {
+        node: NodeId::new(5),
+    });
+    assert_reject(
+        &dst_retired,
+        Op::CreateEdge {
+            src: NodeId::new(4),
+            dst: NodeId::new(5),
+            kind: "knows".to_string(),
+        },
+        2,
+        Reject::EndpointRetired,
+    );
+    let huge = "x".repeat(MAX_PAYLOAD);
+    assert_reject(
+        &[person_kind()],
+        Op::AddKind { kind: huge },
+        2,
+        Reject::TooLarge,
+    );
+    assert_reject(
+        &[person_kind()],
+        Op::LabelNode {
+            node: NodeId::new(9),
+            kind: "missing".to_string(),
+            value: None,
+        },
+        2,
+        Reject::KindInactive,
+    );
+    assert_reject(
+        &base,
+        Op::CreateEdge {
+            src: NodeId::new(9),
+            dst: NodeId::new(4),
+            kind: "knows".to_string(),
+        },
+        2,
+        Reject::EndpointUnknown,
+    );
+    let mut retired_unknown = base.to_vec();
+    retired_unknown.push(Op::RetireNode {
+        node: NodeId::new(4),
+    });
+    assert_reject(
+        &retired_unknown,
+        Op::CreateEdge {
+            src: NodeId::new(4),
+            dst: NodeId::new(9),
+            kind: "knows".to_string(),
+        },
+        2,
+        Reject::EndpointUnknown,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_graph_append_poisons_and_keeps_state() {
+    if std::env::var_os("FLYGRAPH_CORE_POISON_CHILD").is_some() {
+        poison_graph_child();
+        return;
+    }
+    let dir = TempDir::new();
+    let exe = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(_) => panic!("exe"),
+    };
+    let output = Command::new("bash")
+        .arg("-c")
+        .arg("trap '' XFSZ; ulimit -f 1; \"$FLYGRAPH_TEST_BIN\" --exact failed_graph_append_poisons_and_keeps_state --nocapture")
+        .env("FLYGRAPH_CORE_POISON_CHILD", "1")
+        .env("FLYGRAPH_TEST_BIN", &exe)
+        .env("FLYGRAPH_CORE_POISON_DIR", dir.path())
+        .output();
+    match output {
+        Ok(done) if done.status.success() => {}
+        Ok(done) => panic!("child {}", String::from_utf8_lossy(&done.stderr)),
+        Err(_) => panic!("child"),
+    }
+}
+
+#[cfg(unix)]
+fn poison_graph_child() {
+    let dir = match std::env::var_os("FLYGRAPH_CORE_POISON_DIR") {
+        Some(path) => PathBuf::from(path),
+        None => panic!("dir"),
+    };
+    let mut graph = open_graph(&dir);
+    write_op(
+        &mut graph,
+        Op::AddKind {
+            kind: "k".to_string(),
+        },
+    );
+    let before_id = graph.last_id();
+    let before_kinds = graph.kinds_of();
+    match graph.write_at(
+        Op::AddKind {
+            kind: "x".repeat(2000),
+        },
+        10,
+    ) {
+        Err(CoreError::Io { .. }) => {}
+        Ok(_) => panic!("limit"),
+        Err(error) => panic!("write {error}"),
+    }
+    assert_eq!(graph.last_id(), before_id);
+    assert_eq!(graph.kinds_of(), before_kinds);
+    match graph.write_at(
+        Op::AddKind {
+            kind: "m".to_string(),
+        },
+        10,
+    ) {
+        Err(CoreError::Poisoned) => {}
+        other => panic!("expected poisoned, got {other:?}"),
+    }
+    assert_eq!(graph.last_id(), before_id);
+    drop(graph);
+    let graph = open_graph(&dir);
+    assert_eq!(graph.last_id(), before_id);
+    assert_eq!(graph.kinds_of(), before_kinds);
+    drop(graph);
+    let mut graph = open_graph(&dir);
+    write_op(
+        &mut graph,
+        Op::AddKind {
+            kind: "m".to_string(),
+        },
+    );
+    assert_eq!(graph.kinds_of(), vec!["k".to_string(), "m".to_string()]);
 }
 
 #[test]

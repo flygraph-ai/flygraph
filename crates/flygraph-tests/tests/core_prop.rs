@@ -248,82 +248,184 @@ fn prop_assert_eq_edges(got: &[flygraph_core::EdgeView], want: &[oracle::EdgeVie
     }
 }
 
-fn arb_kind() -> impl Strategy<Value = String> {
-    prop_oneof![
-        Just("person".to_string()),
-        Just("knows".to_string()),
-        Just("task".to_string()),
-        Just("Kind".to_string()),
-    ]
+#[derive(Clone, Debug)]
+struct Choice {
+    tag: u8,
+    pick: u8,
+    alt: u8,
+    text: String,
+    expires: i64,
+    spoil: bool,
 }
 
-fn arb_id() -> impl Strategy<Value = u64> {
-    0u64..12
+fn arb_choice() -> impl Strategy<Value = Choice> {
+    (
+        0u8..11,
+        any::<u8>(),
+        any::<u8>(),
+        "[a-c]{1,3}",
+        0i64..24,
+        prop::bool::weighted(0.2),
+    )
+        .prop_map(|(tag, pick, alt, text, expires, spoil)| Choice {
+            tag,
+            pick,
+            alt,
+            text,
+            expires,
+            spoil,
+        })
 }
 
-fn arb_op() -> impl Strategy<Value = Op> {
-    prop_oneof![
-        arb_kind().prop_map(|kind| Op::AddKind { kind }),
-        arb_kind().prop_map(|kind| Op::RetireKind { kind }),
-        (arb_kind(), prop::option::of("[a-c]{0,3}"))
-            .prop_map(|(kind, value)| Op::CreateNode { kind, value }),
-        (arb_id(), arb_kind(), prop::option::of("[a-c]{0,3}")).prop_map(|(node, kind, value)| {
-            Op::LabelNode {
-                node: NodeId::new(node),
-                kind,
-                value,
-            }
-        }),
-        arb_id().prop_map(|node| Op::RetireNode {
-            node: NodeId::new(node)
-        }),
-        (arb_id(), arb_id(), arb_kind()).prop_map(|(src, dst, kind)| Op::CreateEdge {
-            src: NodeId::new(src),
-            dst: NodeId::new(dst),
-            kind,
-        }),
-        (arb_id(), arb_kind()).prop_map(|(edge, kind)| Op::LabelEdge {
-            edge: EdgeId::new(edge),
-            kind,
-        }),
-        arb_id().prop_map(|edge| Op::RetireEdge {
-            edge: EdgeId::new(edge)
-        }),
-        (arb_id(), "[a-c]{1,3}", 0i64..20).prop_map(|(node, holder, expires_at)| {
-            Op::AcquireClaim {
-                node: NodeId::new(node),
-                holder,
-                expires_at,
-            }
-        }),
-        arb_id().prop_map(|claim| Op::RetireClaim {
-            claim: ClaimId::new(claim)
-        }),
-        (arb_id(), "[a-c]{1,3}", 0i64..20).prop_map(|(old, holder, expires_at)| {
-            Op::TransferClaim {
-                old: ClaimId::new(old),
-                holder,
-                expires_at,
-            }
-        }),
-    ]
+fn pick_u64(ids: &[u64], pick: u8, fallback: u64) -> u64 {
+    if ids.is_empty() {
+        fallback
+    } else {
+        ids[usize::from(pick) % ids.len()]
+    }
+}
+
+fn pick_text(items: &[String], pick: u8, fallback: &str) -> String {
+    if items.is_empty() {
+        fallback.to_string()
+    } else {
+        items[usize::from(pick) % items.len()].clone()
+    }
+}
+
+fn live_kinds(state: &OracleStore) -> Vec<String> {
+    oracle::kinds_of(state)
+}
+
+fn live_nodes(state: &OracleStore) -> Vec<u64> {
+    oracle::active_nodes(state)
+        .into_iter()
+        .map(|view| view.node)
+        .collect()
+}
+
+fn live_edges(state: &OracleStore) -> Vec<u64> {
+    oracle::active_edges(state)
+        .into_iter()
+        .map(|view| view.edge)
+        .collect()
+}
+
+fn live_claims(state: &OracleStore) -> Vec<u64> {
+    oracle::active_claims(state, state.last_time())
+        .into_iter()
+        .map(|row| row.claim)
+        .collect()
+}
+
+fn retired_claims(state: &OracleStore) -> Vec<u64> {
+    state
+        .claims
+        .iter()
+        .filter(|row| row.status == OracleClaimStatus::Retired)
+        .map(|row| row.claim)
+        .collect()
+}
+
+fn resolve_kind(state: &OracleStore, choice: &Choice) -> String {
+    if choice.spoil {
+        format!("missing{}", choice.pick)
+    } else {
+        pick_text(&live_kinds(state), choice.pick, "person")
+    }
+}
+
+fn resolve_node(state: &OracleStore, pick: u8, spoil: bool) -> u64 {
+    if spoil {
+        99
+    } else {
+        pick_u64(&live_nodes(state), pick, 99)
+    }
+}
+
+fn resolve_edge(state: &OracleStore, pick: u8, spoil: bool) -> u64 {
+    if spoil {
+        99
+    } else {
+        pick_u64(&live_edges(state), pick, 99)
+    }
+}
+
+fn resolve_claim(state: &OracleStore, pick: u8, spoil: bool) -> u64 {
+    if spoil {
+        pick_u64(&retired_claims(state), pick, 99)
+    } else {
+        pick_u64(&live_claims(state), pick, 99)
+    }
+}
+
+fn resolve_op(state: &OracleStore, choice: &Choice) -> Op {
+    match choice.tag {
+        0 => Op::AddKind {
+            kind: if live_kinds(state).is_empty() || choice.spoil {
+                format!("kind{}", choice.pick % 4)
+            } else {
+                resolve_kind(state, choice)
+            },
+        },
+        1 => Op::RetireKind {
+            kind: resolve_kind(state, choice),
+        },
+        2 => Op::CreateNode {
+            kind: resolve_kind(state, choice),
+            value: Some(choice.text.clone()),
+        },
+        3 => Op::LabelNode {
+            node: NodeId::new(resolve_node(state, choice.pick, choice.spoil)),
+            kind: resolve_kind(state, choice),
+            value: Some(choice.text.clone()),
+        },
+        4 => Op::RetireNode {
+            node: NodeId::new(resolve_node(state, choice.pick, choice.spoil)),
+        },
+        5 => Op::CreateEdge {
+            src: NodeId::new(resolve_node(state, choice.pick, false)),
+            dst: NodeId::new(resolve_node(state, choice.alt, choice.spoil)),
+            kind: resolve_kind(state, choice),
+        },
+        6 => Op::LabelEdge {
+            edge: EdgeId::new(resolve_edge(state, choice.pick, choice.spoil)),
+            kind: resolve_kind(state, choice),
+        },
+        7 => Op::RetireEdge {
+            edge: EdgeId::new(resolve_edge(state, choice.pick, choice.spoil)),
+        },
+        8 => Op::AcquireClaim {
+            node: NodeId::new(resolve_node(state, choice.pick, choice.spoil)),
+            holder: choice.text.clone(),
+            expires_at: choice.expires,
+        },
+        9 => Op::RetireClaim {
+            claim: ClaimId::new(resolve_claim(state, choice.pick, choice.spoil)),
+        },
+        _ => Op::TransferClaim {
+            old: ClaimId::new(resolve_claim(state, choice.pick, choice.spoil)),
+            holder: choice.text.clone(),
+            expires_at: choice.expires,
+        },
+    }
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[test]
-    fn random_ops_match_oracle(ops in prop::collection::vec(arb_op(), 0..24), times in prop::collection::vec(0i64..16, 0..24)) {
+    fn random_ops_match_oracle(choices in prop::collection::vec(arb_choice(), 8..28), times in prop::collection::vec(0i64..16, 8..28)) {
         let dir = TempDir::new();
         let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
             Ok(graph) => graph,
             Err(_) => panic!("open"),
         };
         let mut oracle_state = oracle::genesis(5);
-        let count = ops.len().min(times.len());
+        let count = choices.len().min(times.len());
         let mut i = 0;
         while i < count {
-            let op = ops[i].clone();
+            let op = resolve_op(&oracle_state, &choices[i]);
             let now = times[i];
             let ts = flygraph_core::effective_time(
                 match graph.state() {
@@ -382,10 +484,11 @@ proptest! {
     }
 
     #[test]
-    fn check_matches_oracle(ops in prop::collection::vec(arb_op(), 1..16)) {
+    fn check_matches_oracle(choices in prop::collection::vec(arb_choice(), 8..20)) {
         let mut state = flygraph_core::genesis(1);
         let mut oracle_state = oracle::genesis(1);
-        for op in ops {
+        for choice in choices {
+            let op = resolve_op(&oracle_state, &choice);
             let ts = 2;
             prop_assert_eq!(
                 check(&state, ts, &op).map(to_oracle_reject),

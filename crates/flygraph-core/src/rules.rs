@@ -144,12 +144,16 @@ fn push_transfer_rules(
 }
 
 pub fn apply(state: &State, ts: i64, op: &Op) -> State {
-    let id = EventId::new(state.last_id() + 1);
     let mut next = state.clone();
-    next.events.push(crate::state::Event { id, time: ts });
-    apply_kinds(&mut next, id, op);
-    apply_graph(&mut next, id, op);
+    apply_in_place(&mut next, ts, op);
     next
+}
+
+pub(crate) fn apply_in_place(state: &mut State, ts: i64, op: &Op) {
+    let id = EventId::new(state.last_id() + 1);
+    state.events.push(crate::state::Event { id, time: ts });
+    apply_kinds(state, id, op);
+    apply_graph(state, id, op);
 }
 
 fn apply_kinds(state: &mut State, id: EventId, op: &Op) {

@@ -1,8 +1,12 @@
 use flygraph_core::{FixedClock, Graph, LogEvent, Op, Record, encode_record};
 use flygraph_spec::{encode_frame, encode_header_version, log_header};
 use flygraph_store::{Store, log_path};
+#[cfg(unix)]
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -124,6 +128,17 @@ fn run_env(dir: &Path, args: &[&str], now: Option<&str>) -> Output {
 fn run_cwd(cwd: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(flygraph_bin());
     command.current_dir(cwd);
+    command.args(args);
+    command.env("FLYGRAPH_NOW", "10");
+    match command.output() {
+        Ok(output) => output,
+        Err(_) => panic!("spawn {}", flygraph_bin().display()),
+    }
+}
+
+#[cfg(unix)]
+fn run_os(args: &[&OsStr]) -> Output {
+    let mut command = Command::new(flygraph_bin());
     command.args(args);
     command.env("FLYGRAPH_NOW", "10");
     match command.output() {
@@ -701,4 +716,127 @@ fn torn_tail_recovers_on_write() {
     if !stdout_text(&list).contains("person") {
         panic!("torn");
     }
+}
+
+#[test]
+fn torn_tail_is_storage_on_read() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let extra = framed(&[LogEvent {
+        seq: 2,
+        timestamp: 11,
+        payload: encoded(&Record::Op(Op::AddKind {
+            kind: "k".to_string(),
+        })),
+    }]);
+    append_bytes(&store, &extra[..3]);
+    let before = match fs::read(log_path(&store)) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("read"),
+    };
+    let output = run(&store, &["status"]);
+    assert_fail(&output, 6, "storage", "torn");
+    let after = match fs::read(log_path(&store)) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("read"),
+    };
+    assert_eq!(after, before);
+}
+
+#[test]
+fn zero_byte_log_is_corrupt_header_on_read_init_and_write() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    if fs::write(log_path(&store), []).is_err() {
+        panic!("truncate");
+    }
+    assert_fail(&run(&store, &["status"]), 6, "storage", "corruptHeader");
+    assert_zero_byte_log(&store);
+    assert_fail(&run(&store, &["init"]), 6, "storage", "corruptHeader");
+    assert_zero_byte_log(&store);
+    assert_fail(
+        &run(&store, &["vocab", "add", "person"]),
+        6,
+        "storage",
+        "corruptHeader",
+    );
+    assert_zero_byte_log(&store);
+}
+
+fn assert_zero_byte_log(dir: &Path) {
+    let bytes = match fs::read(log_path(dir)) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("read"),
+    };
+    if !bytes.is_empty() {
+        panic!("log rewritten");
+    }
+}
+
+#[cfg(unix)]
+fn bad_utf8() -> std::ffi::OsString {
+    OsStr::from_bytes(b"\xff").to_os_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_positional_is_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let bad = bad_utf8();
+    let output = run_os(&[
+        OsStr::new("--dir"),
+        store.as_os_str(),
+        OsStr::new("vocab"),
+        OsStr::new("add"),
+        bad.as_os_str(),
+    ]);
+    assert_fail(&output, 2, "invalidInput", "invalidUtf8");
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_value_flag_is_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed_person(&store);
+    let bad = bad_utf8();
+    let output = run_os(&[
+        OsStr::new("--dir"),
+        store.as_os_str(),
+        OsStr::new("node"),
+        OsStr::new("record"),
+        OsStr::new("person"),
+        OsStr::new("--value"),
+        bad.as_os_str(),
+    ]);
+    assert_fail(&output, 2, "invalidInput", "invalidUtf8");
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_dir_flag_is_usage() {
+    let bad = bad_utf8();
+    let output = run_os(&[OsStr::new("--dir"), bad.as_os_str(), OsStr::new("status")]);
+    assert_fail(&output, 2, "invalidInput", "invalidUtf8");
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_now_flag_is_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let bad = bad_utf8();
+    let output = run_os(&[
+        OsStr::new("--dir"),
+        store.as_os_str(),
+        OsStr::new("--now"),
+        bad.as_os_str(),
+        OsStr::new("status"),
+    ]);
+    assert_fail(&output, 2, "invalidInput", "invalidUtf8");
 }

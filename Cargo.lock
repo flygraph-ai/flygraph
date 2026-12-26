@@ -31,8 +31,3 @@ dependencies = [
 [[package]]
 name = "flygraph-tests"
 version = "0.0.0"
-dependencies = [
- "flygraph-core",
- "flygraph-spec",
- "flygraph-store",
-]

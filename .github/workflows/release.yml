@@ -1,0 +1,260 @@
+name: release
+
+on:
+  release:
+    types:
+      - published
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: verify release identity
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import pathlib
+          import re
+          import sys
+          import tomllib
+
+          tag = os.environ["TAG"]
+          match = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)", tag)
+          if match is None:
+              sys.stderr.write("release tag must be vX.Y.Z\n")
+              sys.exit(1)
+          version = match.group(1)
+          workspace = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          cargo_version = workspace.get("workspace", {}).get("package", {}).get("version")
+          if cargo_version != version:
+              sys.stderr.write("tag %s does not match workspace version %s\n" % (tag, cargo_version))
+              sys.exit(1)
+          digest = hashlib.sha256(pathlib.Path("spec/CONTRACT.md").read_bytes()).hexdigest()
+          expected = "7a931658f0ef1d308ead95ef3ec3d98d8eab199c8f4d5076465ea74af222c8da"
+          if digest != expected:
+              sys.stderr.write("spec/CONTRACT.md SHA-256 mismatch\n")
+              sys.exit(1)
+          PY
+
+  build:
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            archive: tar.gz
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            archive: tar.gz
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            archive: zip
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: install musl tools
+        if: endsWith(matrix.target, 'musl')
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: build flygraph
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            *musl)
+              export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+              ;;
+          esac
+          cargo build --release -p flygraph-cli --bin flygraph --locked --target "$TARGET"
+      - name: verify musl static
+        if: endsWith(matrix.target, 'musl')
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bin="target/${TARGET}/release/flygraph"
+          info=$(file "$bin")
+          printf '%s\n' "$info"
+          case "$info" in
+            *static*)
+              ;;
+            *)
+              printf 'musl binary is not static\n' >&2
+              exit 1
+              ;;
+          esac
+          case "$info" in
+            *dynamically\ linked*)
+              printf 'musl binary is dynamically linked\n' >&2
+              exit 1
+              ;;
+          esac
+          dyn=$(readelf -d "$bin" 2>&1 || true)
+          printf '%s\n' "$dyn"
+          if printf '%s\n' "$dyn" | grep -q NEEDED; then
+            printf 'musl binary has dynamic linker dependencies\n' >&2
+            exit 1
+          fi
+          if readelf -l "$bin" | grep -q 'program interpreter'; then
+            printf 'musl binary has a dynamic interpreter\n' >&2
+            exit 1
+          fi
+      - name: package archive
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1; then
+            py=python3
+          else
+            py=python
+          fi
+          "$py" - <<'PY'
+          import os
+          import pathlib
+          import shutil
+          import tarfile
+          import zipfile
+
+          tag = os.environ["TAG"]
+          target = os.environ["TARGET"]
+          archive = os.environ["ARCHIVE"]
+          stem = "flygraph-%s-%s" % (tag, target)
+          root = pathlib.Path("pkg") / stem
+          if root.exists():
+              shutil.rmtree(root)
+          root.mkdir(parents=True)
+          bin_name = "flygraph.exe" if target.endswith("windows-msvc") else "flygraph"
+          src = pathlib.Path("target") / target / "release" / bin_name
+          shutil.copy2(src, root / bin_name)
+          shutil.copy2("LICENSE", root / "LICENSE")
+          shutil.copy2("README.md", root / "README.md")
+          out = pathlib.Path("out")
+          out.mkdir(exist_ok=True)
+          dest = out / ("%s.%s" % (stem, archive))
+          if archive == "zip":
+              with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for path in sorted(root.rglob("*")):
+                      zf.write(path, path.relative_to(root.parent).as_posix())
+          else:
+              with tarfile.open(dest, "w:gz") as tf:
+                  tf.add(root, arcname=stem)
+          PY
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: out/flygraph-${{ github.event.release.tag_name }}-${{ matrix.target }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish:
+    needs:
+      - verify
+      - build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums sizes and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import pathlib
+          import sys
+
+          tag = os.environ["TAG"]
+          dist = pathlib.Path("dist")
+          targets = [
+              ("x86_64-unknown-linux-gnu", "tar.gz"),
+              ("aarch64-unknown-linux-gnu", "tar.gz"),
+              ("x86_64-unknown-linux-musl", "tar.gz"),
+              ("aarch64-unknown-linux-musl", "tar.gz"),
+              ("x86_64-apple-darwin", "tar.gz"),
+              ("aarch64-apple-darwin", "tar.gz"),
+              ("x86_64-pc-windows-msvc", "zip"),
+              ("aarch64-pc-windows-msvc", "zip"),
+          ]
+          rows = []
+          sums = []
+          missing = []
+          for target, ext in targets:
+              name = "flygraph-%s-%s.%s" % (tag, target, ext)
+              path = dist / name
+              if not path.is_file():
+                  missing.append(name)
+                  continue
+              data = path.read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              size = len(data)
+              mib = size / 1048576
+              rows.append((name, size, mib))
+              sums.append("%s  %s" % (digest, name))
+          if missing:
+              sys.stderr.write("missing archives:\n%s\n" % "\n".join(missing))
+              sys.exit(1)
+          pathlib.Path("SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+          header = "| Archive | Bytes | MiB |"
+          sep = "|---|---:|---:|"
+          lines = [header, sep]
+          for name, size, mib in rows:
+              lines.append("| `%s` | %d | %.3f |" % (name, size, mib))
+          table = "\n".join(lines)
+          print(table)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as handle:
+                  handle.write("## Release archives\n\n")
+                  handle.write(table)
+                  handle.write("\n")
+          PY
+          gh release upload "$TAG" dist/flygraph-"$TAG"-*.tar.gz dist/flygraph-"$TAG"-*.zip SHA256SUMS.txt --repo "$GH_REPO" --clobber

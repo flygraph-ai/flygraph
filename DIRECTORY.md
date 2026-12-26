@@ -12,7 +12,8 @@ flygraph/
 ├── .github/
 │   ├── zero_comments.py
 │   └── workflows/
-│       └── ci.yml
+│       ├── ci.yml
+│       └── release.yml
 ├── docs/
 │   └── guide.md
 ├── spec/

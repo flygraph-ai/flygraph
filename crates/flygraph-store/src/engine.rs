@@ -17,6 +17,7 @@ pub struct Store {
     len: u64,
     halt: Option<(u64, Damage)>,
     writable: bool,
+    poisoned: bool,
 }
 
 enum Scan {
@@ -60,12 +61,19 @@ impl Store {
         if let Some((offset, damage)) = self.halt {
             return Err(StoreError::Corrupt { offset, damage });
         }
+        if self.poisoned {
+            return Err(StoreError::Poisoned);
+        }
         if !self.writable {
             return Err(StoreError::ReadOnly);
         }
         let frame = encode_frame(events).map_err(StoreError::Frame)?;
         check_sequence(events, self.last_seq())?;
-        write_frame(&mut self.log, self.len, &frame)?;
+        if let Err(error) = write_frame(&mut self.log, self.len, &frame) {
+            self.poisoned = true;
+            self.writable = false;
+            return Err(error);
+        }
         self.len += frame.len() as u64;
         self.frames.push(events.to_vec());
         Ok(())
@@ -164,6 +172,7 @@ fn init_empty(dir: &Path, mut log: File, lock: File, writable: bool) -> Result<S
         len: HEADER_LEN as u64,
         halt: None,
         writable,
+        poisoned: false,
     })
 }
 
@@ -228,6 +237,7 @@ fn ready(
         len: (HEADER_LEN + valid) as u64,
         halt,
         writable,
+        poisoned: false,
     })
 }
 

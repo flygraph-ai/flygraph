@@ -48,6 +48,20 @@ fn bin_name() -> &'static str {
 }
 
 fn flygraph_bin() -> PathBuf {
+    let candidate = locate_bin();
+    if candidate.is_file() {
+        return candidate;
+    }
+    build_bin();
+    let built = locate_bin();
+    if built.is_file() {
+        built
+    } else {
+        panic!("missing {}", built.display());
+    }
+}
+
+fn locate_bin() -> PathBuf {
     if let Some(path) = option_env!("CARGO_BIN_EXE_flygraph") {
         let candidate = PathBuf::from(path);
         if candidate.is_file() {
@@ -62,6 +76,10 @@ fn flygraph_bin() -> PathBuf {
             }
         }
     }
+    fallback_bin()
+}
+
+fn fallback_bin() -> PathBuf {
     let mut fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     fallback.pop();
     fallback.pop();
@@ -69,6 +87,20 @@ fn flygraph_bin() -> PathBuf {
     fallback.push("debug");
     fallback.push(bin_name());
     fallback
+}
+
+fn build_bin() {
+    let cargo = match std::env::var("CARGO") {
+        Ok(path) => path,
+        Err(_) => String::from("cargo"),
+    };
+    let status = Command::new(cargo)
+        .args(["build", "-p", "flygraph-cli", "--locked"])
+        .status();
+    match status {
+        Ok(code) if code.success() => {}
+        _ => panic!("build flygraph-cli"),
+    }
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {

@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use flygraph_tests::oracle::{
     LEAN_PAYLOAD_CEILING, LogEvent, MAX_EVENT_ID, MAX_PAYLOAD, Op, Outcome, Reason, Record, Reject,
@@ -118,7 +119,7 @@ fn accepted_op(kind: usize, i: usize) -> Vec<LogEvent> {
         },
         2 => Op::CreateNode {
             kind: "n".to_string(),
-            value: if i % 2 == 0 {
+            value: if i.is_multiple_of(2) {
                 None
             } else {
                 Some(String::new())
@@ -1243,9 +1244,15 @@ fn render_trace_input(logs: &[Vec<LogEvent>]) -> String {
     out
 }
 
+static TRACE_INPUT_ID: AtomicU64 = AtomicU64::new(0);
+
 fn run_r8trace(bin: &Path, input: &str) -> (i32, String) {
-    let dir = env::temp_dir();
-    let path = dir.join(format!("flygraph-r8trace-{}.txt", std::process::id()));
+    let id = TRACE_INPUT_ID.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!(
+        "flygraph-r8trace-{}-{}.txt",
+        std::process::id(),
+        id
+    ));
     if let Ok(mut file) = File::create(&path) {
         let _ = file.write_all(input.as_bytes());
     }

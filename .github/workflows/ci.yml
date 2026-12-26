@@ -1,0 +1,119 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: zero comments
+        run: python3 .github/zero_comments.py
+      - name: production crates
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import sys
+          import tomllib
+
+          root = pathlib.Path(".")
+          allowed = {
+              "flygraph-spec": set(),
+              "flygraph-store": {"flygraph-spec"},
+              "flygraph-core": {"flygraph-spec", "flygraph-store"},
+              "flygraph-cli": {"flygraph-core"},
+          }
+          errors = []
+          workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+          rust_lints = workspace.get("workspace", {}).get("lints", {}).get("rust", {})
+          if rust_lints.get("unsafe_code") != "forbid":
+              errors.append("workspace.lints.rust.unsafe_code must be forbid")
+          for name, allowed_deps in allowed.items():
+              manifest = root / "crates" / name / "Cargo.toml"
+              data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+              deps = data.get("dependencies", {})
+              for dep, spec in deps.items():
+                  if dep not in allowed_deps:
+                      errors.append("%s has external dependency %s" % (name, dep))
+                  elif not (isinstance(spec, dict) and "path" in spec):
+                      errors.append("%s dependency %s must be a path dependency" % (name, dep))
+              crate_lints = data.get("lints", {})
+              if crate_lints.get("workspace") is not True:
+                  errors.append("%s must set lints.workspace = true" % name)
+              unsafe_level = crate_lints.get("rust", {}).get("unsafe_code")
+              if unsafe_level not in (None, "forbid"):
+                  errors.append("%s relaxes unsafe_code" % name)
+              src = root / "crates" / name / "src"
+              if src.is_dir():
+                  for path in src.rglob("*.rs"):
+                      text = path.read_text(encoding="utf-8")
+                      if "allow(unsafe_code)" in text:
+                          errors.append("%s relaxes unsafe_code" % path)
+          tests_manifest = root / "crates" / "flygraph-tests" / "Cargo.toml"
+          tests = tomllib.loads(tests_manifest.read_text(encoding="utf-8"))
+          if tests.get("package", {}).get("publish") is not False:
+              errors.append("flygraph-tests must set publish = false")
+          for name in allowed:
+              manifest = root / "crates" / name / "Cargo.toml"
+              data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+              for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                  if "flygraph-tests" in data.get(section, {}):
+                      errors.append("%s must not depend on flygraph-tests" % name)
+          if errors:
+              sys.stderr.write("\n".join(errors) + "\n")
+              sys.exit(1)
+          PY
+      - uses: EmbarkStudios/cargo-deny-action@v2.1.5
+        with:
+          command: check
+          arguments: --locked
+          command-arguments: advisories bans licenses sources
+
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rust:
+          - 1.89.0
+          - stable
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+          components: clippy, rustfmt
+      - name: cargo check
+        run: cargo check --workspace --locked
+      - name: cargo fmt
+        run: cargo fmt --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings -W clippy::unwrap_used -W clippy::expect_used -W clippy::cognitive_complexity
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  cross-platform:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test
+        run: cargo test --workspace --locked

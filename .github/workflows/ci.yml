@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -39,15 +39,28 @@ jobs:
           rust_lints = workspace.get("workspace", {}).get("lints", {}).get("rust", {})
           if rust_lints.get("unsafe_code") != "forbid":
               errors.append("workspace.lints.rust.unsafe_code must be forbid")
+          def production_dep_tables(data):
+              tables = [
+                  data.get("dependencies", {}),
+                  data.get("build-dependencies", {}),
+              ]
+              for target in data.get("target", {}).values():
+                  if isinstance(target, dict):
+                      tables.append(target.get("dependencies", {}))
+                      tables.append(target.get("build-dependencies", {}))
+              return tables
+
           for name, allowed_deps in allowed.items():
               manifest = root / "crates" / name / "Cargo.toml"
               data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-              deps = data.get("dependencies", {})
-              for dep, spec in deps.items():
-                  if dep not in allowed_deps:
-                      errors.append("%s has external dependency %s" % (name, dep))
-                  elif not (isinstance(spec, dict) and "path" in spec):
-                      errors.append("%s dependency %s must be a path dependency" % (name, dep))
+              for deps in production_dep_tables(data):
+                  for dep, spec in deps.items():
+                      if dep == "flygraph-tests":
+                          errors.append("%s must not depend on flygraph-tests" % name)
+                      if dep not in allowed_deps:
+                          errors.append("%s has external dependency %s" % (name, dep))
+                      elif not (isinstance(spec, dict) and "path" in spec):
+                          errors.append("%s dependency %s must be a path dependency" % (name, dep))
               crate_lints = data.get("lints", {})
               if crate_lints.get("workspace") is not True:
                   errors.append("%s must set lints.workspace = true" % name)
@@ -67,8 +80,13 @@ jobs:
           for name in allowed:
               manifest = root / "crates" / name / "Cargo.toml"
               data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-              for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-                  if "flygraph-tests" in data.get(section, {}):
+              tables = production_dep_tables(data)
+              tables.append(data.get("dev-dependencies", {}))
+              for target in data.get("target", {}).values():
+                  if isinstance(target, dict):
+                      tables.append(target.get("dev-dependencies", {}))
+              for deps in tables:
+                  if "flygraph-tests" in deps:
                       errors.append("%s must not depend on flygraph-tests" % name)
           if errors:
               sys.stderr.write("\n".join(errors) + "\n")
@@ -90,7 +108,7 @@ jobs:
           - stable
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ matrix.rust }}
           components: clippy, rustfmt
@@ -101,7 +119,7 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --locked --all-targets -- -D warnings -W clippy::unwrap_used -W clippy::expect_used -W clippy::cognitive_complexity
       - name: cargo test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
   cross-platform:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -114,6 +132,8 @@ jobs:
           - windows-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
       - name: cargo test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast

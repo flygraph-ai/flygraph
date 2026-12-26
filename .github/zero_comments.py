@@ -270,22 +270,69 @@ def yaml_block_header(line):
     return False
 
 
+def yaml_run_block(line):
+    stripped = line.lstrip(" ")
+    if stripped.startswith("- "):
+        stripped = stripped[2:].lstrip(" ")
+    return stripped.startswith("run:")
+
+
+def shell_line_comment(raw):
+    j = 0
+    n = len(raw)
+    while j < n:
+        if raw[j] == "'":
+            j += 1
+            while j < n and raw[j] != "'":
+                j += 1
+            if j < n:
+                j += 1
+            continue
+        if raw[j] == '"':
+            j += 1
+            while j < n:
+                if raw[j] == "\\":
+                    j += 2
+                    continue
+                if raw[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            continue
+        if raw[j] == "\\":
+            j += 2
+            continue
+        if raw[j] == "#" and (j == 0 or raw[j - 1] in " \t"):
+            return True
+        j += 1
+    return False
+
+
 def scan_yaml(text):
     hits = []
     lines = text.splitlines(keepends=True)
     i = 0
     block_indent = None
+    block_is_run = False
     while i < len(lines):
         line = lines[i]
         raw = line[:-1] if line.endswith("\n") else line
         indent = len(raw) - len(raw.lstrip(" "))
         if block_indent is not None:
             if raw.strip() == "" or indent > block_indent:
+                if raw.strip() != "":
+                    if block_is_run:
+                        if shell_line_comment(raw):
+                            hits.append(i + 1)
+                    elif raw.lstrip(" \t").startswith("#"):
+                        hits.append(i + 1)
                 i += 1
                 continue
             block_indent = None
+            block_is_run = False
         if yaml_block_header(raw):
             block_indent = indent
+            block_is_run = yaml_run_block(raw)
             i += 1
             continue
         j = 0
@@ -312,6 +359,15 @@ def scan_yaml(text):
             j += 1
         i += 1
     return hits
+
+
+def scan_cargo_lock(text):
+    lines = text.splitlines(keepends=True)
+    i = 0
+    while i < len(lines) and lines[i].lstrip(" \t").startswith("#"):
+        i += 1
+    hits = scan_toml("".join(lines[i:]))
+    return [line + i for line in hits]
 
 
 def scan_shell(text):
@@ -353,7 +409,7 @@ def scan_gitignore(text):
 def scan_file(path, text):
     name = os.path.basename(path)
     if name == "Cargo.lock":
-        return []
+        return scan_cargo_lock(text)
     ext = os.path.splitext(name)[1]
     if ext == ".rs":
         return scan_rust(text)
@@ -375,7 +431,7 @@ def scan_file(path, text):
 def should_scan(path):
     name = os.path.basename(path)
     if name == "Cargo.lock":
-        return False
+        return True
     if name in SCAN_NAMES:
         return True
     return os.path.splitext(name)[1] in SCAN_EXTS

@@ -12,8 +12,25 @@ use std::io::{self, Write};
 use std::path::Path;
 
 pub fn main_exit() -> u8 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    match utf8_args() {
+        Ok(args) => finish(run(&args)),
+        Err(fail) => finish(Err(fail)),
+    }
+}
+
+fn utf8_args() -> CliResult<Vec<String>> {
+    let mut args = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.into_string() {
+            Ok(text) => args.push(text),
+            Err(_) => return Err(Fail::usage("invalidUtf8", "invalid UTF-8 argument")),
+        }
+    }
+    Ok(args)
+}
+
+fn finish(result: CliResult<()>) -> u8 {
+    match result {
         Ok(()) => 0,
         Err(fail) => {
             let _ = write_err(&fail);

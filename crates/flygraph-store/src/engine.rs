@@ -6,7 +6,7 @@ use flygraph_spec::{
     encode_header, log_header, read_frame,
 };
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub struct Store {
@@ -112,13 +112,29 @@ impl Store {
 
     fn finish(dir: &Path, lock: File, writable: bool) -> Result<Self, StoreError> {
         let path = dir.join(LOG_NAME);
-        let mut log = open_log(&path, writable)?;
-        let bytes = read_all(&mut log)?;
-        if bytes.is_empty() {
-            return init_empty(dir, log, lock, writable);
+        if writable {
+            finish_write(dir, &path, lock)
+        } else {
+            load_log(dir, &path, lock, false)
         }
-        load_existing(dir, log, lock, writable, &bytes)
     }
+}
+
+fn finish_write(dir: &Path, path: &Path, lock: File) -> Result<Store, StoreError> {
+    match create_log(path) {
+        Ok(log) => init_empty(dir, log, lock, true),
+        Err(source) if source.kind() == ErrorKind::AlreadyExists => load_log(dir, path, lock, true),
+        Err(source) => Err(StoreError::io("open log", source)),
+    }
+}
+
+fn load_log(dir: &Path, path: &Path, lock: File, writable: bool) -> Result<Store, StoreError> {
+    let mut log = open_existing_log(path, writable)?;
+    let bytes = read_all(&mut log)?;
+    if bytes.is_empty() {
+        return Err(StoreError::CorruptHeader);
+    }
+    load_existing(dir, log, lock, writable, &bytes)
 }
 
 impl Drop for Store {
@@ -127,21 +143,23 @@ impl Drop for Store {
     }
 }
 
-fn open_log(path: &Path, writable: bool) -> Result<File, StoreError> {
+fn create_log(path: &Path) -> Result<File, std::io::Error> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+fn open_existing_log(path: &Path, writable: bool) -> Result<File, StoreError> {
+    let mut options = OpenOptions::new();
+    options.read(true);
     if writable {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .map_err(|source| StoreError::io("open log", source))
-    } else {
-        OpenOptions::new()
-            .read(true)
-            .open(path)
-            .map_err(|source| StoreError::io("open log", source))
+        options.write(true);
     }
+    options
+        .open(path)
+        .map_err(|source| StoreError::io("open log", source))
 }
 
 fn read_all(file: &mut File) -> Result<Vec<u8>, StoreError> {

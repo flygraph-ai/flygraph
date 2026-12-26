@@ -57,7 +57,9 @@ flygraph store
 flygraph clock
 ```
 
-`init` opens or creates the store and writes genesis if the log is empty.
+`init` creates the store when the log file is absent.
+
+`init` writes the genesis header only for a new log file.
 
 `status` and `store` write the last event id, the last event time, the clock, and the format version.
 
@@ -214,17 +216,59 @@ The error object does not contain raw operating-system error text.
 | Code | Category | Examples |
 |---|---|---|
 | 0 | ok | The command succeeds. |
-| 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. |
+| 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. |
 | 3 | notFound | The store is absent. A `*Unknown` reject occurs. A live node is absent. |
 | 4 | conflict | `nodeHeld`. `claimExpired`. The store is locked. |
 | 5 | invariant | Other rejects. A replay halt. |
-| 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. |
+| 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. A torn tail on a read. A 0-byte or damaged header. |
 
 Write commands use a non-blocking exclusive lock.
 
 If another process holds the lock, the exit code is 4 and the code is `locked`.
 
 Read commands use a shared lock.
+
+## Crash recovery
+
+The log file is append-only.
+
+A write can stop in the middle of a frame.
+
+The last frame is then incomplete.
+
+A read command does not change the log.
+
+If a read command finds a valid header and an incomplete last frame, the exit code is 6.
+
+The code is `torn`.
+
+The log stays unchanged.
+
+A write command, including `init`, opens the log for write.
+
+If that write open finds a valid header and an incomplete last frame, the program truncates the incomplete frame.
+
+Then the write command continues.
+
+A complete frame with invalid bytes is not a torn tail.
+
+Every command stops.
+
+The exit code is 6.
+
+The program does not skip the frame.
+
+If `.flygraph/log` exists and the file has 0 bytes, the header is damaged.
+
+Every command, including `init`, returns exit code 6.
+
+The code is `corruptHeader`.
+
+The command does not write a new header.
+
+The 0-byte file stays unchanged.
+
+If the header bytes are damaged, the result is the same.
 
 ## Agent pattern
 

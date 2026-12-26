@@ -754,6 +754,31 @@ fn open_shared_on_zero_byte_log_is_corrupt_header() {
     cleanup(&dir);
 }
 
+#[test]
+fn existing_zero_byte_log_is_corrupt_header_on_write_open() {
+    let dir = temp_dir();
+    {
+        let _store = open_store(&dir);
+    }
+    write_log(&dir, &[]);
+    match Store::open(&dir) {
+        Err(StoreError::CorruptHeader) => {}
+        _ => panic!("zero open"),
+    }
+    assert_eq!(read_log(&dir), Vec::<u8>::new());
+    match Store::try_open(&dir) {
+        Err(StoreError::CorruptHeader) => {}
+        _ => panic!("zero try_open"),
+    }
+    assert_eq!(read_log(&dir), Vec::<u8>::new());
+    match Store::open_shared(&dir) {
+        Err(StoreError::CorruptHeader) => {}
+        _ => panic!("zero shared"),
+    }
+    assert_eq!(read_log(&dir), Vec::<u8>::new());
+    cleanup(&dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn failed_append_poisons_store() {

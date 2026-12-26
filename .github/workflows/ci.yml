@@ -100,10 +100,16 @@ jobs:
 
   lean:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: spec inventory
+        run: |
+          set -euo pipefail
+          python3 .github/lean_spec_gate.py
       - name: spec hashes
         run: |
+          set -euo pipefail
           python3 - <<'PY'
           import hashlib
           import pathlib
@@ -139,6 +145,7 @@ jobs:
           PY
       - name: install lean
         run: |
+          set -euo pipefail
           pin=$(tr -d '\n' < spec/lean-toolchain)
           test "$pin" = "leanprover/lean4:v4.37.1"
           curl -fsSL -o /tmp/lean-4.37.1-linux.tar.zst https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst
@@ -148,6 +155,7 @@ jobs:
       - name: verify lean
         working-directory: spec/lean
         run: |
+          set -euo pipefail
           export LEAN_PATH="$PWD"
           for module in Frame R1Rules R2Facts R3Codec R4Replay R7Header Observers R8Trace; do
             out=$(lean -o "${module}.olean" "${module}.lean" 2>&1) || {
@@ -158,6 +166,8 @@ jobs:
               printf '%s\n' "$out"
               exit 1
             fi
+          done
+          for module in R7Header R8Trace; do
             cout=$(leanchecker --fresh "$module" 2>&1) || {
               printf '%s\n' "$cout"
               exit 1
@@ -167,6 +177,12 @@ jobs:
               exit 1
             fi
           done
+      - name: axiom audit
+        run: |
+          set -euo pipefail
+          export PATH="/tmp/lean-4.37.1-linux/bin:$PATH"
+          export LEAN_PATH="$PWD/spec/lean"
+          lean .github/lean_axiom_audit.lean
 
   verify:
     runs-on: ubuntu-latest

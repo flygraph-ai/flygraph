@@ -161,6 +161,27 @@ fn node_row_json(row: &NodeRow) -> String {
     }
 }
 
+pub fn text_node_history(rows: &[NodeRow]) -> String {
+    rows.iter()
+        .map(|row| match &row.entry {
+            NodeEntry::Labeled { kind, value } => match value {
+                Some(text) => format!(
+                    "{} {} labeled {} {}",
+                    row.event_id.get(),
+                    row.node.get(),
+                    kind,
+                    text
+                ),
+                None => format!("{} {} labeled {}", row.event_id.get(), row.node.get(), kind),
+            },
+            NodeEntry::Retired => {
+                format!("{} {} retired", row.event_id.get(), row.node.get())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn claim_history_json(rows: &[ClaimRow]) -> String {
     let items: Vec<String> = rows.iter().map(claim_json).collect();
     object(&[("ok", bool_text(true)), ("history", array(&items))])

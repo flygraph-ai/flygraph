@@ -376,6 +376,17 @@ fn vocab_node_edge_claim_ready_workflow() {
     }
     let unclaimed = run(&store, &["node", "unclaimed"]);
     assert_ok(&unclaimed);
+    if stdout_text(&unclaimed) != stdout_text(&ready) {
+        panic!("unclaimed");
+    }
+    let history = run(
+        &store,
+        &["--format", "text", "node", "history", &left.to_string()],
+    );
+    assert_eq!(exit_code(&history), 0);
+    if stdout_text(&history).starts_with('{') {
+        panic!("history text");
+    }
     assert_ok(&run(&store, &["claim", "list"]));
     assert_ok(&run(&store, &["claim", "get", &claim.to_string()]));
     let moved = json_id(&run(

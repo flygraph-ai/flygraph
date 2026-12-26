@@ -277,7 +277,7 @@ fn read_node_history(invocation: &Invocation, graph: &Graph, node: u64) -> CliRe
     write_ok(
         invocation.format,
         &emit::node_history_json(&rows),
-        &emit::node_history_json(&rows),
+        &emit::text_node_history(&rows),
     )
 }
 

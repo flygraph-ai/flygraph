@@ -127,7 +127,7 @@ flygraph claim history CLAIM
 
 `claim retire` uses the claim id.
 
-`claim list` returns leases that are not retired and that satisfy `now < expiresAt`.
+`claim list` returns leases that are not retired and that satisfy `effectiveTime < expiresAt`.
 
 A lease on a retired node stays in `claim list` until the lease expires or the claim retires.
 

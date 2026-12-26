@@ -1,0 +1,127 @@
+use crate::json::{escape, object, u64_text};
+use flygraph_core::{Category, CoreError, Reason};
+
+pub type CliResult<T> = Result<T, Box<Fail>>;
+
+pub struct Fail {
+    pub exit: u8,
+    pub category: &'static str,
+    pub code: String,
+    pub message: String,
+    pub expected_seq: Option<u64>,
+    pub reason: Option<String>,
+    pub reject: Option<String>,
+    pub offset: Option<u64>,
+    pub damage: Option<String>,
+    pub kind: Option<String>,
+    pub id: Option<u64>,
+}
+
+impl Fail {
+    pub fn usage(code: &'static str, message: &str) -> Box<Self> {
+        Box::new(Self::usage_inner(code, message))
+    }
+
+    fn usage_inner(code: &'static str, message: &str) -> Self {
+        Self {
+            exit: Category::InvalidInput.exit_code() as u8,
+            category: Category::InvalidInput.as_str(),
+            code: String::from(code),
+            message: String::from(message),
+            expected_seq: None,
+            reason: None,
+            reject: None,
+            offset: None,
+            damage: None,
+            kind: None,
+            id: None,
+        }
+    }
+
+    pub fn missing_store() -> Box<Self> {
+        Self::from_core(CoreError::NotFound {
+            kind: "store",
+            id: 0,
+        })
+    }
+
+    pub fn from_core(error: CoreError) -> Box<Self> {
+        Box::new(Self::from_core_inner(error))
+    }
+
+    fn from_core_inner(error: CoreError) -> Self {
+        let category = error.category();
+        let mut fail = Self {
+            exit: category.exit_code() as u8,
+            category: category.as_str(),
+            code: String::from(error.code()),
+            message: error.to_string(),
+            expected_seq: error.expected_seq(),
+            reason: None,
+            reject: None,
+            offset: None,
+            damage: None,
+            kind: None,
+            id: None,
+        };
+        fill_core_fields(&mut fail, &error);
+        fail
+    }
+
+    pub fn json(&self) -> String {
+        let mut fields = vec![
+            ("ok", String::from("false")),
+            ("category", escape(self.category)),
+            ("code", escape(&self.code)),
+            ("exit", u64_text(u64::from(self.exit))),
+            ("message", escape(&self.message)),
+        ];
+        push_opt_u64(&mut fields, "expectedSeq", self.expected_seq);
+        push_opt_str(&mut fields, "reason", self.reason.as_deref());
+        push_opt_str(&mut fields, "reject", self.reject.as_deref());
+        push_opt_u64(&mut fields, "offset", self.offset);
+        push_opt_str(&mut fields, "damage", self.damage.as_deref());
+        push_opt_str(&mut fields, "kind", self.kind.as_deref());
+        push_opt_u64(&mut fields, "id", self.id);
+        object(&fields)
+    }
+}
+
+fn fill_core_fields(fail: &mut Fail, error: &CoreError) {
+    if let Some(reason) = error.reason() {
+        fail.reason = Some(String::from(reason.as_str()));
+        if let Reason::Rejected(reject) = reason {
+            fail.reject = Some(String::from(reject.as_str()));
+        }
+    }
+    match error {
+        CoreError::NotFound { kind, id } => {
+            fail.kind = Some(String::from(*kind));
+            fail.id = Some(*id);
+        }
+        CoreError::Corrupt { offset, damage } => {
+            fail.offset = Some(*offset);
+            fail.damage = Some(String::from(damage.as_str()));
+        }
+        CoreError::Rejected(reject) => {
+            fail.reject = Some(String::from(reject.as_str()));
+        }
+        _ => {}
+    }
+}
+
+fn push_opt_u64(fields: &mut Vec<(&'static str, String)>, key: &'static str, value: Option<u64>) {
+    if let Some(number) = value {
+        fields.push((key, u64_text(number)));
+    }
+}
+
+fn push_opt_str(fields: &mut Vec<(&'static str, String)>, key: &'static str, value: Option<&str>) {
+    if let Some(text) = value {
+        fields.push((key, escape(text)));
+    }
+}
+
+pub fn io_fail() -> Box<Fail> {
+    Fail::from_core(CoreError::Io { op: "stdio" })
+}

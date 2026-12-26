@@ -13,6 +13,8 @@ flygraph/
 │   ├── zero_comments.py
 │   └── workflows/
 │       └── ci.yml
+├── docs/
+│   └── guide.md
 ├── spec/
 │   ├── CONTRACT.md
 │   ├── lean-toolchain
@@ -57,9 +59,16 @@ flygraph/
     │       └── state.rs
     ├── flygraph-cli/
     │   ├── Cargo.toml
-    │   └── src/
-    │       ├── main.rs
-    │       └── clock.rs
+    │   ├── src/
+    │   │   ├── main.rs
+    │   │   ├── args.rs
+    │   │   ├── clock.rs
+    │   │   ├── emit.rs
+    │   │   ├── fail.rs
+    │   │   ├── json.rs
+    │   │   └── run.rs
+    │   └── tests/
+    │       └── cli_bin.rs
     └── flygraph-tests/
         ├── Cargo.toml
         ├── src/
@@ -74,5 +83,7 @@ flygraph/
             ├── store_prop.rs
             ├── core_api.rs
             ├── core_prop.rs
+            ├── cli_api.rs
+            ├── cli_prop.rs
             └── tape.rs
 ```

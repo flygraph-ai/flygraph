@@ -47,7 +47,14 @@ flygraph/
     ├── flygraph-core/
     │   ├── Cargo.toml
     │   └── src/
-    │       └── lib.rs
+    │       ├── lib.rs
+    │       ├── clock.rs
+    │       ├── error.rs
+    │       ├── graph.rs
+    │       ├── observe.rs
+    │       ├── replay.rs
+    │       ├── rules.rs
+    │       └── state.rs
     ├── flygraph-cli/
     │   ├── Cargo.toml
     │   └── src/
@@ -65,5 +72,7 @@ flygraph/
             ├── spec_prop.rs
             ├── store.rs
             ├── store_prop.rs
+            ├── core_api.rs
+            ├── core_prop.rs
             └── tape.rs
 ```

@@ -154,6 +154,7 @@ name = "flygraph-tests"
 version = "0.0.0"
 dependencies = [
  "flygraph-spec",
+ "flygraph-store",
  "proptest",
 ]
 

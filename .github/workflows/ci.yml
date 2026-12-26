@@ -98,6 +98,76 @@ jobs:
           arguments: --locked
           command-arguments: advisories bans licenses sources
 
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: spec hashes
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import pathlib
+          import re
+          import sys
+
+          root = pathlib.Path("spec")
+          text = (root / "CONTRACT.md").read_text(encoding="utf-8")
+          rows = re.findall(r"\| `([^`]+)` \| `([0-9a-f]{64})` \|", text)
+          expected = [
+              "lean-toolchain",
+              "lean/Frame.lean",
+              "lean/R1Rules.lean",
+              "lean/R2Facts.lean",
+              "lean/R3Codec.lean",
+              "lean/R4Replay.lean",
+              "lean/R7Header.lean",
+              "lean/Observers.lean",
+              "lean/R8Trace.lean",
+          ]
+          if [rel for rel, _digest in rows] != expected:
+              sys.stderr.write("CONTRACT.md hash table mismatch\n")
+              sys.exit(1)
+          errors = []
+          for rel, digest in rows:
+              path = root / rel
+              actual = hashlib.sha256(path.read_bytes()).hexdigest()
+              if actual != digest:
+                  errors.append("%s" % rel)
+          if errors:
+              sys.stderr.write("\n".join(errors) + "\n")
+              sys.exit(1)
+          PY
+      - name: install lean
+        run: |
+          pin=$(tr -d '\n' < spec/lean-toolchain)
+          test "$pin" = "leanprover/lean4:v4.37.1"
+          curl -fsSL -o /tmp/lean-4.37.1-linux.tar.zst https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst
+          echo "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1  /tmp/lean-4.37.1-linux.tar.zst" | sha256sum -c
+          tar --use-compress-program=unzstd -xf /tmp/lean-4.37.1-linux.tar.zst -C /tmp
+          echo "/tmp/lean-4.37.1-linux/bin" >> "$GITHUB_PATH"
+      - name: verify lean
+        working-directory: spec/lean
+        run: |
+          export LEAN_PATH="$PWD"
+          for module in Frame R1Rules R2Facts R3Codec R4Replay R7Header Observers R8Trace; do
+            out=$(lean -o "${module}.olean" "${module}.lean" 2>&1) || {
+              printf '%s\n' "$out"
+              exit 1
+            }
+            if [ -n "$out" ]; then
+              printf '%s\n' "$out"
+              exit 1
+            fi
+            cout=$(leanchecker --fresh "$module" 2>&1) || {
+              printf '%s\n' "$cout"
+              exit 1
+            }
+            if [ -n "$cout" ]; then
+              printf '%s\n' "$cout"
+              exit 1
+            fi
+          done
+
   verify:
     runs-on: ubuntu-latest
     strategy:

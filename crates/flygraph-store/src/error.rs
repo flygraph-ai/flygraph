@@ -1,0 +1,56 @@
+use flygraph_spec::{Damage, FrameError, HeaderError};
+use std::fmt::{Display, Formatter};
+use std::io;
+
+#[derive(Debug)]
+pub enum StoreError {
+    Io { op: &'static str, source: io::Error },
+    Header(HeaderError),
+    Frame(FrameError),
+    Corrupt { offset: u64, damage: Damage },
+    Locked,
+    Torn,
+    ReadOnly,
+    Sequence { expected: u64, actual: u64 },
+    SeqExhausted,
+}
+
+impl StoreError {
+    pub(crate) fn io(op: &'static str, source: io::Error) -> Self {
+        Self::Io { op, source }
+    }
+}
+
+impl Display for StoreError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { op, source } => write!(f, "{op}: {source}"),
+            Self::Header(error) => write!(f, "{error}"),
+            Self::Frame(error) => write!(f, "{error}"),
+            Self::Corrupt { offset, damage } => write!(f, "{damage} at {offset}"),
+            Self::Locked => f.write_str("locked"),
+            Self::Torn => f.write_str("torn"),
+            Self::ReadOnly => f.write_str("read only"),
+            Self::Sequence { expected, actual } => {
+                write!(f, "sequence {actual} expected {expected}")
+            }
+            Self::SeqExhausted => f.write_str("sequence exhausted"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Header(error) => Some(error),
+            Self::Frame(error) => Some(error),
+            Self::Corrupt { damage, .. } => Some(damage),
+            Self::Locked
+            | Self::Torn
+            | Self::ReadOnly
+            | Self::Sequence { .. }
+            | Self::SeqExhausted => None,
+        }
+    }
+}

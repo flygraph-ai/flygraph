@@ -1,0 +1,457 @@
+use flygraph_spec::{
+    Damage, FrameError, HEADER_LEN, HeaderError, LEGACY_MAGIC, LogEvent, MAX_FRAME_LEN,
+    encode_frame, encode_header, encode_header_version, log_header,
+};
+use flygraph_store::{Store, StoreError, log_path};
+use flygraph_tests::oracle::{self, Opened};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
+use std::thread;
+use std::time::Duration;
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+
+fn temp_dir() -> PathBuf {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("flygraph-store-{}-{}", std::process::id(), id));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
+fn cleanup(dir: &Path) {
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn genesis() -> LogEvent {
+    LogEvent {
+        seq: 1,
+        timestamp: 0,
+        payload: vec![0x10],
+    }
+}
+
+fn add_kind() -> LogEvent {
+    LogEvent {
+        seq: 2,
+        timestamp: 1,
+        payload: vec![0x11, 1, 0, 0, 0, b'k'],
+    }
+}
+
+fn event(seq: u64, payload: &[u8]) -> LogEvent {
+    LogEvent {
+        seq,
+        timestamp: seq as i64,
+        payload: payload.to_vec(),
+    }
+}
+
+fn framed(events: &[LogEvent]) -> Vec<u8> {
+    match encode_frame(events) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("frame"),
+    }
+}
+
+fn open_store(dir: &Path) -> Store {
+    match Store::open(dir) {
+        Ok(store) => store,
+        Err(_) => panic!("open"),
+    }
+}
+
+fn append(store: &mut Store, events: &[LogEvent]) {
+    if store.append(events).is_err() {
+        panic!("append");
+    }
+}
+
+fn read_log(dir: &Path) -> Vec<u8> {
+    match fs::read(log_path(dir)) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("read log"),
+    }
+}
+
+fn write_log(dir: &Path, bytes: &[u8]) {
+    if fs::write(log_path(dir), bytes).is_err() {
+        panic!("write log");
+    }
+}
+
+fn append_log(dir: &Path, bytes: &[u8]) {
+    let mut file = match OpenOptions::new().append(true).open(log_path(dir)) {
+        Ok(file) => file,
+        Err(_) => panic!("append log"),
+    };
+    if file.write_all(bytes).is_err() {
+        panic!("append bytes");
+    }
+}
+
+fn to_oracle_event(event: &LogEvent) -> oracle::LogEvent {
+    oracle::LogEvent {
+        seq: event.seq,
+        timestamp: event.timestamp,
+        payload: event.payload.clone(),
+    }
+}
+
+fn oracle_batches(frames: &[Vec<LogEvent>]) -> Vec<Vec<oracle::LogEvent>> {
+    frames
+        .iter()
+        .map(|frame| frame.iter().map(to_oracle_event).collect())
+        .collect()
+}
+
+fn assert_ready(bytes: &[u8], frames: &[Vec<LogEvent>]) {
+    match oracle::open_file(bytes) {
+        Ok(Opened::Ready { batches, kept }) => {
+            assert_eq!(batches, oracle_batches(frames));
+            assert_eq!(kept, bytes);
+        }
+        _ => panic!("oracle ready"),
+    }
+}
+
+fn max_single_payload() -> usize {
+    MAX_FRAME_LEN - 24
+}
+
+#[test]
+fn create_open_reopen_roundtrip() {
+    let dir = temp_dir();
+    {
+        let mut store = open_store(&dir);
+        assert!(store.is_empty());
+        assert_eq!(store.last_seq(), 0);
+        assert_eq!(store.header(), log_header());
+        append(&mut store, &[genesis()]);
+        append(&mut store, &[add_kind()]);
+        assert_eq!(store.frames(), &[vec![genesis()], vec![add_kind()]]);
+        let collected: Vec<LogEvent> = store.events().cloned().collect();
+        assert_eq!(collected, vec![genesis(), add_kind()]);
+        assert_eq!(store.last_seq(), 2);
+    }
+    let store = open_store(&dir);
+    assert_eq!(store.frames(), &[vec![genesis()], vec![add_kind()]]);
+    let bytes = read_log(&dir);
+    assert_ready(&bytes, store.frames());
+    cleanup(&dir);
+}
+
+#[test]
+fn empty_and_max_frame_refusals() {
+    let dir = temp_dir();
+    let mut store = open_store(&dir);
+    match store.append(&[]) {
+        Err(StoreError::Frame(FrameError::Empty)) => {}
+        _ => panic!("empty"),
+    }
+    let over = event(1, &vec![0x10; max_single_payload() + 1]);
+    match store.append(std::slice::from_ref(&over)) {
+        Err(StoreError::Frame(FrameError::TooLarge | FrameError::PayloadTooLarge)) => {}
+        _ => panic!("too large"),
+    }
+    let max = event(1, &vec![0x10; max_single_payload()]);
+    append(&mut store, std::slice::from_ref(&max));
+    assert_eq!(store.frames(), &[vec![max]]);
+    cleanup(&dir);
+}
+
+#[test]
+fn sequence_mismatch_is_refused() {
+    let dir = temp_dir();
+    let mut store = open_store(&dir);
+    match store.append(&[event(2, &[0x10])]) {
+        Err(StoreError::Sequence {
+            expected: 1,
+            actual: 2,
+        }) => {}
+        _ => panic!("seq"),
+    }
+    append(&mut store, &[genesis()]);
+    match store.append(&[event(1, &[0x11])]) {
+        Err(StoreError::Sequence {
+            expected: 2,
+            actual: 1,
+        }) => {}
+        _ => panic!("repeat"),
+    }
+    cleanup(&dir);
+}
+
+#[test]
+fn torn_eof_cuts_truncate_to_last_frame() {
+    let dir = temp_dir();
+    {
+        let mut store = open_store(&dir);
+        append(&mut store, &[genesis()]);
+    }
+    let prefix = read_log(&dir);
+    let torn = framed(&[add_kind()]);
+    let mut cut = 1;
+    while cut < torn.len() {
+        write_log(&dir, &prefix);
+        append_log(&dir, &torn[..cut]);
+        let store = open_store(&dir);
+        assert_eq!(store.frames(), &[vec![genesis()]]);
+        drop(store);
+        let kept = read_log(&dir);
+        assert_eq!(kept, prefix);
+        match oracle::open_file(&{
+            let mut bytes = prefix.clone();
+            bytes.extend_from_slice(&torn[..cut]);
+            bytes
+        }) {
+            Ok(Opened::Ready { batches, kept }) => {
+                assert_eq!(batches, oracle_batches(&[vec![genesis()]]));
+                assert_eq!(kept, prefix);
+            }
+            _ => panic!("oracle torn"),
+        }
+        cut += 1;
+    }
+    cleanup(&dir);
+}
+
+#[test]
+fn torn_header_prefix_on_empty_log_is_corrupt() {
+    let dir = temp_dir();
+    {
+        let _store = open_store(&dir);
+    }
+    write_log(&dir, &encode_header(log_header())[..16]);
+    match Store::open(&dir) {
+        Err(StoreError::Header(HeaderError::CorruptHeader)) => {}
+        _ => panic!("short header"),
+    }
+    cleanup(&dir);
+}
+
+#[test]
+fn mid_log_crc_corruption_halts() {
+    let dir = temp_dir();
+    {
+        let mut store = open_store(&dir);
+        append(&mut store, &[genesis()]);
+        append(&mut store, &[add_kind()]);
+    }
+    let mut bytes = read_log(&dir);
+    let offset = HEADER_LEN + 8;
+    bytes[offset] ^= 0xFF;
+    write_log(&dir, &bytes);
+    match Store::open(&dir) {
+        Err(StoreError::Corrupt {
+            offset: 32,
+            damage: Damage::BadChecksum,
+        }) => {}
+        Err(StoreError::Corrupt { damage, .. }) => {
+            assert_eq!(damage, Damage::BadChecksum);
+        }
+        _ => panic!("crc"),
+    }
+    assert_eq!(read_log(&dir), bytes);
+    match oracle::open_file(&bytes) {
+        Ok(Opened::Halted {
+            damage: oracle::Damage::BadChecksum,
+            ..
+        }) => {}
+        _ => panic!("oracle crc"),
+    }
+    cleanup(&dir);
+}
+
+#[test]
+fn bad_magic_and_unsupported_version_refuse() {
+    let dir = temp_dir();
+    {
+        let _store = open_store(&dir);
+    }
+    let mut bad_magic = encode_header(log_header()).to_vec();
+    bad_magic[..8].copy_from_slice(&LEGACY_MAGIC);
+    write_log(&dir, &bad_magic);
+    match Store::open(&dir) {
+        Err(StoreError::Header(HeaderError::CorruptHeader)) => {}
+        _ => panic!("magic"),
+    }
+    let bad_version = encode_header_version(2, log_header());
+    write_log(&dir, &bad_version);
+    match Store::open(&dir) {
+        Err(StoreError::Header(HeaderError::BadVersion)) => {}
+        _ => panic!("version"),
+    }
+    cleanup(&dir);
+}
+
+#[test]
+fn zero_tail_bytes_are_damage() {
+    let dir = temp_dir();
+    {
+        let mut store = open_store(&dir);
+        append(&mut store, &[genesis()]);
+    }
+    append_log(&dir, &[0u8; 8]);
+    match Store::open(&dir) {
+        Err(StoreError::Corrupt {
+            damage: Damage::BadLengthChecksum,
+            ..
+        }) => {}
+        _ => panic!("zeros"),
+    }
+    cleanup(&dir);
+}
+
+#[test]
+fn concurrent_try_open_reports_locked() {
+    let dir = temp_dir();
+    let store = open_store(&dir);
+    match Store::try_open(&dir) {
+        Err(StoreError::Locked) => {}
+        Ok(_) => panic!("second open"),
+        Err(_) => panic!("locked"),
+    }
+    drop(store);
+    match Store::try_open(&dir) {
+        Ok(_) => {}
+        Err(_) => panic!("unlocked"),
+    }
+    cleanup(&dir);
+}
+
+#[test]
+fn concurrent_writers_serialize() {
+    let dir = temp_dir();
+    {
+        let mut store = open_store(&dir);
+        append(&mut store, &[genesis()]);
+    }
+    let workers = 4usize;
+    let barrier = Arc::new(Barrier::new(workers));
+    let mut joins = Vec::new();
+    let mut i = 0;
+    while i < workers {
+        let dir = dir.clone();
+        let barrier = Arc::clone(&barrier);
+        joins.push(thread::spawn(move || {
+            barrier.wait();
+            loop {
+                match Store::try_open(&dir) {
+                    Ok(mut store) => {
+                        let seq = store.last_seq() + 1;
+                        append(&mut store, &[event(seq, &[0x11, 1, 0, 0, 0, b'k'])]);
+                        break;
+                    }
+                    Err(StoreError::Locked) => thread::sleep(Duration::from_millis(1)),
+                    Err(_) => panic!("open"),
+                }
+            }
+        }));
+        i += 1;
+    }
+    for join in joins {
+        if join.join().is_err() {
+            panic!("join");
+        }
+    }
+    let store = open_store(&dir);
+    assert_eq!(store.events().count(), 1 + workers);
+    for (expected, event) in (1u64..).zip(store.events()) {
+        assert_eq!(event.seq, expected);
+    }
+    cleanup(&dir);
+}
+
+#[test]
+fn shared_open_reads_and_refuses_append() {
+    let dir = temp_dir();
+    {
+        let mut store = open_store(&dir);
+        append(&mut store, &[genesis()]);
+    }
+    let mut shared = match Store::open_shared(&dir) {
+        Ok(store) => store,
+        Err(_) => panic!("shared"),
+    };
+    assert_eq!(shared.frames(), &[vec![genesis()]]);
+    match shared.append(&[add_kind()]) {
+        Err(StoreError::ReadOnly) => {}
+        _ => panic!("readonly"),
+    }
+    cleanup(&dir);
+}
+
+#[test]
+fn shared_open_refuses_torn_tail_without_truncate() {
+    let dir = temp_dir();
+    {
+        let mut store = open_store(&dir);
+        append(&mut store, &[genesis()]);
+    }
+    let prefix = read_log(&dir);
+    let torn = framed(&[add_kind()]);
+    append_log(&dir, &torn[..3]);
+    match Store::open_shared(&dir) {
+        Err(StoreError::Torn) => {}
+        _ => panic!("torn shared"),
+    }
+    let kept = read_log(&dir);
+    assert_eq!(kept.len(), prefix.len() + 3);
+    let store = open_store(&dir);
+    assert_eq!(store.frames(), &[vec![genesis()]]);
+    drop(store);
+    assert_eq!(read_log(&dir), prefix);
+    cleanup(&dir);
+}
+
+#[test]
+fn errors_implement_display_and_error() {
+    let locked = StoreError::Locked;
+    assert_eq!(locked.to_string(), "locked");
+    let _: &dyn std::error::Error = &locked;
+    let header = StoreError::Header(HeaderError::BadVersion);
+    assert_eq!(header.to_string(), "badVersion");
+    let _: &dyn std::error::Error = &header;
+}
+
+#[test]
+fn reopen_after_torn_recovery_is_idempotent() {
+    let dir = temp_dir();
+    {
+        let mut store = open_store(&dir);
+        append(&mut store, &[genesis()]);
+    }
+    let torn = framed(&[add_kind()]);
+    append_log(&dir, &torn[..torn.len() - 1]);
+    {
+        let store = open_store(&dir);
+        assert_eq!(store.frames(), &[vec![genesis()]]);
+    }
+    let store = open_store(&dir);
+    assert_eq!(store.frames(), &[vec![genesis()]]);
+    cleanup(&dir);
+}
+
+#[test]
+fn log_file_starts_with_header_magic() {
+    let dir = temp_dir();
+    {
+        let _store = open_store(&dir);
+    }
+    let mut file = match fs::File::open(log_path(&dir)) {
+        Ok(file) => file,
+        Err(_) => panic!("log"),
+    };
+    let mut magic = [0u8; 8];
+    if file.read_exact(&mut magic).is_err() {
+        panic!("magic");
+    }
+    assert_eq!(&magic, b"FLYGRAPH");
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        panic!("seek");
+    }
+    cleanup(&dir);
+}

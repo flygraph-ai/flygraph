@@ -42,8 +42,7 @@ flygraph/
     │   └── src/
     │       ├── lib.rs
     │       ├── engine.rs
-    │       ├── frame.rs
-    │       ├── header.rs
+    │       ├── error.rs
     │       └── lock.rs
     ├── flygraph-core/
     │   ├── Cargo.toml
@@ -64,5 +63,7 @@ flygraph/
             ├── spec_cover.rs
             ├── spec_diff.rs
             ├── spec_prop.rs
+            ├── store.rs
+            ├── store_prop.rs
             └── tape.rs
 ```

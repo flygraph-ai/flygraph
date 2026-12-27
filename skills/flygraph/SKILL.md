@@ -8,9 +8,15 @@ compatibility: Requires the flygraph 2.x CLI on macOS, Linux, or Windows. Keep t
 # flygraph
 
 Preflight, before the first write: run `flygraph --version` and `flygraph status`.
-Version 0.2.0 prints plain text. Version 2.x prints JSON. Stop when the binary is not 2.x, or when `status` reports a missing store, `badVersion`, or a legacy `flygraph.db` hint.
+Version 0.2.0 prints plain text. Version 2.x prints JSON. Stop when the binary is not 2.x, or when `status` reports `badVersion` or a legacy `flygraph.db` hint. When `status` reports a missing store and no legacy hint, run `flygraph init`.
 
 Flygraph is an append-only event log. The live view is a typed, leased directed multigraph folded from that log. The agent is the controller. The program has no daemon, query language, or built-in traversal.
+
+## Mental model
+
+- **Headless Turing machine.** The agent is the head. The ledger is the tape. Flygraph has no traversal engine, query language, scheduler, or daemon. The 12 ops terminate. The agent supplies traversal, reasoning, and control flow.
+- **Express through the vocabulary.** Use `vocab add`, multi-kind nodes, typed edges, and expiring claims. Put a related id on an edge or a claim. Keep descriptive text in `--value`. `node ready` reads kinds and edges. Put state that `node ready` must act on in a kind.
+- **History is append-only.** Retire appends an event. Nodes, kinds, and edges stay readable with `--as-of ID` and `event list`. Pass `--now` with `--as-of` to read leases at that time.
 
 The default store is `$CWD/.flygraph/`. `--dir PATH` selects another store. JSON is the default stdout. Errors are JSON on stderr. Keep each command as one process. Read the JSON object. Use the exit code for the next action.
 
@@ -110,10 +116,17 @@ flygraph batch < ops.json
 | CLI command | `op` | Fields |
 |---|---|---|
 | `vocab add` | `addKind` | `kind` |
+| `vocab retire` | `retireKind` | `kind` |
 | `node create` | `createNode` | `key`, `kind`, `value` |
 | `node set-kind` | `setNodeKind` | `node` or `nodeKey` or `nodeOp`, `kind`, `value` |
+| `node unset-kind` | `unsetNodeKind` | `node` or `nodeKey` or `nodeOp`, `kind` |
+| `node retire` | `retireNode` | `node` or `nodeKey` or `nodeOp` |
 | `edge record` | `createEdge` | `src` or `srcKey` or `srcOp`, `dst` or `dstKey` or `dstOp`, `kind` |
+| `edge label` | `labelEdge` | `edge`, `kind` |
+| `edge retire` | `retireEdge` | `edge` |
 | `claim acquire` | `acquireClaim` | `node` or `nodeKey` or `nodeOp`, `holder`, `expiresAt` |
+| `claim transfer` | `transferClaim` | `claim`, `holder`, `expiresAt` |
+| `claim retire` | `retireClaim` | `claim` |
 
 ## Exit codes
 

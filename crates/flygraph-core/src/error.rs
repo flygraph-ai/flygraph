@@ -99,12 +99,15 @@ pub enum CoreError {
         seq: u64,
         code: &'static str,
     },
+    LegacyStore,
 }
 
 impl CoreError {
     pub fn category(&self) -> Category {
         match self {
-            Self::InvalidInput { .. } | Self::BatchRef { .. } => Category::InvalidInput,
+            Self::InvalidInput { .. } | Self::BatchRef { .. } | Self::LegacyStore => {
+                Category::InvalidInput
+            }
             Self::NotFound { .. } | Self::KeyMissing { .. } | Self::KeyRetired { .. } => {
                 Category::NotFound
             }
@@ -146,6 +149,7 @@ impl CoreError {
             Self::Frame(error) => error.as_str(),
             Self::Io { .. } => "io",
             Self::ExportV1 { code, .. } => code,
+            Self::LegacyStore => "legacyStore",
         }
     }
 
@@ -231,6 +235,7 @@ impl Display for CoreError {
             Self::Frame(error) => write!(f, "{error}"),
             Self::Io { op } => write!(f, "io {op}"),
             Self::ExportV1 { seq, code } => write!(f, "{code} at {seq}"),
+            Self::LegacyStore => f.write_str("legacyStore"),
         }
     }
 }
@@ -257,7 +262,8 @@ impl std::error::Error for CoreError {
             | Self::Sequence { .. }
             | Self::SeqExhausted
             | Self::Io { .. }
-            | Self::ExportV1 { .. } => None,
+            | Self::ExportV1 { .. }
+            | Self::LegacyStore => None,
         }
     }
 }
@@ -307,5 +313,6 @@ pub fn map_store(error: StoreError) -> CoreError {
         StoreError::Sequence { expected, actual } => CoreError::Sequence { expected, actual },
         StoreError::SeqExhausted => CoreError::SeqExhausted,
         StoreError::Poisoned => CoreError::Poisoned,
+        StoreError::Legacy => CoreError::LegacyStore,
     }
 }

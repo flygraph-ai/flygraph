@@ -555,7 +555,7 @@ fn wait_flag_and_legacy_hints() {
         panic!("legacy db");
     }
     let status = run(&legacy, &["status"]);
-    assert_fail(&status, 3, "notFound");
+    assert_fail(&status, 2, "legacyStore");
     if !stderr_text(&status).contains("legacy flygraph.db") {
         panic!("legacy hint {}", stderr_text(&status));
     }

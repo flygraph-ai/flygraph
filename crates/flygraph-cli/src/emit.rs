@@ -2,7 +2,8 @@ use crate::args::Format;
 use crate::json::{array, bool_text, escape, i64_text, object, opt_string, string_list, u64_text};
 use flygraph_core::{
     ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, EdgeView, LogEvent, NodeAction, NodeKindAction,
-    NodeKindRow, NodeRow, NodeView, Op, Record, V1Export, V1TimedOp, decode_record,
+    NodeKindRow, NodeRow, NodeView, Op, Record, State, V1Export, V1TimedOp, decode_record,
+    node_key, observed_claim_status,
 };
 
 pub fn ok_id(id: u64) -> String {
@@ -104,27 +105,31 @@ fn kinds_json_array(kinds: &[(String, Option<String>)]) -> String {
     array(&items)
 }
 
-pub fn edges_json(edges: &[EdgeView], meta: ListMeta<'_>) -> String {
-    let items: Vec<String> = edges.iter().map(edge_json).collect();
+pub fn edges_json(state: &State, edges: &[EdgeView], meta: ListMeta<'_>) -> String {
+    let items: Vec<String> = edges.iter().map(|view| edge_json(state, view)).collect();
     list_json("edges", array(&items), meta)
 }
 
-pub fn edge_json(view: &EdgeView) -> String {
+pub fn edge_json(state: &State, view: &EdgeView) -> String {
     object(&[
         ("edge", u64_text(view.edge.get())),
         ("src", u64_text(view.src.get())),
         ("dst", u64_text(view.dst.get())),
         ("kind", escape(&view.kind)),
+        ("srcKey", opt_string(&node_key(state, view.src))),
+        ("dstKey", opt_string(&node_key(state, view.dst))),
     ])
 }
 
-pub fn edge_get_json(view: &EdgeView) -> String {
+pub fn edge_get_json(state: &State, view: &EdgeView) -> String {
     object(&[
         ("ok", bool_text(true)),
         ("edge", u64_text(view.edge.get())),
         ("src", u64_text(view.src.get())),
         ("dst", u64_text(view.dst.get())),
         ("kind", escape(&view.kind)),
+        ("srcKey", opt_string(&node_key(state, view.src))),
+        ("dstKey", opt_string(&node_key(state, view.dst))),
     ])
 }
 
@@ -148,14 +153,14 @@ pub fn claim_json(row: &ClaimRow) -> String {
     ])
 }
 
-pub fn claim_get_json(row: &ClaimRow) -> String {
+pub fn claim_get_json(row: &ClaimRow, ts: i64) -> String {
     object(&[
         ("ok", bool_text(true)),
         ("eventId", u64_text(row.event_id.get())),
         ("claim", u64_text(row.claim.get())),
         ("node", u64_text(row.node.get())),
         ("holder", escape(&row.holder)),
-        ("status", escape(claim_status(row.status))),
+        ("status", escape(observed_claim_status(row, ts).as_str())),
         ("expiresAt", i64_text(row.expires_at)),
     ])
 }
@@ -533,30 +538,31 @@ pub fn text_node(view: &NodeView) -> String {
     }
 }
 
-pub fn text_edges(edges: &[EdgeView]) -> String {
+pub fn text_edges(state: &State, edges: &[EdgeView]) -> String {
     edges
         .iter()
-        .map(|view| {
-            format!(
-                "{} {} {} {}",
-                view.edge.get(),
-                view.src.get(),
-                view.dst.get(),
-                view.kind
-            )
-        })
+        .map(|view| text_edge(state, view))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-pub fn text_edge(view: &EdgeView) -> String {
+pub fn text_edge(state: &State, view: &EdgeView) -> String {
     format!(
-        "{} {} {} {}",
+        "{} {} {} {} {} {}",
         view.edge.get(),
         view.src.get(),
         view.dst.get(),
-        view.kind
+        view.kind,
+        text_key(node_key(state, view.src)),
+        text_key(node_key(state, view.dst))
     )
+}
+
+fn text_key(key: Option<String>) -> String {
+    match key {
+        Some(text) => text,
+        None => String::from("-"),
+    }
 }
 
 pub fn text_claims(claims: &[ClaimRow]) -> String {
@@ -576,13 +582,13 @@ pub fn text_claims(claims: &[ClaimRow]) -> String {
         .join("\n")
 }
 
-pub fn text_claim(row: &ClaimRow) -> String {
+pub fn text_claim(row: &ClaimRow, ts: i64) -> String {
     format!(
         "{} {} {} {} {}",
         row.claim.get(),
         row.node.get(),
         row.holder,
-        claim_status(row.status),
+        observed_claim_status(row, ts).as_str(),
         row.expires_at
     )
 }

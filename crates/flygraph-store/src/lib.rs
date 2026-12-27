@@ -12,3 +12,4 @@ pub use v1::read_v1_events;
 
 pub const LOG_NAME: &str = "log";
 pub const LOCK_NAME: &str = "lock";
+pub const LEGACY_DB_NAME: &str = "flygraph.db";

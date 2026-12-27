@@ -1,6 +1,6 @@
 use flygraph_spec::{HEADER_LEN, LogEvent, encode_frame};
 use flygraph_store::{Store, StoreError, log_path};
-use flygraph_tests::oracle::{self, Opened};
+use flygraph_tests::oracle::{self, HeaderError, Opened};
 use proptest::prelude::*;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -255,18 +255,21 @@ proptest! {
             return Ok(());
         }
         match oracle::open_file(&bytes) {
-            Err(_) => {}
-            Ok(_) => {
-                prop_assert!(false);
-                return Ok(());
-            }
-        }
-        match Store::open(dir) {
-            Err(StoreError::CorruptHeader | StoreError::BadVersion) => {
-                prop_assert_eq!(read_log(dir), bytes);
-            }
+            Err(HeaderError::CorruptHeader) => match Store::open(dir) {
+                Err(StoreError::CorruptHeader) => {
+                    prop_assert_eq!(read_log(dir), bytes);
+                }
+                Ok(_) => prop_assert!(false),
+                Err(_) => prop_assert!(false),
+            },
+            Err(HeaderError::BadVersion) => match Store::open(dir) {
+                Err(StoreError::BadVersion) => {
+                    prop_assert_eq!(read_log(dir), bytes);
+                }
+                Ok(_) => prop_assert!(false),
+                Err(_) => prop_assert!(false),
+            },
             Ok(_) => prop_assert!(false),
-            Err(_) => prop_assert!(false),
         }
     }
 }

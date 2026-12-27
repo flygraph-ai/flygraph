@@ -3,11 +3,10 @@ use flygraph_spec::{
     encode_frame, encode_header, encode_header_version, log_header,
 };
 use flygraph_store::{Store, StoreError, lock_path, log_path};
-use flygraph_tests::oracle::{self, Opened};
+use flygraph_tests::oracle::{self, HeaderError, Opened};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
@@ -16,20 +15,32 @@ use std::time::Duration;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
-fn temp_dir() -> PathBuf {
-    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "flygraph-store-{}-{}-{:?}",
-        std::process::id(),
-        id,
-        thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+struct TempDir {
+    path: PathBuf,
 }
 
-fn cleanup(dir: &Path) {
-    let _ = fs::remove_dir_all(dir);
+impl TempDir {
+    fn new() -> Self {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "flygraph-store-{}-{}-{:?}",
+            std::process::id(),
+            id,
+            thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
 }
 
 fn genesis() -> LogEvent {
@@ -198,19 +209,20 @@ fn write_two_frames(dir: &Path) {
 
 #[test]
 fn create_open_reopen_roundtrip() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     write_two_frames(&dir);
     let store = open_store(&dir);
     assert_eq!(store.frames(), &[vec![genesis()], vec![add_kind()]]);
     assert_eq!(store.halt(), None);
     let bytes = read_log(&dir);
     assert_ready(&bytes, store.frames());
-    cleanup(&dir);
 }
 
 #[test]
 fn empty_and_max_frame_refusals() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     let mut store = open_store(&dir);
     match store.append(&[]) {
         Err(StoreError::Frame(FrameError::Empty)) => {}
@@ -224,12 +236,12 @@ fn empty_and_max_frame_refusals() {
     let max = event(1, &vec![0x10; max_single_payload()]);
     append(&mut store, std::slice::from_ref(&max));
     assert_eq!(store.frames(), &[vec![max]]);
-    cleanup(&dir);
 }
 
 #[test]
 fn sequence_mismatch_is_refused() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     let mut store = open_store(&dir);
     match store.append(&[event(2, &[0x10])]) {
         Err(StoreError::Sequence {
@@ -246,12 +258,12 @@ fn sequence_mismatch_is_refused() {
         }) => {}
         _ => panic!("repeat"),
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn torn_eof_cuts_truncate_to_last_frame() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     let prefix = seeded(&dir);
     let torn = framed(&[add_kind()]);
     let mut cut = 1;
@@ -277,12 +289,12 @@ fn torn_eof_cuts_truncate_to_last_frame() {
         }
         cut += 1;
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn torn_header_prefix_on_empty_log_is_corrupt() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let _store = open_store(&dir);
     }
@@ -291,12 +303,12 @@ fn torn_header_prefix_on_empty_log_is_corrupt() {
         Err(StoreError::CorruptHeader) => {}
         _ => panic!("short header"),
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn first_seq_other_than_one_is_corrupt_header() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let _store = open_store(&dir);
     }
@@ -305,12 +317,12 @@ fn first_seq_other_than_one_is_corrupt_header() {
         Err(StoreError::CorruptHeader) => {}
         _ => panic!("first seq"),
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn mid_log_crc_corruption_keeps_prefix() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let mut store = open_store(&dir);
         append(&mut store, &[genesis()]);
@@ -321,12 +333,12 @@ fn mid_log_crc_corruption_keeps_prefix() {
     bytes[HEADER_LEN + first_len + 8] ^= 0xFF;
     write_log(&dir, &bytes);
     assert_halt(&dir, &[vec![genesis()]], Damage::BadChecksum);
-    cleanup(&dir);
 }
 
 #[test]
 fn intact_damage_at_eof_halts_without_truncate() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     let prefix_bytes = seeded(&dir);
     let prefix = [vec![genesis()]];
 
@@ -351,13 +363,12 @@ fn intact_damage_at_eof_halts_without_truncate() {
     write_log(&dir, &prefix_bytes);
     append_log(&dir, &seal_frame(&[0, 0, 0, 0]));
     assert_halt(&dir, &prefix, Damage::BadBody);
-
-    cleanup(&dir);
 }
 
 #[test]
 fn halt_refuses_append_and_keeps_file() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     let prefix_bytes = seeded(&dir);
     append_log(&dir, &[0u8; 8]);
     let before = read_log(&dir);
@@ -379,12 +390,12 @@ fn halt_refuses_append_and_keeps_file() {
     drop(store);
     assert_eq!(read_log(&dir), before);
     assert_ne!(before, prefix_bytes);
-    cleanup(&dir);
 }
 
 #[test]
 fn bad_magic_and_unsupported_version_refuse() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let _store = open_store(&dir);
     }
@@ -401,12 +412,12 @@ fn bad_magic_and_unsupported_version_refuse() {
         Err(StoreError::BadVersion) => {}
         _ => panic!("version"),
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn concurrent_try_open_reports_locked() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     let store = open_store(&dir);
     match Store::try_open(&dir) {
         Err(StoreError::Locked) => {}
@@ -418,12 +429,12 @@ fn concurrent_try_open_reports_locked() {
         Ok(_) => {}
         Err(_) => panic!("unlocked"),
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn concurrent_writers_serialize() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let mut store = open_store(&dir);
         append(&mut store, &[genesis()]);
@@ -433,7 +444,7 @@ fn concurrent_writers_serialize() {
     let mut joins = Vec::new();
     let mut i = 0;
     while i < workers {
-        let dir = dir.clone();
+        let dir = dir.to_path_buf();
         let barrier = Arc::clone(&barrier);
         joins.push(thread::spawn(move || {
             barrier.wait();
@@ -461,12 +472,12 @@ fn concurrent_writers_serialize() {
     for (expected, event) in (1u64..).zip(store.events()) {
         assert_eq!(event.seq, expected);
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn shared_open_reads_and_refuses_append() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let mut store = open_store(&dir);
         append(&mut store, &[genesis()]);
@@ -481,12 +492,12 @@ fn shared_open_reads_and_refuses_append() {
         _ => panic!("readonly"),
     }
     drop(shared);
-    cleanup(&dir);
 }
 
 #[test]
 fn shared_open_refuses_torn_tail_without_truncate() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let mut store = open_store(&dir);
         append(&mut store, &[genesis()]);
@@ -504,7 +515,6 @@ fn shared_open_refuses_torn_tail_without_truncate() {
     assert_eq!(store.frames(), &[vec![genesis()]]);
     drop(store);
     assert_eq!(read_log(&dir), prefix);
-    cleanup(&dir);
 }
 
 fn assert_error_text(error: &StoreError, text: &str) {
@@ -548,7 +558,8 @@ fn errors_implement_display_and_error() {
 
 #[test]
 fn reopen_after_torn_recovery_is_idempotent() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let mut store = open_store(&dir);
         append(&mut store, &[genesis()]);
@@ -561,12 +572,12 @@ fn reopen_after_torn_recovery_is_idempotent() {
     }
     let store = open_store(&dir);
     assert_eq!(store.frames(), &[vec![genesis()]]);
-    cleanup(&dir);
 }
 
 #[test]
 fn log_file_starts_with_header_magic() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let _store = open_store(&dir);
     }
@@ -582,12 +593,12 @@ fn log_file_starts_with_header_magic() {
     if file.seek(SeekFrom::Start(0)).is_err() {
         panic!("seek");
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn torn_first_frame_cuts_recover_empty_log() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let _store = open_store(&dir);
     }
@@ -604,12 +615,12 @@ fn torn_first_frame_cuts_recover_empty_log() {
         assert_eq!(read_log(&dir), header);
         cut += 1;
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn append_after_torn_recovery_uses_recovered_end() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     let prefix = seeded(&dir);
     let torn = framed(&[add_kind()]);
     append_log(&dir, &torn[..torn.len() / 2]);
@@ -622,12 +633,12 @@ fn append_after_torn_recovery_uses_recovered_end() {
     assert_eq!(store.frames(), &[vec![genesis()], vec![add_kind()]]);
     assert_eq!(store.halt(), None);
     drop(store);
-    cleanup(&dir);
 }
 
 #[test]
 fn multi_event_batch_sequence_gap_is_refused() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     let mut store = open_store(&dir);
     match store.append(&[genesis(), event(3, &[0x11])]) {
         Err(StoreError::Sequence {
@@ -637,12 +648,12 @@ fn multi_event_batch_sequence_gap_is_refused() {
         _ => panic!("gap"),
     }
     assert!(store.frames().is_empty());
-    cleanup(&dir);
 }
 
 #[test]
 fn seq_exhausted_is_refused() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let _store = open_store(&dir);
     }
@@ -659,20 +670,23 @@ fn seq_exhausted_is_refused() {
         Err(StoreError::SeqExhausted) => {}
         _ => panic!("exhausted"),
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn first_seq_zero_and_corrupt_header_crc_refuse() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let _store = open_store(&dir);
     }
-    write_log(&dir, &encode_header(Header { first_seq: 0 }));
+    let zero = encode_header(Header { first_seq: 0 });
+    write_log(&dir, &zero);
     match Store::open(&dir) {
         Err(StoreError::CorruptHeader) => {}
         _ => panic!("zero"),
     }
+    assert_eq!(oracle::open_file(&zero), Err(HeaderError::CorruptHeader));
+    assert_eq!(read_log(&dir), zero.to_vec());
     let mut bad_crc = encode_header(log_header());
     bad_crc[31] ^= 0xFF;
     write_log(&dir, &bad_crc);
@@ -680,12 +694,14 @@ fn first_seq_zero_and_corrupt_header_crc_refuse() {
         Err(StoreError::CorruptHeader) => {}
         _ => panic!("crc"),
     }
-    cleanup(&dir);
+    assert_eq!(oracle::open_file(&bad_crc), Err(HeaderError::CorruptHeader));
+    assert_eq!(read_log(&dir), bad_crc.to_vec());
 }
 
 #[test]
 fn shared_opens_can_coexist() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let mut store = open_store(&dir);
         append(&mut store, &[genesis()]);
@@ -702,12 +718,12 @@ fn shared_opens_can_coexist() {
     assert_eq!(second.frames(), &[vec![genesis()]]);
     drop(first);
     drop(second);
-    cleanup(&dir);
 }
 
 #[test]
 fn shared_open_blocks_exclusive_try_open() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let mut store = open_store(&dir);
         append(&mut store, &[genesis()]);
@@ -722,27 +738,30 @@ fn shared_open_blocks_exclusive_try_open() {
         Err(_) => panic!("locked"),
     }
     drop(shared);
-    cleanup(&dir);
 }
 
 #[test]
 fn blocking_open_waits_for_drop() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     let store = open_store(&dir);
-    let dir2 = dir.clone();
+    let dir2 = dir.to_path_buf();
     let handle = thread::spawn(move || Store::open(&dir2));
     thread::sleep(Duration::from_millis(50));
+    if handle.is_finished() {
+        panic!("open finished");
+    }
     drop(store);
     match handle.join() {
         Ok(Ok(opened)) => drop(opened),
         _ => panic!("block"),
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn open_shared_on_zero_byte_log_is_corrupt_header() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let _store = open_store(&dir);
     }
@@ -751,16 +770,17 @@ fn open_shared_on_zero_byte_log_is_corrupt_header() {
         Err(StoreError::CorruptHeader) => {}
         _ => panic!("zero shared"),
     }
-    cleanup(&dir);
 }
 
 #[test]
 fn existing_zero_byte_log_is_corrupt_header_on_write_open() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let _store = open_store(&dir);
     }
     write_log(&dir, &[]);
+    assert_eq!(oracle::open_file(&[]), Err(HeaderError::CorruptHeader));
     match Store::open(&dir) {
         Err(StoreError::CorruptHeader) => {}
         _ => panic!("zero open"),
@@ -776,7 +796,6 @@ fn existing_zero_byte_log_is_corrupt_header_on_write_open() {
         _ => panic!("zero shared"),
     }
     assert_eq!(read_log(&dir), Vec::<u8>::new());
-    cleanup(&dir);
 }
 
 #[cfg(unix)]
@@ -786,7 +805,8 @@ fn failed_append_poisons_store() {
         poison_child();
         return;
     }
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     let exe = match std::env::current_exe() {
         Ok(path) => path,
         Err(_) => panic!("exe"),
@@ -802,7 +822,6 @@ fn failed_append_poisons_store() {
         Ok(done) if done.status.success() => {}
         _ => panic!("child"),
     }
-    cleanup(&dir);
 }
 
 #[cfg(unix)]
@@ -842,29 +861,56 @@ fn assert_empty_dir_refused(result: Result<Store, StoreError>) {
     }
 }
 
-fn cwd_entry_exists(name: &str) -> bool {
-    Path::new(name).exists()
-}
-
-#[test]
-fn empty_dir_path_is_refused_without_creating_files() {
-    let lock_existed = cwd_entry_exists("lock");
-    let log_existed = cwd_entry_exists("log");
+fn empty_dir_child() {
     let empty = Path::new("");
     assert_empty_dir_refused(Store::open(empty));
     assert_empty_dir_refused(Store::try_open(empty));
     assert_empty_dir_refused(Store::open_shared(empty));
-    if cwd_entry_exists("lock") != lock_existed {
+    if Path::new("lock").exists() {
         panic!("created lock");
     }
-    if cwd_entry_exists("log") != log_existed {
+    if Path::new("log").exists() {
+        panic!("created log");
+    }
+}
+
+#[test]
+fn empty_dir_path_is_refused_without_creating_files() {
+    if std::env::var_os("FLYGRAPH_EMPTY_DIR_CHILD").is_some() {
+        empty_dir_child();
+        return;
+    }
+    let tmp = TempDir::new();
+    if fs::create_dir_all(tmp.path()).is_err() {
+        panic!("temp");
+    }
+    let exe = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(_) => panic!("exe"),
+    };
+    let output = Command::new(exe)
+        .arg("--exact")
+        .arg("empty_dir_path_is_refused_without_creating_files")
+        .arg("--nocapture")
+        .current_dir(tmp.path())
+        .env("FLYGRAPH_EMPTY_DIR_CHILD", "1")
+        .output();
+    match output {
+        Ok(done) if done.status.success() => {}
+        _ => panic!("child"),
+    }
+    if tmp.path().join("lock").exists() {
+        panic!("created lock");
+    }
+    if tmp.path().join("log").exists() {
         panic!("created log");
     }
 }
 
 #[test]
 fn shared_open_refuses_missing_lock_without_creating_it() {
-    let dir = temp_dir();
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
     {
         let mut store = open_store(&dir);
         append(&mut store, &[genesis()]);
@@ -887,5 +933,110 @@ fn shared_open_refuses_missing_lock_without_creating_it() {
     if !lock_path(&dir).is_file() {
         panic!("write missing lock");
     }
-    cleanup(&dir);
+}
+
+#[test]
+fn blocking_shared_open_waits_for_exclusive_lock() {
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
+    {
+        let mut store = open_store(&dir);
+        append(&mut store, &[genesis()]);
+    }
+    let store = open_store(&dir);
+    let dir2 = dir.to_path_buf();
+    let handle = thread::spawn(move || Store::open_shared(&dir2));
+    thread::sleep(Duration::from_millis(50));
+    if handle.is_finished() {
+        panic!("shared finished");
+    }
+    drop(store);
+    match handle.join() {
+        Ok(Ok(opened)) => {
+            assert_eq!(opened.frames(), &[vec![genesis()]]);
+            drop(opened);
+        }
+        _ => panic!("shared wait"),
+    }
+}
+
+#[test]
+fn directory_log_path_is_io_error() {
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
+    if fs::create_dir_all(dir.join("log")).is_err() {
+        panic!("log dir");
+    }
+    match Store::open(&dir) {
+        Err(StoreError::Io { .. }) => {}
+        Ok(_) => panic!("dir log open"),
+        Err(_) => panic!("dir log error"),
+    }
+    match Store::try_open(&dir) {
+        Err(StoreError::Io { .. }) => {}
+        Ok(_) => panic!("dir log try"),
+        Err(_) => panic!("dir log try error"),
+    }
+}
+
+#[test]
+fn enotdir_store_path_is_io_error() {
+    let tmp = TempDir::new();
+    if fs::create_dir_all(tmp.path()).is_err() {
+        panic!("temp");
+    }
+    let file = tmp.path().join("file");
+    if fs::write(&file, b"x").is_err() {
+        panic!("file");
+    }
+    let nested = file.join("store");
+    match Store::open(&nested) {
+        Err(StoreError::Io { .. }) => {}
+        Ok(_) => panic!("enotdir open"),
+        Err(_) => panic!("enotdir open error"),
+    }
+    match Store::try_open(&nested) {
+        Err(StoreError::Io { .. }) => {}
+        Ok(_) => panic!("enotdir try"),
+        Err(_) => panic!("enotdir try error"),
+    }
+    match Store::open_shared(&nested) {
+        Err(StoreError::Io { .. }) => {}
+        Ok(_) => panic!("enotdir shared"),
+        Err(_) => panic!("enotdir shared error"),
+    }
+}
+
+#[test]
+fn leftover_header_tmp_does_not_block_create() {
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
+    if fs::create_dir_all(&dir).is_err() {
+        panic!("dir");
+    }
+    if fs::write(dir.join("log.tmp"), b"partial").is_err() {
+        panic!("tmp");
+    }
+    let store = open_store(&dir);
+    assert!(store.is_empty());
+    assert_eq!(store.len(), HEADER_LEN as u64);
+    drop(store);
+    let bytes = read_log(&dir);
+    assert_eq!(bytes.len(), HEADER_LEN);
+    assert_ready(&bytes, &[]);
+    if dir.join("log.tmp").exists() {
+        panic!("tmp remains");
+    }
+}
+
+#[test]
+fn new_log_header_matches_oracle_empty_file_refusal() {
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
+    let store = open_store(&dir);
+    drop(store);
+    let bytes = read_log(&dir);
+    assert_eq!(bytes.len(), HEADER_LEN);
+    assert_ready(&bytes, &[]);
+    assert_eq!(oracle::open_file(&[]), Err(HeaderError::CorruptHeader));
 }

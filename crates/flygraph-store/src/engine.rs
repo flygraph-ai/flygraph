@@ -9,6 +9,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+const LOG_TMP_NAME: &str = "log.tmp";
+
 pub struct Store {
     log: File,
     lock: File,
@@ -39,7 +41,7 @@ enum Scan {
 impl Store {
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         require_dir(dir)?;
-        fs::create_dir_all(dir).map_err(|source| StoreError::io("create dir", source))?;
+        prepare_dir(dir)?;
         let lock = lock::open_lock_file(&dir.join(LOCK_NAME))?;
         lock::lock_exclusive(&lock)?;
         Self::finish(dir, lock, true)
@@ -47,7 +49,7 @@ impl Store {
 
     pub fn try_open(dir: &Path) -> Result<Self, StoreError> {
         require_dir(dir)?;
-        fs::create_dir_all(dir).map_err(|source| StoreError::io("create dir", source))?;
+        prepare_dir(dir)?;
         let lock = lock::open_lock_file(&dir.join(LOCK_NAME))?;
         lock::try_lock_exclusive(&lock)?;
         Self::finish(dir, lock, true)
@@ -124,9 +126,9 @@ impl Store {
 }
 
 fn finish_write(dir: &Path, path: &Path, lock: File) -> Result<Store, StoreError> {
-    match create_log(path) {
-        Ok(log) => init_empty(dir, log, lock, true),
-        Err(source) if source.kind() == ErrorKind::AlreadyExists => load_log(dir, path, lock, true),
+    match fs::symlink_metadata(path) {
+        Ok(_) => load_log(dir, path, lock, true),
+        Err(source) if source.kind() == ErrorKind::NotFound => init_empty(dir, path, lock),
         Err(source) => Err(StoreError::io("open log", source)),
     }
 }
@@ -144,14 +146,6 @@ impl Drop for Store {
     fn drop(&mut self) {
         lock::unlock(&self.lock);
     }
-}
-
-fn create_log(path: &Path) -> Result<File, std::io::Error> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(path)
 }
 
 fn open_existing_log(path: &Path, writable: bool) -> Result<File, StoreError> {
@@ -174,27 +168,40 @@ fn read_all(file: &mut File) -> Result<Vec<u8>, StoreError> {
     Ok(bytes)
 }
 
-fn init_empty(dir: &Path, mut log: File, lock: File, writable: bool) -> Result<Store, StoreError> {
-    if !writable {
-        return Err(StoreError::CorruptHeader);
-    }
-    let header = log_header();
-    let bytes = encode_header(header);
-    log.write_all(&bytes)
-        .map_err(|source| StoreError::io("write header", source))?;
-    log.sync_all()
-        .map_err(|source| StoreError::io("sync header", source))?;
-    sync_dir(dir)?;
+fn init_empty(dir: &Path, path: &Path, lock: File) -> Result<Store, StoreError> {
+    persist_header(dir, path)?;
+    let log = open_existing_log(path, true)?;
     Ok(Store {
         log,
         lock,
-        header,
+        header: log_header(),
         frames: Vec::new(),
         len: HEADER_LEN as u64,
         halt: None,
-        writable,
+        writable: true,
         poisoned: false,
     })
+}
+
+fn persist_header(dir: &Path, path: &Path) -> Result<(), StoreError> {
+    let tmp = dir.join(LOG_TMP_NAME);
+    let _ = fs::remove_file(&tmp);
+    write_header_tmp(&tmp)?;
+    fs::rename(&tmp, path).map_err(|source| StoreError::io("rename header", source))?;
+    sync_dir(dir)
+}
+
+fn write_header_tmp(tmp: &Path) -> Result<(), StoreError> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(tmp)
+        .map_err(|source| StoreError::io("write header", source))?;
+    file.write_all(&encode_header(log_header()))
+        .map_err(|source| StoreError::io("write header", source))?;
+    file.sync_all()
+        .map_err(|source| StoreError::io("sync header", source))
 }
 
 fn load_existing(
@@ -365,6 +372,44 @@ fn require_dir(dir: &Path) -> Result<(), StoreError> {
         ))
     } else {
         Ok(())
+    }
+}
+
+fn prepare_dir(dir: &Path) -> Result<(), StoreError> {
+    let created = missing_dirs(dir);
+    fs::create_dir_all(dir).map_err(|source| StoreError::io("create dir", source))?;
+    sync_created(&created)
+}
+
+fn missing_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut missing = Vec::new();
+    let mut current = dir.to_path_buf();
+    loop {
+        if current.as_os_str().is_empty() || current.exists() {
+            break;
+        }
+        missing.push(current.clone());
+        match current.parent() {
+            Some(parent) => current = parent.to_path_buf(),
+            None => break,
+        }
+    }
+    missing
+}
+
+fn sync_created(created: &[PathBuf]) -> Result<(), StoreError> {
+    let mut index = created.len();
+    while index > 0 {
+        index -= 1;
+        sync_parent(&created[index])?;
+    }
+    Ok(())
+}
+
+fn sync_parent(path: &Path) -> Result<(), StoreError> {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => sync_dir(parent),
+        _ => sync_dir(Path::new(".")),
     }
 }
 

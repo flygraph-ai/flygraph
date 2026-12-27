@@ -127,6 +127,7 @@ jobs:
               "lean/R2Facts.lean",
               "lean/R3Codec.lean",
               "lean/R4Replay.lean",
+              "lean/R5Store.lean",
               "lean/R7Header.lean",
               "lean/Observers.lean",
               "lean/R8Trace.lean",
@@ -158,7 +159,7 @@ jobs:
         run: |
           set -euo pipefail
           export LEAN_PATH="$PWD"
-          for module in Frame R1Rules R2Facts R3Codec R4Replay R7Header Observers R8Trace; do
+          for module in Frame R1Rules R2Facts R3Codec R4Replay R7Header R5Store Observers R8Trace; do
             start=$(date +%s%N)
             out=$(lean -o "${module}.olean" "${module}.lean" 2>&1) || {
               printf '%s\n' "$out"
@@ -172,7 +173,7 @@ jobs:
             elapsed_ms=$(( (end - start) / 1000000 ))
             printf '%s %d.%03ds\n' "$module" $((elapsed_ms / 1000)) $((elapsed_ms % 1000))
           done
-          for module in R7Header R8Trace; do
+          for module in R7Header R8Trace R5Store; do
             start=$(date +%s%N)
             cout=$(leanchecker --fresh "$module" 2>&1) || {
               printf '%s\n' "$cout"

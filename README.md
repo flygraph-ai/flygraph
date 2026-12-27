@@ -80,6 +80,12 @@ Create the target store with `--now` equal to the source genesis time before `ba
 
 Use `export-v1` to read a version 1 log and write `batch --replay` ops.
 
+Use `--limit N`, `--tail N`, and `--ids-only` on `edge list`.
+
+When `--limit` or `--tail` is active on `edge list`, JSON includes `total` and `truncated`.
+
+When `event list --limit N` is active, JSON includes `total` and `truncated`.
+
 ## Exit codes
 
 | Code | Meaning |

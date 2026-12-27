@@ -13,4 +13,4 @@ name = "flygraph"
 path = "src/main.rs"
 
 [dependencies]
-flygraph-core = { path = "../flygraph-core", version = "2.0.1" }
+flygraph-core = { path = "../flygraph-core", version = "2.1.0" }

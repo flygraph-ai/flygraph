@@ -377,8 +377,17 @@ fn edge_json(view: &EdgeView) -> String {
 }
 
 fn edges_json(edges: &[EdgeView], unknown: &[String]) -> String {
+    edges_json_window(edges, None, None, unknown)
+}
+
+fn edges_json_window(
+    edges: &[EdgeView],
+    total: Option<u64>,
+    truncated: Option<bool>,
+    unknown: &[String],
+) -> String {
     let items: Vec<String> = edges.iter().map(edge_json).collect();
-    list_json("edges", array(&items), None, None, unknown)
+    list_json("edges", array(&items), total, truncated, unknown)
 }
 
 fn claim_status(status: ClaimStatus) -> &'static str {
@@ -510,6 +519,32 @@ fn text_claims(claims: &[ClaimRow]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn window_edges(
+    edges: Vec<EdgeView>,
+    limit: Option<usize>,
+    tail: Option<usize>,
+) -> (Vec<EdgeView>, Option<u64>, Option<bool>) {
+    let total = edges.len() as u64;
+    if let Some(count) = limit {
+        let truncated = edges.len() > count;
+        return (
+            edges.into_iter().take(count).collect(),
+            Some(total),
+            Some(truncated),
+        );
+    }
+    if let Some(count) = tail {
+        let truncated = edges.len() > count;
+        let skip = edges.len().saturating_sub(count);
+        return (
+            edges.into_iter().skip(skip).collect(),
+            Some(total),
+            Some(truncated),
+        );
+    }
+    (edges, None, None)
 }
 
 fn window_nodes(
@@ -797,6 +832,47 @@ fn assert_windowed(
         &run(dir, args),
         &json_line(&nodes_json(nodes, Some(total), Some(truncated), &[])),
     );
+}
+
+fn assert_windowed_edges(
+    dir: &Path,
+    args: &[&str],
+    edges: &[EdgeView],
+    total: u64,
+    truncated: bool,
+    ids_only: bool,
+) {
+    if ids_only {
+        let ids: Vec<u64> = edges.iter().map(|view| view.edge).collect();
+        assert_stdout(
+            &run(dir, args),
+            &json_line(&ids_json(&ids, Some(total), Some(truncated), &[])),
+        );
+        let mut text_args = vec!["--format", "text"];
+        text_args.extend_from_slice(args);
+        assert_stdout(&run(dir, &text_args), &text_line(&text_ids(&ids)));
+        return;
+    }
+    assert_stdout(
+        &run(dir, args),
+        &json_line(&edges_json_window(edges, Some(total), Some(truncated), &[])),
+    );
+}
+
+fn event_ids(text: &str) -> Vec<u64> {
+    let mut ids = Vec::new();
+    let mut rest = text;
+    while let Some(index) = rest.find("\"id\":") {
+        rest = &rest[index + 5..];
+        let end = rest
+            .find(|ch: char| !ch.is_ascii_digit())
+            .unwrap_or(rest.len());
+        if let Ok(id) = rest[..end].parse::<u64>() {
+            ids.push(id);
+        }
+        rest = &rest[end..];
+    }
+    ids
 }
 
 proptest! {
@@ -1203,6 +1279,84 @@ proptest! {
             unclaimed_truncated.unwrap_or(false),
             false,
         );
+    }
+
+    #[test]
+    fn edge_windowing_matches_oracle(
+        node_count in 3usize..6,
+        edge_count in 2usize..5,
+        limit in 1usize..4,
+        tail in 1usize..4,
+    ) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        seed_graph(&store, node_count, edge_count, 0, false);
+        let state = oracle_state(&store);
+        let listed = oracle::edges_filtered(&state, None, None, None);
+        let (limited, total, truncated) = window_edges(listed.clone(), Some(limit), None);
+        let limit_text = limit.to_string();
+        assert_windowed_edges(
+            &store,
+            &["edge", "list", "--limit", &limit_text],
+            &limited,
+            total.unwrap_or(0),
+            truncated.unwrap_or(false),
+            false,
+        );
+        let (tailed, tail_total, tail_truncated) = window_edges(listed.clone(), None, Some(tail));
+        let tail_text = tail.to_string();
+        assert_windowed_edges(
+            &store,
+            &["edge", "list", "--tail", &tail_text],
+            &tailed,
+            tail_total.unwrap_or(0),
+            tail_truncated.unwrap_or(false),
+            false,
+        );
+        assert_windowed_edges(
+            &store,
+            &["edge", "list", "--limit", &limit_text, "--ids-only"],
+            &limited,
+            total.unwrap_or(0),
+            truncated.unwrap_or(false),
+            true,
+        );
+    }
+
+    #[test]
+    fn event_limit_reports_truncated(node_count in 2usize..5, limit in 1usize..4) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        seed_graph(&store, node_count, 1, 0, false);
+        let unbounded = ok(&store, &["event", "list"]);
+        prop_assert!(!unbounded.contains("\"truncated\":"));
+        let ids = event_ids(&unbounded);
+        let total = ids.len() as u64;
+        let truncated = ids.len() > limit;
+        let kept: Vec<u64> = ids.into_iter().take(limit).collect();
+        let limit_text = limit.to_string();
+        let limited = ok(&store, &["event", "list", "--limit", &limit_text]);
+        prop_assert_eq!(event_ids(&limited), kept);
+        let total_field = format!("\"total\":{total}");
+        let truncated_field = format!("\"truncated\":{truncated}");
+        prop_assert!(limited.contains(&total_field));
+        prop_assert!(limited.contains(&truncated_field));
+        let after = ok(
+            &store,
+            &["event", "list", "--after", "1", "--limit", &limit_text],
+        );
+        let after_ids = event_ids(&unbounded)
+            .into_iter()
+            .filter(|id| *id > 1)
+            .collect::<Vec<_>>();
+        let after_total = after_ids.len() as u64;
+        let after_truncated = after_ids.len() > limit;
+        let after_kept: Vec<u64> = after_ids.into_iter().take(limit).collect();
+        prop_assert_eq!(event_ids(&after), after_kept);
+        let after_total_field = format!("\"total\":{after_total}");
+        let after_truncated_field = format!("\"truncated\":{after_truncated}");
+        prop_assert!(after.contains(&after_total_field));
+        prop_assert!(after.contains(&after_truncated_field));
     }
 
     #[test]

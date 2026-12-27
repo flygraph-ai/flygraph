@@ -435,7 +435,7 @@ flygraph edge record SRC|--src-key KEY DST|--dst-key KEY KIND
 flygraph edge label EDGE KIND
 flygraph edge retire EDGE
 flygraph edge get EDGE
-flygraph edge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--strict]
+flygraph edge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--limit N] [--tail N] [--ids-only] [--strict]
 flygraph edge history EDGE
 ```
 
@@ -466,6 +466,16 @@ Repeat `--kind` to keep more than one kind.
 Bare `edge list` returns every live edge with two live endpoints.
 
 An unknown `--kind` on `edge list` follows the same `unknownKinds` and `--strict` rules as `node list`.
+
+`--limit N`, `--tail N`, and `--ids-only` on `edge list` follow the same window rules as `node list`.
+
+The window keeps canonical ascending edge-id order.
+
+When `--limit` or `--tail` is active on `edge list`, JSON includes `"total"` and `"truncated"`.
+
+`--ids-only` on `edge list` writes `"ids"` in place of `"edges"`.
+
+`--format text` with `--ids-only` on `edge list` writes one edge id per line.
 
 An empty `--kind` value is a usage error.
 
@@ -553,6 +563,16 @@ flygraph event list [--after ID] [--limit N]
 `--after ID` keeps events with id greater than `ID`.
 
 `--limit N` keeps the first `N` events after that filter.
+
+When `--limit` is active, JSON includes `"total"` and `"truncated"`.
+
+The program omits those fields when the result is unbounded.
+
+`"truncated"` is `true` when more events remain after the page.
+
+`"truncated"` is `false` when the page holds every remaining event.
+
+`--after ID` and `--as-of ID` apply before `--limit`.
 
 ### Batch
 
@@ -802,6 +822,10 @@ When a filter kind is unknown, the object also writes `unknownKinds`.
 
 Each edge has `edge`, `src`, `dst`, and `kind`.
 
+`--ids-only` on `edge list` writes `ids` in place of `edges`.
+
+When `--limit` or `--tail` is active on `edge list`, the object also writes `total` and `truncated`.
+
 `claim list` writes `claims`.
 
 Each claim has `eventId`, `claim`, `node`, `holder`, `status`, and `expiresAt`.
@@ -809,6 +833,8 @@ Each claim has `eventId`, `claim`, `node`, `holder`, `status`, and `expiresAt`.
 `event list` writes `events`.
 
 Each event has `id`, `time`, `payload`, and decoded op fields.
+
+When `--limit` is active, the object also writes `total` and `truncated`.
 
 `batch` writes `ids`.
 

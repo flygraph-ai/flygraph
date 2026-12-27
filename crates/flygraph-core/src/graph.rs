@@ -181,16 +181,18 @@ impl Graph {
         if ops.is_empty() {
             return Err(CoreError::InvalidInput { code: "batch" });
         }
-        let state = match &self.state {
-            Some(state) => state.clone(),
-            None => {
-                return Err(CoreError::Replay {
-                    expected_seq: 1,
-                    reason: crate::replay::Reason::MissingGenesis,
-                });
-            }
+        let (events, ids, next) = {
+            let state = match self.state.as_ref() {
+                Some(state) => state,
+                None => {
+                    return Err(CoreError::Replay {
+                        expected_seq: 1,
+                        reason: crate::replay::Reason::MissingGenesis,
+                    });
+                }
+            };
+            apply_write_ops(state, now, ops, expect_last_id)?
         };
-        let (events, ids, next) = apply_write_ops(&state, now, ops, expect_last_id)?;
         self.store.append(&events).map_err(map_store)?;
         self.state = Some(next);
         Ok(ids)
@@ -210,16 +212,18 @@ impl Graph {
         if ops.is_empty() {
             return Err(CoreError::InvalidInput { code: "batch" });
         }
-        let state = match &self.state {
-            Some(state) => state.clone(),
-            None => {
-                return Err(CoreError::Replay {
-                    expected_seq: 1,
-                    reason: crate::replay::Reason::MissingGenesis,
-                });
-            }
+        let (events, ids, next) = {
+            let state = match self.state.as_ref() {
+                Some(state) => state,
+                None => {
+                    return Err(CoreError::Replay {
+                        expected_seq: 1,
+                        reason: crate::replay::Reason::MissingGenesis,
+                    });
+                }
+            };
+            apply_timed_write_ops(state, ops, expect_last_id)?
         };
-        let (events, ids, next) = apply_timed_write_ops(&state, ops, expect_last_id)?;
         self.store.append(&events).map_err(map_store)?;
         self.state = Some(next);
         Ok(ids)

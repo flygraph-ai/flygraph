@@ -881,6 +881,77 @@ proptest! {
     }
 
     #[test]
+    fn random_timed_batch_matches_oracle(
+        choices in prop::collection::vec(arb_choice(), 4..12),
+        fail_at in prop::option::of(0usize..12),
+    ) {
+        let dir = TempDir::new();
+        let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+            Ok(graph) => graph,
+            Err(_) => panic!("open"),
+        };
+        let mut oracle_state = oracle::genesis(5);
+        apply_seed(&mut graph, &mut oracle_state);
+        let mut preview = oracle_state.clone();
+        let mut timed = Vec::new();
+        let mut time = preview.last_time();
+        let mut failed = None;
+        for (index, choice) in choices.iter().enumerate() {
+            time += 1;
+            let op = resolve_op(&preview, choice);
+            timed.push((time, WriteOp::from_op(&op)));
+            match oracle::step(&preview, time, &to_oracle_op(&op)) {
+                Ok(next) => preview = next,
+                Err(reject) => {
+                    failed = Some((index, reject));
+                    break;
+                }
+            }
+        }
+        if fail_at.is_some() && failed.is_none() {
+            time += 1;
+            let bad = Op::AddKind {
+                kind: String::new(),
+            };
+            let index = timed.len();
+            timed.push((time, WriteOp::from_op(&bad)));
+            failed = Some((index, OracleReject::EmptyKind));
+        }
+        let before = graph.last_id();
+        match (graph.write_batch_timed(&timed, None), failed) {
+            (Ok(ids), None) => {
+                oracle_state = preview;
+                prop_assert_eq!(ids.len(), timed.len());
+                prop_assert_eq!(graph.last_id(), oracle_state.last_id());
+            }
+            (Err(CoreError::BatchRejected { index, reject }), Some((want_index, want))) => {
+                prop_assert_eq!(index, want_index);
+                prop_assert_eq!(to_oracle_reject(reject), want);
+                prop_assert_eq!(graph.last_id(), before);
+            }
+            other => panic!("timed batch mismatch {other:?}"),
+        }
+        let state = match graph.state() {
+            Some(state) => state,
+            None => panic!("state"),
+        };
+        let kinds = oracle::kinds_of(&oracle_state);
+        for ts in observe_times(oracle_state.last_time()) {
+            assert_observers(state, &oracle_state, ts, &kinds, 1);
+        }
+        drop(graph);
+        let reopened = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+            Ok(graph) => graph,
+            Err(_) => panic!("reopen"),
+        };
+        let state = match reopened.state() {
+            Some(state) => state,
+            None => panic!("reopened"),
+        };
+        assert_eq!(to_oracle_store(state), oracle_state);
+    }
+
+    #[test]
     fn check_matches_oracle(choices in prop::collection::vec(arb_choice(), 8..28)) {
         let mut state = flygraph_core::genesis(1);
         let mut oracle_state = oracle::genesis(1);

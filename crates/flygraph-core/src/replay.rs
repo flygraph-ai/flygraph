@@ -112,24 +112,26 @@ fn apply_checked(state: &mut State, event: &LogEvent, op: &Op) -> Result<(), Rea
     }
 }
 
-pub fn write_event(state: &State, now: i64, op: &Op) -> Result<(LogEvent, State), Reject> {
+pub(crate) fn stage_event(state: &mut State, now: i64, op: &Op) -> Result<LogEvent, Reject> {
     let ts = effective_time(state, now);
     match check(state, ts, op) {
         Some(reject) => Err(reject),
         None => {
             let payload = encode_record(&Record::Op(op.clone())).map_err(|_| Reject::TooLarge)?;
-            let mut next = state.clone();
-            apply_in_place(&mut next, ts, op, payload.clone());
-            Ok((
-                LogEvent {
-                    seq: next.last_id(),
-                    timestamp: ts,
-                    payload,
-                },
-                next,
-            ))
+            apply_in_place(state, ts, op, payload.clone());
+            Ok(LogEvent {
+                seq: state.last_id(),
+                timestamp: ts,
+                payload,
+            })
         }
     }
+}
+
+pub fn write_event(state: &State, now: i64, op: &Op) -> Result<(LogEvent, State), Reject> {
+    let mut next = state.clone();
+    let event = stage_event(&mut next, now, op)?;
+    Ok((event, next))
 }
 
 pub fn genesis_event(t0: i64) -> Result<LogEvent, Reject> {

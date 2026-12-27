@@ -441,10 +441,115 @@ fn concurrent_batch_key_refs_do_not_retarget() {
         let got = run(store.as_path(), &["node", "get", "--key", &key]);
         assert_ok(&got);
         let text = stdout_text(&got);
-        if !text.contains(&format!("\"value\":\"{key}\"")) {
-            panic!("cross node {key} {text}");
+        assert_exact_worker_values(&text, &key);
+        for other in 0..4 {
+            let foreign = format!("w{other}");
+            if foreign != key && text.contains(&format!("\"value\":\"{foreign}\"")) {
+                panic!("foreign {foreign} on {key} {text}");
+            }
         }
     }
+    assert_listed_worker_values(store.as_path());
+    let last = status_last_id(store.as_path());
+    let stale = run_stdin(
+        store.as_path(),
+        &["batch", "--expect-last-id", "1"],
+        br#"[{"op":"createNode","key":"late","kind":"task","value":null}]"#,
+    );
+    assert_fail(&stale, 4, "expectLastId");
+    let matched = run_stdin(
+        store.as_path(),
+        &["batch", "--expect-last-id", &last.to_string()],
+        br#"[{"op":"createNode","key":"shared","kind":"task","value":null}]"#,
+    );
+    assert_ok(&matched);
+    assert_retire_contention(store.as_path());
+}
+
+fn assert_exact_worker_values(text: &str, key: &str) {
+    let needle = format!("\"value\":\"{key}\"");
+    if text.matches(&needle).count() != 2 {
+        panic!("values {key} {text}");
+    }
+    if !text.contains("\"kind\":\"task\"") || !text.contains("\"kind\":\"title\"") {
+        panic!("kinds {key} {text}");
+    }
+}
+
+fn assert_listed_worker_values(dir: &Path) {
+    let listed = run(dir, &["node", "list"]);
+    assert_ok(&listed);
+    let text = stdout_text(&listed);
+    for index in 0..4 {
+        let key = format!("w{index}");
+        if text.matches(&format!("\"value\":\"{key}\"")).count() != 2 {
+            panic!("list values {key} {text}");
+        }
+    }
+}
+
+fn status_last_id(dir: &Path) -> u64 {
+    let status = run(dir, &["status"]);
+    assert_ok(&status);
+    let text = stdout_text(&status);
+    let key = "\"lastId\":";
+    let start = match text.find(key) {
+        Some(index) => index + key.len(),
+        None => panic!("lastId {text}"),
+    };
+    let rest = &text[start..];
+    let end = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    match rest[..end].parse::<u64>() {
+        Ok(id) => id,
+        Err(_) => panic!("lastId parse {text}"),
+    }
+}
+
+fn assert_retire_contention(dir: &Path) {
+    let store_path = dir.to_path_buf();
+    let mut joins = Vec::new();
+    for _ in 0..2 {
+        let path = store_path.clone();
+        joins.push(thread::spawn(move || {
+            run(
+                path.as_path(),
+                &["--wait", "5000", "node", "retire", "--key", "shared"],
+            )
+        }));
+    }
+    let mut wins = 0;
+    let mut losses = 0;
+    for join in joins {
+        let output = match join.join() {
+            Ok(output) => output,
+            Err(_) => panic!("retire join"),
+        };
+        if exit_code(&output) == 0 {
+            wins += 1;
+        } else if retire_loser(&output) {
+            losses += 1;
+        } else {
+            panic!(
+                "retire loser {} {}",
+                exit_code(&output),
+                stderr_text(&output)
+            );
+        }
+    }
+    if wins != 1 || losses != 1 {
+        panic!("retire contention wins={wins} losses={losses}");
+    }
+    let retired = run(dir, &["node", "get", "--key", "shared"]);
+    assert_fail(&retired, 3, "notFound");
+}
+
+fn retire_loser(output: &Output) -> bool {
+    let err = stderr_text(output);
+    let code = exit_code(output);
+    (code == 4 && err.contains("\"code\":\"nodeRetired\""))
+        || (code == 3 && err.contains("\"code\":\"notFound\""))
 }
 
 #[test]

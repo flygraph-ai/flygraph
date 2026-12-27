@@ -1,9 +1,11 @@
 use crate::state::{
-    ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, Event, KindAction, NodeAction, NodeKindAction,
-    NodeKindRow, State, claim_retired, edge_retired, kind_known, kind_retired, latest_node_kind,
-    node_has_kind, node_held, node_known, node_live, node_retired,
+    ClaimRow, EdgeEntry, Event, KindAction, NodeKindAction, NodeKindRow, Slot, State,
+    claim_retired, claim_slot, edge_known, edge_retired, edge_slot, event_by_id, kind_known,
+    kind_retired, node_has_kind, node_held, node_known, node_live, node_retired, node_slot,
+    rebuild_index,
 };
 use flygraph_spec::{ClaimId, EdgeId, EventId, NodeId};
+use std::collections::HashMap;
 
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +65,7 @@ pub struct Observation {
 }
 
 pub fn as_of(state: &State, at_id: u64) -> State {
-    State {
+    let mut slice = State {
         events: state
             .events
             .iter()
@@ -100,14 +102,17 @@ pub fn as_of(state: &State, at_id: u64) -> State {
             .filter(|row| row.event_id.get() <= at_id)
             .cloned()
             .collect(),
-    }
+        index: crate::state::StateIndex::default(),
+    };
+    rebuild_index(&mut slice);
+    slice
 }
 
 pub fn kinds_of(state: &State) -> Vec<String> {
     state
         .kinds
         .iter()
-        .filter(|row| row.action == KindAction::Add && !kind_retired(&state.kinds, &row.kind))
+        .filter(|row| row.action == KindAction::Add && !kind_retired(state, &row.kind))
         .map(|row| row.kind.clone())
         .collect()
 }
@@ -115,7 +120,7 @@ pub fn kinds_of(state: &State) -> Vec<String> {
 pub fn unknown_kinds(state: &State, names: &[&str]) -> Vec<String> {
     let mut unknown: Vec<String> = names
         .iter()
-        .filter(|name| !kind_known(&state.kinds, name))
+        .filter(|name| !kind_known(state, name))
         .map(|name| (*name).to_string())
         .collect();
     unknown.sort();
@@ -123,30 +128,13 @@ pub fn unknown_kinds(state: &State, names: &[&str]) -> Vec<String> {
     unknown
 }
 
-fn node_birth_key(state: &State, node: NodeId) -> Option<String> {
-    state.nodes.iter().find_map(|row| match &row.action {
-        NodeAction::Create { key } if row.node == node => key.clone(),
-        _ => None,
-    })
-}
-
-fn listed_node_kinds(state: &State, node: NodeId) -> Vec<String> {
-    let mut kinds = Vec::new();
-    for row in &state.node_kinds {
-        if row.node == node && !kinds.iter().any(|kind| kind == &row.kind) {
-            kinds.push(row.kind.clone());
-        }
-    }
-    kinds
-}
-
 fn current_node_kinds(state: &State, node: NodeId) -> Vec<(String, Option<String>)> {
     let mut kinds = Vec::new();
-    for kind in listed_node_kinds(state, node) {
-        if let Some(row) = latest_node_kind(&state.node_kinds, node, &kind)
-            && let NodeKindAction::Set { value } = &row.action
-        {
-            kinds.push((kind, value.clone()));
+    if let Some(slot) = node_slot(state, node) {
+        for (kind, action) in &slot.kinds {
+            if let NodeKindAction::Set { value } = action {
+                kinds.push((kind.clone(), value.clone()));
+            }
         }
     }
     kinds.sort_by(|left, right| left.0.cmp(&right.0));
@@ -155,9 +143,10 @@ fn current_node_kinds(state: &State, node: NodeId) -> Vec<(String, Option<String
 
 pub fn node_view(state: &State, node: NodeId) -> Option<NodeView> {
     if node_live(state, node) {
+        let key = node_slot(state, node).and_then(|slot| slot.key.clone());
         Some(NodeView {
             node,
-            key: node_birth_key(state, node),
+            key,
             kinds: current_node_kinds(state, node),
         })
     } else {
@@ -173,17 +162,11 @@ pub enum KeyLookup {
 }
 
 pub fn key_lookup(state: &State, key: &str) -> KeyLookup {
-    for row in &state.nodes {
-        if let NodeAction::Create { key: Some(found) } = &row.action
-            && found == key
-        {
-            if node_retired(&state.nodes, row.node) {
-                return KeyLookup::Retired(row.node);
-            }
-            return KeyLookup::Active(row.node);
-        }
+    match state.index.keys.get(key) {
+        None => KeyLookup::Missing,
+        Some(node) if node_retired(state, *node) => KeyLookup::Retired(*node),
+        Some(node) => KeyLookup::Active(*node),
     }
-    KeyLookup::Missing
 }
 
 pub fn node_by_key(state: &State, key: &str) -> Option<NodeView> {
@@ -194,66 +177,58 @@ pub fn node_by_key(state: &State, key: &str) -> Option<NodeView> {
 }
 
 pub fn active_nodes(state: &State) -> Vec<NodeView> {
-    let mut views: Vec<NodeView> = state
-        .nodes
+    state
+        .index
+        .slots
         .iter()
-        .filter(|row| row.event_id.get() == row.node.get())
-        .filter_map(|row| node_view(state, row.node))
-        .collect();
-    views.sort_by_key(|view| view.node);
-    views
-}
-
-fn latest_edge(edges: &[EdgeRow], edge: EdgeId) -> Option<&EdgeRow> {
-    edges.iter().rev().find(|row| row.edge == edge)
+        .filter_map(|slot| match slot {
+            Slot::Node(node) => node_view(state, node.id),
+            Slot::Empty | Slot::Edge(_) | Slot::Claim(_) => None,
+        })
+        .collect()
 }
 
 pub fn edge_view(state: &State, edge: EdgeId) -> Option<EdgeView> {
-    match latest_edge(&state.edges, edge) {
-        Some(EdgeRow {
-            src,
-            dst,
-            entry: EdgeEntry::Linked { kind },
-            ..
-        }) if node_live(state, *src)
-            && node_live(state, *dst)
-            && !edge_retired(&state.edges, edge) =>
-        {
-            Some(EdgeView {
-                edge,
-                src: *src,
-                dst: *dst,
-                kind: kind.clone(),
-            })
+    match edge_slot(state, edge) {
+        Some(slot) if node_live(state, slot.src) && node_live(state, slot.dst) && !slot.retired => {
+            match &slot.current {
+                EdgeEntry::Linked { kind } => Some(EdgeView {
+                    edge,
+                    src: slot.src,
+                    dst: slot.dst,
+                    kind: kind.clone(),
+                }),
+                EdgeEntry::Retired => None,
+            }
         }
-        _ => None,
+        Some(_) | None => None,
     }
 }
 
 pub fn active_edges(state: &State) -> Vec<EdgeView> {
-    let mut views: Vec<EdgeView> = state
-        .edges
+    state
+        .index
+        .slots
         .iter()
-        .filter(|row| row.event_id.get() == row.edge.get())
-        .filter_map(|row| edge_view(state, row.edge))
-        .collect();
-    views.sort_by_key(|view| view.edge);
-    views
+        .filter_map(|slot| match slot {
+            Slot::Edge(edge) => edge_view(state, edge.id),
+            Slot::Empty | Slot::Node(_) | Slot::Claim(_) => None,
+        })
+        .collect()
 }
 
 pub fn active_claims(state: &State, ts: i64) -> Vec<ClaimRow> {
-    let mut rows: Vec<ClaimRow> = state
-        .claims
+    state
+        .index
+        .slots
         .iter()
-        .filter(|row| {
-            row.status == ClaimStatus::Leased
-                && !claim_retired(&state.claims, row.claim)
-                && ts < row.expires_at
+        .filter_map(|slot| match slot {
+            Slot::Claim(claim) if !claim.retired && ts < claim.lease.expires_at => {
+                Some(claim.last.clone())
+            }
+            Slot::Claim(_) | Slot::Empty | Slot::Node(_) | Slot::Edge(_) => None,
         })
-        .cloned()
-        .collect();
-    rows.sort_by_key(|row| row.claim);
-    rows
+        .collect()
 }
 
 pub fn observe(state: &State, ts: i64) -> Observation {
@@ -330,21 +305,35 @@ pub fn nodes_by_value(state: &State, kind: Option<&str>, value: &str) -> Vec<Nod
     nodes_filtered(state, &[], &[], &[], kind, Some(value))
 }
 
+fn out_adjacency(state: &State) -> HashMap<NodeId, Vec<EdgeView>> {
+    let mut adj: HashMap<NodeId, Vec<EdgeView>> = HashMap::new();
+    for edge in active_edges(state) {
+        adj.entry(edge.src).or_default().push(edge);
+    }
+    adj
+}
+
 fn blocked_by(
     state: &State,
-    edges: &[EdgeView],
+    adj: &HashMap<NodeId, Vec<EdgeView>>,
     node: NodeId,
     depends_on: &[&str],
     done_kinds: &[&str],
 ) -> bool {
-    edges.iter().any(|edge| {
-        edge.src == node
-            && (depends_on.is_empty() || depends_on.contains(&edge.kind.as_str()))
-            && node_live(state, edge.dst)
-            && !done_kinds
-                .iter()
-                .any(|kind| node_has_kind(state, edge.dst, kind))
-    })
+    let Some(edges) = adj.get(&node) else {
+        return false;
+    };
+    edges
+        .iter()
+        .any(|edge| edge_blocks(state, edge, depends_on, done_kinds))
+}
+
+fn edge_blocks(state: &State, edge: &EdgeView, depends_on: &[&str], done_kinds: &[&str]) -> bool {
+    (depends_on.is_empty() || depends_on.contains(&edge.kind.as_str()))
+        && node_live(state, edge.dst)
+        && !done_kinds
+            .iter()
+            .any(|kind| node_has_kind(state, edge.dst, kind))
 }
 
 pub fn ready_filtered(
@@ -356,14 +345,14 @@ pub fn ready_filtered(
     any_of: &[&str],
     none_of: &[&str],
 ) -> Vec<NodeView> {
-    let edges = active_edges(state);
+    let adj = out_adjacency(state);
     ready(state, ts)
         .into_iter()
         .filter(|view| {
             has_all(view, all_of)
                 && has_any(view, any_of)
                 && has_none(view, none_of)
-                && !blocked_by(state, &edges, view.node, depends_on, done_kinds)
+                && !blocked_by(state, &adj, view.node, depends_on, done_kinds)
         })
         .collect()
 }
@@ -459,7 +448,7 @@ fn kind_entity(state: &State, id: EventId) -> Option<EntityType> {
     if row.action != KindAction::Add {
         return Some(EntityType::Event);
     }
-    if kind_retired(&state.kinds, &row.kind) {
+    if kind_retired(state, &row.kind) {
         Some(EntityType::RetiredVocab)
     } else {
         Some(EntityType::Vocab)
@@ -467,7 +456,7 @@ fn kind_entity(state: &State, id: EventId) -> Option<EntityType> {
 }
 
 fn node_life(state: &State, node: NodeId) -> EntityType {
-    if node_retired(&state.nodes, node) {
+    if node_retired(state, node) {
         EntityType::RetiredNode
     } else {
         EntityType::Node
@@ -476,7 +465,7 @@ fn node_life(state: &State, node: NodeId) -> EntityType {
 
 fn node_entity(state: &State, id: EventId) -> Option<EntityType> {
     let node = NodeId::new(id.get());
-    if node_known(&state.nodes, node) {
+    if node_known(state, node) {
         Some(node_life(state, node))
     } else {
         None
@@ -484,7 +473,7 @@ fn node_entity(state: &State, id: EventId) -> Option<EntityType> {
 }
 
 fn edge_life(state: &State, edge: EdgeId) -> EntityType {
-    if edge_retired(&state.edges, edge) {
+    if edge_retired(state, edge) {
         EntityType::RetiredEdge
     } else {
         EntityType::Edge
@@ -493,19 +482,15 @@ fn edge_life(state: &State, edge: EdgeId) -> EntityType {
 
 fn edge_entity(state: &State, id: EventId) -> Option<EntityType> {
     let edge = EdgeId::new(id.get());
-    if edge_known_id(state, edge) {
+    if edge_known(state, edge) {
         Some(edge_life(state, edge))
     } else {
         None
     }
 }
 
-fn edge_known_id(state: &State, edge: EdgeId) -> bool {
-    state.edges.iter().any(|row| row.edge == edge)
-}
-
 fn claim_life(state: &State, claim: ClaimId) -> EntityType {
-    if claim_retired(&state.claims, claim) {
+    if claim_retired(state, claim) {
         EntityType::RetiredClaim
     } else {
         EntityType::Claim
@@ -522,15 +507,15 @@ fn claim_entity(state: &State, id: EventId) -> Option<EntityType> {
 }
 
 fn claim_known_id(state: &State, claim: ClaimId) -> bool {
-    state.claims.iter().any(|row| row.claim == claim)
+    claim_slot(state, claim).is_some()
 }
 
 pub fn event_of(state: &State, id: EventId) -> Option<&Event> {
-    state.events.iter().find(|event| event.id == id)
+    event_by_id(state, id)
 }
 
 pub fn claim_of(state: &State, claim: ClaimId) -> Option<&ClaimRow> {
-    state.claims.iter().rev().find(|row| row.claim == claim)
+    claim_slot(state, claim).map(|slot| &slot.last)
 }
 
 pub fn node_kind_rows(state: &State, node: NodeId) -> Vec<&NodeKindRow> {

@@ -1,8 +1,10 @@
 # flygraph
 
-flygraph is a command-line graph store.
+flygraph is a local event-sourced coordination ledger.
 
 The program writes an append-only event log.
+
+The program folds that log into a typed, leased directed multigraph view.
 
 The format version is 2.
 
@@ -60,7 +62,7 @@ Use `--now` to set the clock in Unix milliseconds.
 
 Use `--as-of` to read a past event id.
 
-Use `--key KEY` to name a node on `node set-kind`, `node unset-kind`, `node retire`, and `node history`.
+Use `--key KEY` to name a node on `node get`, `node set-kind`, `node unset-kind`, `node retire`, and `node history`.
 
 `node history --key KEY` can read a live key or a retired key.
 

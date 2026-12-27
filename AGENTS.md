@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## 1. Mission and Scope
-Flygraph is a single-executable (`flygraph`), append-only, event-sourced graph database and CLI designed primarily for LLM agents. It stores data under `$CWD/.flygraph/`. The `--dir` flag overrides that directory. There is no SQLite, no UUID identity, no daemon, and no v1 shim.
+Flygraph is a single-executable (`flygraph`), append-only, event-sourced coordination ledger and CLI whose projected view is a typed, leased directed multigraph designed primarily for LLM agents. It stores data under `$CWD/.flygraph/`. The `--dir` flag overrides that directory. There is no SQLite, no UUID identity, no daemon, and no v1 shim.
 
 This file holds rules only. It does not describe the code: read the Lean specifications for invariants and semantics, and read the source tree for the implementation.
 

@@ -574,9 +574,11 @@ Each object needs `"op"` and the fields of that op.
 
 `time` is an integer in Unix milliseconds.
 
-If `time` is absent or not an integer JSON number, the exit code is 2.
+If `time` is absent or is not a JSON number, the exit code is 2.
 
 The error object writes `opIndex` and `"field":"time"`.
+
+A fractional `time` is a JSON syntax error.
 
 Each replay `time` must be greater than or equal to the last event time.
 
@@ -727,9 +729,13 @@ flygraph --dir new --now GENESIS init
 flygraph --dir old export-v1 | jq -c '.ops' | flygraph --dir new batch --replay
 ```
 
-If the log is not version 1, the exit code is 6.
+`--format text` writes `genesisTime MS` and then one JSON op per line.
+
+If the log is a version 2 log, the exit code is 6.
 
 The code is `badVersion`.
+
+If the directory is absent, the exit code is 3.
 
 ### Entity and unknown kinds
 

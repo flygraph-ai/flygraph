@@ -251,9 +251,9 @@ theorem write_then_read (s s' : Store) (now : Timestamp) (op : Op KindName) (e :
     · simp only [ht]; exact hv
     · simp only [ht]
 
-theorem create_node_id_is_seq (s s' : Store) (now : Timestamp) (k : KindName) (v : Option String)
-    (e : LogEvent) (accepted : write s now (.createNode k v) = .ok (e, s')) :
-    e.seq = s.lastId + 1 ∧ s'.graph.nodes = ⟨e.seq, e.seq, .labeled k v⟩ :: s.graph.nodes := by
+theorem create_node_id_is_seq (s s' : Store) (now : Timestamp) (key : Option String) (k : KindName) (v : Option String)
+    (e : LogEvent) (accepted : write s now (.createNode key k v) = .ok (e, s')) :
+    e.seq = s.lastId + 1 ∧ s'.nodes = ⟨e.seq, e.seq, .create key⟩ :: s.nodes := by
   unfold write at accepted
   simp only at accepted
   split at accepted
@@ -266,7 +266,7 @@ theorem create_node_id_is_seq (s s' : Store) (now : Timestamp) (k : KindName) (v
 
 theorem create_edge_id_is_seq (s s' : Store) (now : Timestamp) (a b : NodeId) (k : KindName)
     (e : LogEvent) (accepted : write s now (.createEdge a b k) = .ok (e, s')) :
-    e.seq = s.lastId + 1 ∧ s'.graph.edges = ⟨e.seq, e.seq, a, b, .linked k⟩ :: s.graph.edges := by
+    e.seq = s.lastId + 1 ∧ s'.edges = ⟨e.seq, e.seq, a, b, .linked k⟩ :: s.edges := by
   unfold write at accepted
   simp only at accepted
   split at accepted
@@ -279,7 +279,7 @@ theorem create_edge_id_is_seq (s s' : Store) (now : Timestamp) (a b : NodeId) (k
 
 theorem acquire_claim_id_is_seq (s s' : Store) (now : Timestamp) (n : NodeId) (h : String) (x : Timestamp)
     (e : LogEvent) (accepted : write s now (.acquireClaim n h x) = .ok (e, s')) :
-    e.seq = s.lastId + 1 ∧ s'.graph.claims = ⟨e.seq, e.seq, n, h, .leased, x⟩ :: s.graph.claims := by
+    e.seq = s.lastId + 1 ∧ s'.claims = ⟨e.seq, e.seq, n, h, .leased, x⟩ :: s.claims := by
   unfold write at accepted
   simp only at accepted
   split at accepted
@@ -293,9 +293,9 @@ theorem acquire_claim_id_is_seq (s s' : Store) (now : Timestamp) (n : NodeId) (h
 theorem transfer_claim_id_is_seq (s s' : Store) (now : Timestamp) (o : ClaimId) (h : String)
     (x : Timestamp) (e : LogEvent) (accepted : write s now (.transferClaim o h x) = .ok (e, s')) :
     e.seq = s.lastId + 1 ∧
-      ∃ old, s.graph.leaseOf o = some old ∧
-        s'.graph.claims = ⟨e.seq, e.seq, old.node, h, .leased, x⟩ ::
-          retiredRow e.seq old :: s.graph.claims := by
+      ∃ old, s.leaseOf o = some old ∧
+        s'.claims = ⟨e.seq, e.seq, old.node, h, .leased, x⟩ ::
+          retiredRow e.seq old :: s.claims := by
   unfold write at accepted
   simp only at accepted
   split at accepted
@@ -308,7 +308,7 @@ theorem transfer_claim_id_is_seq (s s' : Store) (now : Timestamp) (o : ClaimId) 
     cases hv.rule with
     | transferClaim _ _ _ old lease =>
       refine ⟨old, lease, ?_⟩
-      simp only [apply, applyGraph, lease]
+      simp only [apply, applyClaims, lease]
 
 theorem int64_fits (t : Int64) : tsFits t.toInt = true := by
   simp [tsFits]
@@ -451,7 +451,9 @@ def readOneFacts (m : Option (Store × Facts KindName)) (e : LogEvent) :
     | some (.op o), some (s, f) =>
       match factCheck s f e.timestamp.toInt o with
       | some r => .error (.rejected r)
-      | none => .ok (apply s e.timestamp.toInt o, advance f (s.lastId + 1) o)
+      | none =>
+        let s' := apply s e.timestamp.toInt o
+        .ok (s', facts s')
 
 theorem readOneFacts_eq (m : Option Store) (e : LogEvent) (h : ∀ s, m = some s → Inv s) :
     readOneFacts (m.map fun s => (s, facts s)) e = (readOne m e).map fun s => (s, facts s) := by

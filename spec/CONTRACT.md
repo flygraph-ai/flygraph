@@ -11,13 +11,13 @@ Work order: Lean, oracle, tests, source. Timestamps are Unix milliseconds in `i6
 | Offset | Bytes | Value |
 |---|---|---|
 | 0 | 8 | Magic `46 4C 59 47 52 41 50 48` (`FLYGRAPH`) |
-| 8 | 4 | `FORMAT_VERSION` = 1 |
+| 8 | 4 | `FORMAT_VERSION` = 2 |
 | 12 | 4 | Flags = 0 |
 | 16 | 8 | First sequence number = 1 |
 | 24 | 4 | Reserved = 0 |
 | 28 | 4 | CRC32C of bytes 0 to 27 |
 
-The reader checks length, magic, version, then the other fields and the checksum. Errors: `corruptHeader`, `badVersion`. Any version other than 1 is `badVersion`. A file with fewer than 32 bytes is `corruptHeader`. A file with the old magic `FLYG_LOG` is `corruptHeader`. A change to one header byte is always refused.
+The reader checks length, magic, version, then the other fields and the checksum. Errors: `corruptHeader`, `badVersion`. Any version other than 2 is `badVersion`. A version 1 header is `badVersion`. A file with fewer than 32 bytes is `corruptHeader`. A file with the old magic `FLYG_LOG` is `corruptHeader`. A change to one header byte is always refused.
 
 ## Frames
 
@@ -65,17 +65,18 @@ Append: the store writes one frame only if the expected sequence number is the l
 | `0x10` | genesis | none |
 | `0x11` | `addKind` | kind |
 | `0x12` | `retireKind` | kind |
-| `0x13` | `createNode` | kind, optional value |
-| `0x14` | `labelNode` | node, kind, optional value |
-| `0x15` | `retireNode` | node |
-| `0x16` | `createEdge` | source, destination, kind |
-| `0x17` | `labelEdge` | edge, kind |
-| `0x18` | `retireEdge` | edge |
-| `0x19` | `acquireClaim` | node, holder, expiry |
-| `0x1A` | `retireClaim` | claim |
-| `0x1B` | `transferClaim` | old claim, holder, expiry |
+| `0x13` | `createNode` | optional key, kind, optional value |
+| `0x14` | `setNodeKind` | node, kind, optional value |
+| `0x15` | `unsetNodeKind` | node, kind |
+| `0x16` | `retireNode` | node |
+| `0x17` | `createEdge` | source, destination, kind |
+| `0x18` | `labelEdge` | edge, kind |
+| `0x19` | `retireEdge` | edge |
+| `0x1A` | `acquireClaim` | node, holder, expiry |
+| `0x1B` | `retireClaim` | claim |
+| `0x1C` | `transferClaim` | old claim, holder, expiry |
 
-A new node, edge or claim has the ID of its event. No kind name is reserved.
+A new node, edge or claim has the ID of its event. No kind name is reserved. An empty kind name is not valid. An empty key is not valid.
 
 ## Rejections
 
@@ -83,17 +84,20 @@ A new node, edge or claim has the ID of its event. No kind name is reserved.
 
 | Operation | Then, in this order |
 |---|---|
-| `addKind` | `kindWasRetired`, `kindExists` |
-| `retireKind` | `kindUnknown`, `kindAlreadyRetired` |
-| `createNode` | `kindInactive` |
-| `labelNode` | `kindInactive`, `nodeUnknown`, `nodeRetired` |
+| `addKind` | `emptyKind`, `kindWasRetired`, `kindExists` |
+| `retireKind` | `emptyKind`, `kindUnknown`, `kindAlreadyRetired` |
+| `createNode` | `emptyKey`, `keyWasRetired`, `keyExists`, `kindInactive` |
+| `setNodeKind` | `kindInactive`, `nodeUnknown`, `nodeRetired` |
+| `unsetNodeKind` | `nodeUnknown`, `nodeRetired`, `nodeKindNotPresent` |
 | `retireNode` | `nodeUnknown`, `nodeRetired` |
-| `createEdge` | `kindInactive`, `endpointUnknown`, `endpointRetired` |
-| `labelEdge` | `kindInactive`, `edgeUnknown`, `edgeRetired`, `endpointRetired` |
+| `createEdge` | `kindInactive`, `endpointUnknown`, `endpointRetired`, `edgeExists` |
+| `labelEdge` | `kindInactive`, `edgeUnknown`, `edgeRetired`, `endpointRetired`, `edgeExists` |
 | `retireEdge` | `edgeUnknown`, `edgeRetired` |
 | `acquireClaim` | `claimNodeUnknown`, `claimNodeRetired`, `expiryNotFuture`, `nodeHeld` |
 | `retireClaim` | `claimUnknown`, `claimAlreadyRetired` |
 | `transferClaim` | `claimUnknown`, `claimAlreadyRetired`, `transferNodeRetired`, `claimExpired`, `expiryNotFuture` |
+
+A key stays reserved after the node is retired. A live node may have zero kinds. `createNode` writes one node row and one node-kind row at the same event ID.
 
 `R2Facts.lean` proves that a check with facts gives the same result as a check with rows.
 
@@ -115,14 +119,26 @@ The writer uses `effectiveTime`: the larger of the clock and the last event time
 |---|---|---|
 | `asOf(id)` | The state after event `id`. Same as a replay of the first `id` events. | Row order |
 | `kindsOf` | Kinds that are listed and not retired | Oldest first |
-| `activeNodes` | Live nodes with the latest kind and value | Node ID, ascending |
+| `unknownKinds(kinds)` | Names that are not listed. A retired kind is listed. | Name, ascending |
+| `entityType(id)` | One of 10 types, or `unknown` | none |
+| `nodeView(n)` | Live node, key, and kinds | Kind name, ascending |
+| `nodeByKey(key)` | The live node with that key, if one exists | none |
+| `activeNodes` | Live nodes | Node ID, ascending |
+| `nodesFiltered` | Live nodes that match kind filters and an optional value | Node ID, ascending |
+| `ready(ts)` | Live nodes that are not held | Node ID, ascending |
+| `readyFiltered` | Ready nodes that match kind filters and are not blocked | Node ID, ascending |
+| `unclaimedFiltered` | Ready nodes that match kind filters | Node ID, ascending |
 | `activeEdges` | Live edges with two live endpoints, the latest kind and the fixed endpoints | Edge ID, ascending |
+| `edgesFiltered` | Active edges that match optional kind, source and destination | Edge ID, ascending |
 | `activeClaims(ts)` | Leases that are not retired, with `ts < expiresAt` | Claim ID, ascending |
+| `claimsFiltered(ts, node)` | Active claims, optionally for one node | Claim ID, ascending |
 
 - For the past, use `asOf` first, then the observer.
 - `asOf(id)` needs `id` of 1 or more. If `id` is after the last event, the result is the current state.
 - Get `ts` for `activeClaims` from `effectiveTime`. Then each node has one active claim or none.
 - `activeClaims` does not check the node. A lease on a retired node stays active until it expires or is retired.
+- `nodesFiltered` with no value kind matches any active kind whose value equals the given text.
+- An active edge `(src, dst, k)` blocks `src` in `readyFiltered` when `dependsOn` is empty or contains `k`, `dst` is live, and `dst` has no active kind in `doneKinds`.
 
 ## Trace runner
 
@@ -132,14 +148,15 @@ Each log prints `empty` or its state, oldest row first, then `ok` or `fault <exp
 
 | Line | Fields |
 |---|---|
-| `state` | Last ID, last time, counts of events, kinds, nodes, edges, claims |
+| `state` | Last ID, last time, counts of events, kinds, nodes, node kinds, edges, claims |
 | `event` | ID, time |
 | `kind` | Event ID, kind, `add` or `retire` |
-| `node` | Event ID, node, then `labeled` kind value, or `retired` |
+| `node` | Event ID, node, then `create` key, or `retire` |
+| `nodekind` | Event ID, node, kind, then `set` value, or `unset` |
 | `edge` | Event ID, edge, source, destination, then `linked` kind, or `retired` |
 | `claim` | Event ID, claim, node, holder, `leased` or `retired`, expiry |
 
-Text prints as lowercase hex. Empty text prints as `-`. A value prints as `none` or `some:<hex>`.
+Text prints as lowercase hex. Empty text prints as `-`. A value prints as `none` or `some:<hex>`. A missing key prints as `-`.
 
 The runner exits with an error for bad counts, bad numbers, numbers out of range, missing lines, or text after the last log. Blank lines at the end are permitted. The runner accepts payloads of 200,000 bytes or less. It refuses payloads from 200,001 to 16,777,171 bytes. Larger payloads go to replay, which gives `undecodable`.
 
@@ -151,10 +168,10 @@ Lean 4.37.1, no Lake, no Mathlib. Compile in this order: `Frame`, `R1Rules`, `R2
 |---|---|
 | `lean-toolchain` | `8fb7c58358b1b6d48fcc33c9b1346e0b3e1e0fca517e1e3c0f8d36860b75c205` |
 | `lean/Frame.lean` | `5d457f1642c47bed5364d9d4ac659c7f2d4574f0634c4e51acd82a5d4530804c` |
-| `lean/R1Rules.lean` | `68d920ad6a696ea6644e7bbdd120634460eede76ae24bf18d663f9cd746eff8f` |
-| `lean/R2Facts.lean` | `c167218b01e081f4f76533bb04b42b0ee9d7d8dff05d35411799977e95627112` |
-| `lean/R3Codec.lean` | `93bca4e207adea7243d14060c7261fe58168e49385e5dc332c6adff9d32c0cdf` |
-| `lean/R4Replay.lean` | `50512c82403b7cec6a6ca46ff7620e835b38e91d66e54f657d42f71325dff5d6` |
-| `lean/R7Header.lean` | `2ada15eeb70f7053c2d570b9aee287c6b4a6810feb10729feda8204f68ed42f9` |
-| `lean/Observers.lean` | `959b491eb8a18c6a0829ff6574eeed0a33850745188267cc3bef6ee047ca5624` |
-| `lean/R8Trace.lean` | `7a3b10e041a638622ea3e51a4ed95f2244761c023d953f2123476ad96858716f` |
+| `lean/R1Rules.lean` | `6a1bfdb8922fcd095a7b755bb1acd10cd61105dc2c8ccc5673362337c111fa47` |
+| `lean/R2Facts.lean` | `8479a24db130c10dc412d79767c9c87bfac8e1c202f33f5803cb6501c8bde566` |
+| `lean/R3Codec.lean` | `e45d71f8f3270370f336d7fb5f4ce0bab60fe072f17c85828cecf21c462b7b71` |
+| `lean/R4Replay.lean` | `56ea75c0ec21132786f5626bcef3e92838c71554735636ae230bad9070a2a235` |
+| `lean/R7Header.lean` | `ac3c9303cd216e86ed9c0eaef279d5974864b7aa45330da832c2d0d75d381a33` |
+| `lean/Observers.lean` | `af81e5e29ce9cd36afdf8b37ebef56e1f98517d58cf0f8dd95cef78272c1f4d2` |
+| `lean/R8Trace.lean` | `4918fa3c82e6a56494a2e55ddcc3a1165bb418c978cf3c6a323253b97485c1cb` |

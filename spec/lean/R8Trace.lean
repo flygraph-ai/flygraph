@@ -91,17 +91,23 @@ def renderReject : Reject → String
   | .tooLarge => "tooLarge"
   | .idsExhausted => "idsExhausted"
   | .clockRewind => "clockRewind"
+  | .emptyKind => "emptyKind"
   | .kindWasRetired => "kindWasRetired"
   | .kindExists => "kindExists"
   | .kindUnknown => "kindUnknown"
   | .kindAlreadyRetired => "kindAlreadyRetired"
+  | .emptyKey => "emptyKey"
+  | .keyWasRetired => "keyWasRetired"
+  | .keyExists => "keyExists"
   | .kindInactive => "kindInactive"
   | .nodeUnknown => "nodeUnknown"
   | .nodeRetired => "nodeRetired"
+  | .nodeKindNotPresent => "nodeKindNotPresent"
   | .edgeUnknown => "edgeUnknown"
   | .edgeRetired => "edgeRetired"
   | .endpointUnknown => "endpointUnknown"
   | .endpointRetired => "endpointRetired"
+  | .edgeExists => "edgeExists"
   | .claimNodeUnknown => "claimNodeUnknown"
   | .claimNodeRetired => "claimNodeRetired"
   | .expiryNotFuture => "expiryNotFuture"
@@ -130,9 +136,14 @@ def renderValue : Option String → String
   | none => "none"
   | some s => s!"some:{textHex s}"
 
-def renderNodeEntry : NodeEntry KindName → String
-  | .labeled k v => s!"labeled {textHex k} {renderValue v}"
-  | .retired => "retired"
+def renderNodeAction : NodeAction → String
+  | .create none => "create -"
+  | .create (some k) => s!"create {textHex k}"
+  | .retire => "retire"
+
+def renderNodeKindAction : NodeKindAction → String
+  | .set v => s!"set {renderValue v}"
+  | .unset => "unset"
 
 def renderEdgeEntry : EdgeEntry KindName → String
   | .linked k => s!"linked {textHex k}"
@@ -141,17 +152,20 @@ def renderEdgeEntry : EdgeEntry KindName → String
 def renderState (s : Store) : List String :=
   let events := s.events.reverse
   let kinds := s.kinds.reverse
-  let nodes := s.graph.nodes.reverse
-  let edges := s.graph.edges.reverse
-  let claims := s.graph.claims.reverse
-  [s!"state {s.lastId} {s.lastTime} {events.length} {kinds.length} {nodes.length} {edges.length} {claims.length}"] ++
+  let nodes := s.nodes.reverse
+  let nodeKinds := s.nodeKinds.reverse
+  let edges := s.edges.reverse
+  let claims := s.claims.reverse
+  [s!"state {s.lastId} {s.lastTime} {events.length} {kinds.length} {nodes.length} {nodeKinds.length} {edges.length} {claims.length}"] ++
     events.map (fun e => s!"event {e.id} {e.time}") ++
       kinds.map (fun r => s!"kind {r.eventId} {textHex r.kind} {renderAction r.action}") ++
-        nodes.map (fun r => s!"node {r.eventId} {r.node} {renderNodeEntry r.entry}") ++
-          edges.map (fun r =>
-            s!"edge {r.eventId} {r.edge} {r.src} {r.dst} {renderEdgeEntry r.entry}") ++
-            claims.map (fun r =>
-              s!"claim {r.eventId} {r.claim} {r.node} {textHex r.holder} {renderStatus r.status} {r.expiresAt}")
+        nodes.map (fun r => s!"node {r.eventId} {r.node} {renderNodeAction r.action}") ++
+          nodeKinds.map (fun r =>
+            s!"nodekind {r.eventId} {r.node} {textHex r.kind} {renderNodeKindAction r.action}") ++
+            edges.map (fun r =>
+              s!"edge {r.eventId} {r.edge} {r.src} {r.dst} {renderEdgeEntry r.entry}") ++
+              claims.map (fun r =>
+                s!"claim {r.eventId} {r.claim} {r.node} {textHex r.holder} {renderStatus r.status} {r.expiresAt}")
 
 def renderOutcome (o : Outcome) : List String :=
   let body :=

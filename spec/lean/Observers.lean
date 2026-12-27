@@ -6,15 +6,15 @@ namespace RevisedAlgebra
 def asOf (s : Store) (atId : EventId) : Store :=
   { events := s.events.filter fun e => decide (e.id.toNat ≤ atId.toNat)
     kinds := s.kinds.filter fun r => decide (r.eventId.toNat ≤ atId.toNat)
-    graph :=
-      { nodes := s.graph.nodes.filter fun r => decide (r.eventId.toNat ≤ atId.toNat)
-        edges := s.graph.edges.filter fun r => decide (r.eventId.toNat ≤ atId.toNat)
-        claims := s.graph.claims.filter fun r => decide (r.eventId.toNat ≤ atId.toNat) } }
+    nodes := s.nodes.filter fun r => decide (r.eventId.toNat ≤ atId.toNat)
+    nodeKinds := s.nodeKinds.filter fun r => decide (r.eventId.toNat ≤ atId.toNat)
+    edges := s.edges.filter fun r => decide (r.eventId.toNat ≤ atId.toNat)
+    claims := s.claims.filter fun r => decide (r.eventId.toNat ≤ atId.toNat) }
 
 structure NodeView where
   node : NodeId
-  kind : KindName
-  value : Option String
+  key : Option String
+  kinds : List (KindName × Option String)
   deriving DecidableEq, Repr
 
 structure EdgeView where
@@ -26,30 +26,134 @@ structure EdgeView where
 
 def kindsOf (s : Store) : List KindName := activeKinds s
 
-def nodeView (g : Graph KindName) (n : NodeId) : Option NodeView :=
-  match g.nodes.find? fun r => r.node == n with
-  | some ⟨_, _, .labeled k v⟩ => some ⟨n, k, v⟩
-  | _ => none
+def unknownKinds (s : Store) (names : List KindName) : List KindName :=
+  (names.filter fun k => !kindKnown s.kinds k).eraseDups.mergeSort (· ≤ ·)
+
+def nodeBirthKey (s : Store) (n : NodeId) : Option String :=
+  match s.nodes.find? fun r => r.node == n && match r.action with | .create _ => true | .retire => false with
+  | some r => r.action.key
+  | none => none
+
+def kindPairLe (a b : KindName × Option String) : Bool := a.1 ≤ b.1
+
+def currentNodeKinds (s : Store) (n : NodeId) : List (KindName × Option String) :=
+  ((s.nodeKinds.filter fun r => r.node == n).foldl
+      (fun acc r =>
+        if acc.any fun p => p.1 == r.kind then acc
+        else
+          match r.action with
+          | .set v => (r.kind, v) :: acc
+          | .unset => acc)
+      []).mergeSort kindPairLe
+
+def nodeView (s : Store) (n : NodeId) : Option NodeView :=
+  if s.nodeLive n then some ⟨n, nodeBirthKey s n, currentNodeKinds s n⟩ else none
+
+def nodeByKey (s : Store) (key : String) : Option NodeView :=
+  match s.nodes.find? fun r => r.action == .create (some key) with
+  | some r => if s.nodeLive r.node then nodeView s r.node else none
+  | none => none
 
 def activeNodes (s : Store) : List NodeView :=
-  (s.graph.nodes.filter fun r => r.eventId == r.node).reverse.filterMap fun r =>
-    nodeView s.graph r.node
+  (s.nodes.filter fun r => r.eventId == r.node).reverse.filterMap fun r => nodeView s r.node
 
-def nodeLive (g : Graph KindName) (n : NodeId) : Bool := g.nodeKnown n && !g.nodeRetired n
+def nodeLive (s : Store) (n : NodeId) : Bool := s.nodeLive n
 
-def edgeView (g : Graph KindName) (e : EdgeId) : Option EdgeView :=
-  match g.edges.find? fun r => r.edge == e with
-  | some ⟨_, _, a, b, .linked k⟩ =>
-    if nodeLive g a && nodeLive g b then some ⟨e, a, b, k⟩ else none
-  | _ => none
+def edgeView (s : Store) (e : EdgeId) : Option EdgeView :=
+  match s.edges.find? fun r => r.edge == e with
+  | some r =>
+    match r.entry with
+    | .linked k =>
+      if nodeLive s r.src && nodeLive s r.dst && !s.edgeRetired e then some ⟨e, r.src, r.dst, k⟩
+      else none
+    | .retired => none
+  | none => none
 
 def activeEdges (s : Store) : List EdgeView :=
-  (s.graph.edges.filter fun r => r.eventId == r.edge).reverse.filterMap fun r =>
-    edgeView s.graph r.edge
+  (s.edges.filter fun r => r.eventId == r.edge).reverse.filterMap fun r => edgeView s r.edge
 
 def activeClaims (s : Store) (ts : Timestamp) : List ClaimRow :=
-  (s.graph.claims.filter fun r =>
-    r.status == .leased && !s.graph.claimRetired r.claim && decide (ts < r.expiresAt)).reverse
+  (s.claims.filter fun r =>
+    r.status == .leased && !s.claimRetired r.claim && decide (ts < r.expiresAt)).reverse
+
+def hasAll (view : NodeView) (allOf : List KindName) : Bool :=
+  allOf.all fun k => view.kinds.any fun p => p.1 == k
+
+def hasAny (view : NodeView) (anyOf : List KindName) : Bool :=
+  anyOf.isEmpty || anyOf.any fun k => view.kinds.any fun p => p.1 == k
+
+def hasNone (view : NodeView) (noneOf : List KindName) : Bool :=
+  noneOf.all fun k => !(view.kinds.any fun p => p.1 == k)
+
+def matchesValue (view : NodeView) (valueKind : Option KindName) (value : Option String) : Bool :=
+  match value with
+  | none => true
+  | some v =>
+    match valueKind with
+    | none => view.kinds.any fun p => p.2 == some v
+    | some k => view.kinds.any fun p => p.1 == k && p.2 == some v
+
+def nodesFiltered (s : Store) (allOf anyOf noneOf : List KindName)
+    (valueKind : Option KindName) (value : Option String) : List NodeView :=
+  (activeNodes s).filter fun view =>
+    hasAll view allOf && hasAny view anyOf && hasNone view noneOf &&
+      matchesValue view valueKind value
+
+def ready (s : Store) (ts : Timestamp) : List NodeView :=
+  (activeNodes s).filter fun view => !s.nodeHeld view.node ts
+
+def blockedBy (s : Store) (n : NodeId) (dependsOn doneKinds : List KindName) : Bool :=
+  (activeEdges s).any fun e =>
+    e.src == n && (dependsOn.isEmpty || dependsOn.contains e.kind) &&
+      nodeLive s e.dst && !(doneKinds.any fun k => s.nodeHasKind e.dst k)
+
+def readyFiltered (s : Store) (ts : Timestamp) (dependsOn doneKinds allOf anyOf noneOf : List KindName) :
+    List NodeView :=
+  (ready s ts).filter fun view =>
+    hasAll view allOf && hasAny view anyOf && hasNone view noneOf &&
+      !blockedBy s view.node dependsOn doneKinds
+
+def unclaimedFiltered (s : Store) (ts : Timestamp) (allOf anyOf noneOf : List KindName) :
+    List NodeView :=
+  (ready s ts).filter fun view => hasAll view allOf && hasAny view anyOf && hasNone view noneOf
+
+def edgesFiltered (s : Store) (kind : Option KindName) (src dst : Option NodeId) : List EdgeView :=
+  (activeEdges s).filter fun e =>
+    (match kind with | none => true | some k => e.kind == k) &&
+      (match src with | none => true | some n => e.src == n) &&
+        (match dst with | none => true | some n => e.dst == n)
+
+def claimsFiltered (s : Store) (ts : Timestamp) (node : Option NodeId) : List ClaimRow :=
+  (activeClaims s ts).filter fun r => match node with | none => true | some n => r.node == n
+
+inductive EntityType where
+  | genesis
+  | vocab
+  | retiredVocab
+  | node
+  | retiredNode
+  | edge
+  | retiredEdge
+  | claim
+  | retiredClaim
+  | event
+  | unknown
+  deriving DecidableEq, Repr
+
+def entityType (s : Store) (id : EventId) : EntityType :=
+  if !(s.events.any fun e => e.id == id) then .unknown
+  else if id == 1 then .genesis
+  else if let some r := s.kinds.find? fun r => r.eventId == id then
+    if r.action == .add then
+      if kindRetired s.kinds r.kind then .retiredVocab else .vocab
+    else .event
+  else if s.nodes.any fun r => r.node == id then
+    if s.nodeRetired id then .retiredNode else .node
+  else if s.edges.any fun r => r.edge == id then
+    if s.edgeRetired id then .retiredEdge else .edge
+  else if s.claims.any fun r => r.claim == id then
+    if s.claimRetired id then .retiredClaim else .claim
+  else .event
 
 structure Observation where
   kinds : List KindName
@@ -61,18 +165,13 @@ structure Observation where
 def observe (s : Store) (ts : Timestamp) : Observation :=
   ⟨kindsOf s, activeNodes s, activeEdges s, activeClaims s ts⟩
 
-def EdgeLive (g : Graph KindName) (e : EdgeId) : Prop := EdgeListed g e ∧ ¬ EdgeGone g e
-
-def LatestNode (g : Graph KindName) (r : NodeRow KindName) : Prop :=
-  r ∈ g.nodes ∧ ∀ q ∈ g.nodes, q.node = r.node → q.eventId.toNat ≤ r.eventId.toNat
-
-def LatestEdge (g : Graph KindName) (r : EdgeRow KindName) : Prop :=
-  r ∈ g.edges ∧ ∀ q ∈ g.edges, q.edge = r.edge → q.eventId.toNat ≤ r.eventId.toNat
+def EdgeLive (s : Store) (e : EdgeId) : Prop := EdgeListed s e ∧ ¬ EdgeGone s e
 
 structure RowsSorted (s : Store) : Prop where
-  nodes : s.graph.nodes.Pairwise fun newer older => older.eventId.toNat < newer.eventId.toNat
-  edges : s.graph.edges.Pairwise fun newer older => older.eventId.toNat < newer.eventId.toNat
-  claims : s.graph.claims.Pairwise fun newer older => older.eventId.toNat ≤ newer.eventId.toNat
+  nodes : s.nodes.Pairwise fun newer older => older.eventId.toNat < newer.eventId.toNat
+  nodeKinds : s.nodeKinds.Pairwise fun newer older => older.eventId.toNat < newer.eventId.toNat
+  edges : s.edges.Pairwise fun newer older => older.eventId.toNat < newer.eventId.toNat
+  claims : s.claims.Pairwise fun newer older => older.eventId.toNat ≤ newer.eventId.toNat
 
 theorem asOf_asOf (s : Store) (a b : EventId) (h : a.toNat ≤ b.toNat) :
     asOf (asOf s b) a = asOf s a ∧ asOf (asOf s a) b = asOf s a := by
@@ -87,12 +186,13 @@ theorem asOf_idempotent (s : Store) (a : EventId) : asOf (asOf s a) a = asOf s a
 
 theorem asOf_monotone (s : Store) (a b : EventId) (h : a.toNat ≤ b.toNat) :
     (asOf s a).events.Sublist (asOf s b).events ∧ (asOf s a).kinds.Sublist (asOf s b).kinds ∧
-      (asOf s a).graph.nodes.Sublist (asOf s b).graph.nodes ∧
-      (asOf s a).graph.edges.Sublist (asOf s b).graph.edges ∧
-      (asOf s a).graph.claims.Sublist (asOf s b).graph.claims := by
+      (asOf s a).nodes.Sublist (asOf s b).nodes ∧
+      (asOf s a).nodeKinds.Sublist (asOf s b).nodeKinds ∧
+      (asOf s a).edges.Sublist (asOf s b).edges ∧
+      (asOf s a).claims.Sublist (asOf s b).claims := by
   rw [← (asOf_asOf s a b h).1]
   exact ⟨List.filter_sublist, List.filter_sublist, List.filter_sublist, List.filter_sublist,
-    List.filter_sublist⟩
+    List.filter_sublist, List.filter_sublist⟩
 
 theorem event_id_bound (s : Store) (h : Inv s) :
     ∀ e ∈ s.events, 1 ≤ e.id.toNat ∧ e.id.toNat ≤ s.lastId.toNat := by
@@ -111,32 +211,35 @@ theorem asOf_full (s : Store) (h : Inv s) (atId : EventId) (late : s.lastId.toNa
       (Nat.le_trans (event_id_bound s h e he).2 late)
   have h2 : s.kinds.filter (fun r => decide (r.eventId.toNat ≤ atId.toNat)) = s.kinds :=
     List.filter_eq_self.mpr fun r hr => decide_eq_true (Nat.le_trans (h.kindIds r hr).2 late)
-  have h3 : s.graph.nodes.filter (fun r => decide (r.eventId.toNat ≤ atId.toNat)) = s.graph.nodes :=
+  have h3 : s.nodes.filter (fun r => decide (r.eventId.toNat ≤ atId.toNat)) = s.nodes :=
     List.filter_eq_self.mpr fun r hr => decide_eq_true (Nat.le_trans (h.nodeIds r hr).2 late)
-  have h4 : s.graph.edges.filter (fun r => decide (r.eventId.toNat ≤ atId.toNat)) = s.graph.edges :=
+  have h4 : s.nodeKinds.filter (fun r => decide (r.eventId.toNat ≤ atId.toNat)) = s.nodeKinds :=
+    List.filter_eq_self.mpr fun r hr => decide_eq_true (Nat.le_trans (h.nodeKindIds r hr).2 late)
+  have h5 : s.edges.filter (fun r => decide (r.eventId.toNat ≤ atId.toNat)) = s.edges :=
     List.filter_eq_self.mpr fun r hr => decide_eq_true (Nat.le_trans (h.edgeIds r hr).2 late)
-  have h5 : s.graph.claims.filter (fun r => decide (r.eventId.toNat ≤ atId.toNat)) =
-      s.graph.claims :=
+  have h6 : s.claims.filter (fun r => decide (r.eventId.toNat ≤ atId.toNat)) = s.claims :=
     List.filter_eq_self.mpr fun r hr => decide_eq_true (Nat.le_trans (h.claimIds r hr).2 late)
-  simp only [asOf, h1, h2, h3, h4, h5]
+  simp only [asOf, h1, h2, h3, h4, h5, h6]
 
 theorem asOf_lastId (s : Store) (h : Inv s) : asOf s s.lastId = s :=
   asOf_full s h s.lastId (Nat.le_refl _)
 
-theorem asOf_zero (s : Store) (h : Inv s) : asOf s 0 = ⟨[], [], [], [], []⟩ := by
+theorem asOf_zero (s : Store) (h : Inv s) : asOf s 0 = ⟨[], [], [], [], [], []⟩ := by
   have z : (0 : UInt64).toNat = 0 := rfl
   have h1 : s.events.filter (fun e => decide (e.id.toNat ≤ (0 : UInt64).toNat)) = [] :=
     List.filter_eq_nil_iff.mpr fun e he => by
       have := (event_id_bound s h e he).1; simp [z]; omega
   have h2 : s.kinds.filter (fun r => decide (r.eventId.toNat ≤ (0 : UInt64).toNat)) = [] :=
     List.filter_eq_nil_iff.mpr fun r hr => by have := (h.kindIds r hr).1; simp [z]; omega
-  have h3 : s.graph.nodes.filter (fun r => decide (r.eventId.toNat ≤ (0 : UInt64).toNat)) = [] :=
+  have h3 : s.nodes.filter (fun r => decide (r.eventId.toNat ≤ (0 : UInt64).toNat)) = [] :=
     List.filter_eq_nil_iff.mpr fun r hr => by have := (h.nodeIds r hr).1; simp [z]; omega
-  have h4 : s.graph.edges.filter (fun r => decide (r.eventId.toNat ≤ (0 : UInt64).toNat)) = [] :=
+  have h4 : s.nodeKinds.filter (fun r => decide (r.eventId.toNat ≤ (0 : UInt64).toNat)) = [] :=
+    List.filter_eq_nil_iff.mpr fun r hr => by have := (h.nodeKindIds r hr).1; simp [z]; omega
+  have h5 : s.edges.filter (fun r => decide (r.eventId.toNat ≤ (0 : UInt64).toNat)) = [] :=
     List.filter_eq_nil_iff.mpr fun r hr => by have := (h.edgeIds r hr).1; simp [z]; omega
-  have h5 : s.graph.claims.filter (fun r => decide (r.eventId.toNat ≤ (0 : UInt64).toNat)) = [] :=
+  have h6 : s.claims.filter (fun r => decide (r.eventId.toNat ≤ (0 : UInt64).toNat)) = [] :=
     List.filter_eq_nil_iff.mpr fun r hr => by have := (h.claimIds r hr).1; simp [z]; omega
-  simp only [asOf, h1, h2, h3, h4, h5]
+  simp only [asOf, h1, h2, h3, h4, h5, h6]
 
 theorem step_next_id (s s' : Store) (ts : Timestamp) (op : Op KindName)
     (hs : step s ts op = .ok s') : (s.lastId + 1).toNat = s.lastId.toNat + 1 :=
@@ -146,14 +249,16 @@ theorem asOf_step (s s' : Store) (ts : Timestamp) (op : Op KindName)
     (hs : step s ts op = .ok s') (atId : EventId) (early : atId.toNat ≤ s.lastId.toNat) :
     asOf s' atId = asOf s atId := by
   have next := step_next_id s s' ts op hs
-  obtain ⟨ks, ns, es, cs, h1, h2, h3, h4, h5, k, n, e, c, _⟩ := step_appends s s' ts op hs
+  obtain ⟨ks, ns, nks, es, cs, h1, h2, h3, h4, h5, h6, k, n, nk, e, c⟩ :=
+    step_appends s s' ts op hs
   have drop {α : Type} (l : List α) (f : α → EventId) (hl : ∀ r ∈ l, f r = s.lastId + 1) :
       l.filter (fun r => decide ((f r).toNat ≤ atId.toNat)) = [] :=
     List.filter_eq_nil_iff.mpr fun r hr => by rw [hl r hr, next]; simp; omega
   have he : ¬ (s.lastId + 1).toNat ≤ atId.toNat := by omega
-  simp only [asOf, h1, h2, h3, h4, h5, List.filter_append, List.filter_cons, he, decide_false,
-    drop ks KindRow.eventId k, drop ns NodeRow.eventId n, drop es EdgeRow.eventId e,
-    drop cs ClaimRow.eventId c, List.nil_append, Bool.false_eq_true, ite_false]
+  simp only [asOf, h1, h2, h3, h4, h5, h6, List.filter_append, List.filter_cons, he, decide_false,
+    drop ks KindRow.eventId k, drop ns NodeRow.eventId n, drop nks NodeKindRow.eventId nk,
+    drop es EdgeRow.eventId e, drop cs ClaimRow.eventId c, List.nil_append, Bool.false_eq_true,
+    ite_false]
 
 theorem asOf_reachable (s : Store) (h : Reachable s) (atId : EventId) (some_ : 1 ≤ atId.toNat) :
     Reachable (asOf s atId) := by
@@ -166,7 +271,7 @@ theorem asOf_reachable (s : Store) (h : Reachable s) (atId : EventId) (some_ : 1
     · rw [asOf_step s s' ts op accepted atId early]; exact ih
     · have hr := Reachable.step s s' ts op before accepted
       have hl : s'.lastId = s.lastId + 1 := by
-        obtain ⟨_, _, _, _, h1, _⟩ := step_appends s s' ts op accepted
+        obtain ⟨_, _, _, _, _, h1, _⟩ := step_appends s s' ts op accepted
         simp [State.lastId, h1]
       rw [asOf_full s' (reachable_inv s' hr) atId
         (by rw [hl, step_next_id s s' ts op accepted]; omega)]
@@ -232,16 +337,39 @@ theorem observe_prefix (log : List LogEvent) (s s' : Store) (h : Written log s) 
 theorem kindsOf_iff (s : Store) (h : Inv s) (k : KindName) :
     k ∈ kindsOf s ↔ KindActive s.kinds k := activeKinds_iff s h k
 
-theorem fact_life_live (known retired : Bool) :
-    (if known then some (lifeOf retired) else none) = some .live ↔
-      known = true ∧ retired = false := by
-  cases known <;> cases retired <;> simp [lifeOf]
+theorem unknownKinds_iff (s : Store) (names : List KindName) (k : KindName) :
+    k ∈ unknownKinds s names ↔ k ∈ names ∧ ¬ KindListed s.kinds k := by
+  have hp := List.mergeSort_perm (names.filter fun n => !kindKnown s.kinds n).eraseDups (· ≤ ·)
+  rw [unknownKinds, hp.mem_iff, List.mem_eraseDups, List.mem_filter]
+  constructor
+  · rintro ⟨hmem, hknown⟩
+    refine ⟨hmem, ?_⟩
+    cases hk : kindKnown s.kinds k
+    · exact (not_iff_false (kindKnown_iff _ _)).mp hk
+    · simp [hk] at hknown
+  · rintro ⟨hmem, hnl⟩
+    refine ⟨hmem, ?_⟩
+    cases hk : kindKnown s.kinds k
+    · rfl
+    · exact absurd ((kindKnown_iff _ _).mp hk) hnl
 
-theorem kindsOf_facts (s : Store) (h : Inv s) (k : KindName) :
-    k ∈ kindsOf s ↔ (facts s).kind k = some .live := by
-  rw [kindsOf_iff s h]
-  simp only [facts, fact_life_live, KindActive, kindKnown_iff,
-    not_iff_false (kindRetired_iff s.kinds k)]
+theorem unknownKinds_step (s s' : Store) (ts : Timestamp) (op : Op KindName)
+    (hs : step s ts op = .ok s') (names : List KindName) (k : KindName)
+    (hk : k ∈ unknownKinds s' names) : k ∈ unknownKinds s names := by
+  have h1 := (unknownKinds_iff s' names k).mp hk
+  obtain ⟨hv, rfl⟩ := (step_ok_iff s s' ts op).mp hs
+  have listed : ¬ KindListed s.kinds k := by
+    intro hl
+    apply h1.2
+    cases hv.rule with
+    | addKind j _ _ =>
+      rcases hl with ⟨r, hr, hk'⟩
+      exact ⟨r, by simp [apply, applyKinds]; exact .inr hr, hk'⟩
+    | retireKind j _ _ =>
+      rcases hl with ⟨r, hr, hk'⟩
+      exact ⟨r, by simp [apply, applyKinds]; exact .inr hr, hk'⟩
+    | _ => simpa [apply, applyKinds, KindListed] using hl
+  exact (unknownKinds_iff s names k).mpr ⟨h1.1, listed⟩
 
 theorem kindsOf_nodup (s : Store) (h : Inv s) : (kindsOf s).Nodup := by
   unfold kindsOf activeKinds
@@ -251,423 +379,51 @@ theorem kindsOf_nodup (s : Store) (h : Inv s) : (kindsOf s).Nodup := by
   have := (hab same.symm).1
   simp [this] at ha
 
-theorem step_rows_sorted (s s' : Store) (inv : Inv s) (sorted : RowsSorted s) (ts : Timestamp)
-    (op : Op KindName) (hs : step s ts op = .ok s') : RowsSorted s' := by
-  have next := step_next_id s s' ts op hs
-  obtain ⟨-, rfl⟩ := (step_ok_iff _ _ _ _).mp hs
-  have n : ∀ r ∈ s.graph.nodes, r.eventId.toNat < (s.lastId + 1).toNat := fun r hr => by
-    have := (inv.nodeIds r hr).2; omega
-  have e : ∀ r ∈ s.graph.edges, r.eventId.toNat < (s.lastId + 1).toNat := fun r hr => by
-    have := (inv.edgeIds r hr).2; omega
-  have c : ∀ r ∈ s.graph.claims, r.eventId.toNat ≤ (s.lastId + 1).toNat := fun r hr => by
-    have := (inv.claimIds r hr).2; omega
-  cases op with
-  | addKind k => exact ⟨sorted.nodes, sorted.edges, sorted.claims⟩
-  | retireKind k => exact ⟨sorted.nodes, sorted.edges, sorted.claims⟩
-  | createNode k v => exact ⟨List.pairwise_cons.mpr ⟨n, sorted.nodes⟩, sorted.edges, sorted.claims⟩
-  | labelNode m k v => exact ⟨List.pairwise_cons.mpr ⟨n, sorted.nodes⟩, sorted.edges, sorted.claims⟩
-  | retireNode m => exact ⟨List.pairwise_cons.mpr ⟨n, sorted.nodes⟩, sorted.edges, sorted.claims⟩
-  | createEdge a b k => exact ⟨sorted.nodes, List.pairwise_cons.mpr ⟨e, sorted.edges⟩, sorted.claims⟩
-  | labelEdge x k =>
-    simp only [apply, applyGraph]
-    split
-    · exact ⟨sorted.nodes, sorted.edges, sorted.claims⟩
-    · exact ⟨sorted.nodes, List.pairwise_cons.mpr ⟨e, sorted.edges⟩, sorted.claims⟩
-  | retireEdge x =>
-    simp only [apply, applyGraph]
-    split
-    · exact ⟨sorted.nodes, sorted.edges, sorted.claims⟩
-    · exact ⟨sorted.nodes, List.pairwise_cons.mpr ⟨e, sorted.edges⟩, sorted.claims⟩
-  | acquireClaim m h x =>
-    exact ⟨sorted.nodes, sorted.edges, List.pairwise_cons.mpr ⟨c, sorted.claims⟩⟩
-  | retireClaim x =>
-    simp only [apply, applyGraph]
-    split
-    · exact ⟨sorted.nodes, sorted.edges, sorted.claims⟩
-    · exact ⟨sorted.nodes, sorted.edges, List.pairwise_cons.mpr ⟨c, sorted.claims⟩⟩
-  | transferClaim o h x =>
-    simp only [apply, applyGraph]
-    split
-    · exact ⟨sorted.nodes, sorted.edges, sorted.claims⟩
-    · refine ⟨sorted.nodes, sorted.edges, List.pairwise_cons.mpr ⟨?_,
-        List.pairwise_cons.mpr ⟨c, sorted.claims⟩⟩⟩
-      intro r hr
-      rcases List.mem_cons.mp hr with rfl | hr
-      · exact Nat.le_refl _
-      · exact c r hr
+theorem currentNodeKinds_eq_sorted (s : Store) (n : NodeId) :
+    currentNodeKinds s n =
+      ((s.nodeKinds.filter fun r => r.node == n).foldl
+        (fun acc r =>
+          if acc.any fun p => p.1 == r.kind then acc
+          else
+            match r.action with
+            | .set v => (r.kind, v) :: acc
+            | .unset => acc)
+        []).mergeSort kindPairLe := rfl
 
-theorem rows_sorted (s : Store) (h : Reachable s) : RowsSorted s := by
-  induction h with
-  | genesis t0 => exact ⟨.nil, .nil, .nil⟩
-  | step s s' ts op before accepted ih =>
-    exact step_rows_sorted s s' (reachable_inv s before) ih ts op accepted
+theorem nodeByKey_unique (s : Store) (_h : Inv s) (key : String) (v1 v2 : NodeView)
+    (h1 : nodeByKey s key = some v1) (h2 : nodeByKey s key = some v2) : v1 = v2 := by
+  rw [h1] at h2; cases h2; rfl
 
-theorem find_latest {α : Type} (key id : α → UInt64) (l : List α)
-    (sorted : l.Pairwise fun newer older => (id older).toNat < (id newer).toNat) (r : α) :
-    l.find? (fun q => key q == key r) = some r ↔
-      r ∈ l ∧ ∀ q ∈ l, key q = key r → (id q).toNat ≤ (id r).toNat := by
-  induction l with
-  | nil => simp
-  | cons x xs ih =>
-    have hx := List.pairwise_cons.mp sorted
-    rw [List.find?_cons]
-    by_cases hk : key x = key r
-    · simp only [hk, beq_self_eq_true, Option.some.injEq]
-      constructor
-      · rintro rfl
-        refine ⟨by simp, fun q hq _ => ?_⟩
-        rcases List.mem_cons.mp hq with rfl | hq
-        · exact Nat.le_refl _
-        · exact Nat.le_of_lt (hx.1 q hq)
-      · rintro ⟨hr, hq⟩
-        rcases List.mem_cons.mp hr with rfl | hr
-        · rfl
-        · have h1 := hx.1 r hr
-          have h2 := hq x (by simp) hk
-          omega
-    · have hb : (key x == key r) = false := by simpa using hk
-      simp only [hb, ih hx.2]
-      constructor
-      · rintro ⟨h1, h2⟩
-        refine ⟨by simp [h1], fun q hq he => ?_⟩
-        rcases List.mem_cons.mp hq with rfl | hq
-        · exact absurd he hk
-        · exact h2 q hq he
-      · rintro ⟨h1, h2⟩
-        rcases List.mem_cons.mp h1 with rfl | h1
-        · exact absurd rfl hk
-        · exact ⟨h1, fun q hq => h2 q (by simp [hq])⟩
-
-theorem latest_node_live (s : Store) (h : Reachable s) (r : NodeRow KindName)
-    (latest : LatestNode s.graph r) (live : r.entry ≠ .retired) : NodeLive s.graph r.node := by
-  refine ⟨⟨r, latest.1, rfl⟩, ?_⟩
-  rintro ⟨q, hq, hn, he⟩
-  rcases pairwise_split ((reachable_inv s h).nodeLife.and (rows_sorted s h).nodes) latest.1 hq
-    with rfl | p | p
-  · exact live he
-  · exact p.1 hn.symm he
-  · have := latest.2 q hq hn
-    omega
-
-theorem latest_edge_live (s : Store) (h : Reachable s) (r : EdgeRow KindName)
-    (latest : LatestEdge s.graph r) (live : r.entry ≠ .retired) : EdgeLive s.graph r.edge := by
-  refine ⟨⟨r, latest.1, rfl⟩, ?_⟩
-  rintro ⟨q, hq, hn, he⟩
-  rcases pairwise_split ((reachable_inv s h).edgeLife.and (rows_sorted s h).edges) latest.1 hq
-    with rfl | p | p
-  · exact live he
-  · exact (p.1 hn.symm).1 he
-  · have := latest.2 q hq hn
-    omega
-
-theorem latest_node_exists (s : Store) (h : Reachable s) (n : NodeId)
-    (listed : NodeListed s.graph n) : ∃ r, LatestNode s.graph r ∧ r.node = n := by
-  obtain ⟨q, hq, hn⟩ := listed
-  cases hf : s.graph.nodes.find? fun r => r.node == n with
-  | none => exact absurd hn (by simpa using List.find?_eq_none.mp hf q hq)
-  | some r =>
-    have hr : r.node = n := by simpa using List.find?_some hf
-    subst hr
-    exact ⟨r, (find_latest NodeRow.node NodeRow.eventId _ (rows_sorted s h).nodes r).mp hf, rfl⟩
-
-theorem latest_edge_exists (s : Store) (h : Reachable s) (e : EdgeId)
-    (listed : EdgeListed s.graph e) : ∃ r, LatestEdge s.graph r ∧ r.edge = e := by
-  obtain ⟨q, hq, hn⟩ := listed
-  cases hf : s.graph.edges.find? fun r => r.edge == e with
-  | none => exact absurd hn (by simpa using List.find?_eq_none.mp hf q hq)
-  | some r =>
-    have hr : r.edge = e := by simpa using List.find?_some hf
-    subst hr
-    exact ⟨r, (find_latest EdgeRow.edge EdgeRow.eventId _ (rows_sorted s h).edges r).mp hf, rfl⟩
-
-theorem nodeView_some (s : Store) (h : Reachable s) (n : NodeId) (v : NodeView) :
-    nodeView s.graph n = some v ↔
-      v.node = n ∧ ∃ r, LatestNode s.graph r ∧ r.node = n ∧ r.entry = .labeled v.kind v.value := by
-  have look (r : NodeRow KindName) :=
-    find_latest NodeRow.node NodeRow.eventId _ (rows_sorted s h).nodes r
-  constructor
-  · intro hv
-    unfold nodeView at hv
-    split at hv
-    · rename_i id m k x hf
-      have hm : m = n := by simpa using List.find?_some hf
-      subst hm
-      cases hv
-      exact ⟨rfl, _, (look ⟨id, m, .labeled k x⟩).mp hf, rfl, rfl⟩
-    · cases hv
-  · rintro ⟨h1, r, h2, rfl, h3⟩
-    unfold nodeView
-    rw [(look r).mpr h2]
-    obtain ⟨id, m, entry⟩ := r
-    obtain ⟨vn, vk, vv⟩ := v
-    simp only at h1 h3 ⊢
-    subst h1 h3
-    rfl
-
-theorem activeNodes_iff (s : Store) (h : Reachable s) (v : NodeView) :
-    v ∈ activeNodes s ↔
-      NodeLive s.graph v.node ∧
-        ∃ r, LatestNode s.graph r ∧ r.node = v.node ∧ r.entry = .labeled v.kind v.value := by
-  simp only [activeNodes, List.mem_filterMap, List.mem_reverse, List.mem_filter, beq_iff_eq]
-  constructor
-  · rintro ⟨b, _, hv⟩
-    obtain ⟨h1, r, h2, h3, h4⟩ := (nodeView_some s h _ v).mp hv
-    have := latest_node_live s h r h2 (by rw [h4]; simp)
-    rw [h3, ← h1] at this
-    exact ⟨this, r, h2, h3.trans h1.symm, h4⟩
-  · rintro ⟨_, r, h2, h3, h4⟩
-    obtain ⟨b, hb, h5, _, h6⟩ := (reachable_inv s h).nodeBorn r h2.1
-    exact ⟨b, ⟨hb, h6⟩, (nodeView_some s h _ v).mpr ⟨(h5.trans h3).symm, r, h2, h5.symm, h4⟩⟩
-
-theorem activeNodes_complete (s : Store) (h : Reachable s) (n : NodeId) :
-    (∃ v ∈ activeNodes s, v.node = n) ↔ NodeLive s.graph n := by
-  constructor
-  · rintro ⟨v, hv, rfl⟩
-    exact ((activeNodes_iff s h v).mp hv).1
-  · intro live
-    obtain ⟨r, h1, rfl⟩ := latest_node_exists s h n live.1
-    cases he : r.entry with
-    | retired => exact absurd ⟨r, h1.1, rfl, he⟩ live.2
-    | labeled k v => exact ⟨⟨r.node, k, v⟩, (activeNodes_iff s h _).mpr ⟨live, r, h1, rfl, he⟩, rfl⟩
-
-theorem activeNodes_facts (s : Store) (h : Reachable s) (n : NodeId) :
-    (∃ v ∈ activeNodes s, v.node = n) ↔ (facts s).node n = some .live := by
-  rw [activeNodes_complete s h]
-  simp only [facts, fact_life_live, NodeLive, nodeKnown_iff,
-    not_iff_false (nodeRetired_iff s.graph n)]
-
-theorem nodeView_node (g : Graph KindName) (n : NodeId) (v : NodeView)
-    (h : nodeView g n = some v) : v.node = n := by
-  unfold nodeView at h
-  split at h
-  · cases h; rfl
-  · cases h
-
-theorem activeNodes_sorted (s : Store) (h : Reachable s) :
-    (activeNodes s).Pairwise fun a b => a.node.toNat < b.node.toNat := by
-  unfold activeNodes
-  rw [List.pairwise_filterMap, List.pairwise_reverse, List.pairwise_filter]
-  refine (rows_sorted s h).nodes.imp ?_
-  intro newer older lt hn ho v hv w hw
-  rw [nodeView_node _ _ _ hv, nodeView_node _ _ _ hw, ← beq_iff_eq.mp hn, ← beq_iff_eq.mp ho]
-  exact lt
-
-theorem nodeLive_iff (g : Graph KindName) (n : NodeId) : nodeLive g n = true ↔ NodeLive g n := by
-  simp only [nodeLive, Bool.and_eq_true, Bool.not_eq_true', NodeLive, nodeKnown_iff,
-    not_iff_false (nodeRetired_iff g n)]
-
-theorem edgeView_some (s : Store) (h : Reachable s) (e : EdgeId) (v : EdgeView) :
-    edgeView s.graph e = some v ↔
-      v.edge = e ∧ NodeLive s.graph v.src ∧ NodeLive s.graph v.dst ∧
-        ∃ r, LatestEdge s.graph r ∧ r.edge = e ∧ r.src = v.src ∧ r.dst = v.dst ∧
-          r.entry = .linked v.kind := by
-  have look (r : EdgeRow KindName) :=
-    find_latest EdgeRow.edge EdgeRow.eventId _ (rows_sorted s h).edges r
-  constructor
-  · intro hv
-    unfold edgeView at hv
-    split at hv
-    · rename_i id m a b k hf
-      have hm : m = e := by simpa using List.find?_some hf
-      subst hm
-      split at hv
-      · rename_i live
-        rw [Bool.and_eq_true, nodeLive_iff, nodeLive_iff] at live
-        cases hv
-        exact ⟨rfl, live.1, live.2, _, (look ⟨id, m, a, b, .linked k⟩).mp hf, rfl, rfl, rfl, rfl⟩
-      · cases hv
-    · cases hv
-  · rintro ⟨h1, ha, hb, r, h2, rfl, h3, h4, h5⟩
-    unfold edgeView
-    rw [(look r).mpr h2]
-    obtain ⟨id, m, a, b, entry⟩ := r
-    obtain ⟨ve, vs, vd, vk⟩ := v
-    simp only at h1 h3 h4 h5 ha hb ⊢
-    subst h1 h3 h4 h5
-    simp only [(nodeLive_iff _ _).mpr ha, (nodeLive_iff _ _).mpr hb, Bool.and_self, ite_true]
-
-theorem activeEdges_iff (s : Store) (h : Reachable s) (v : EdgeView) :
-    v ∈ activeEdges s ↔
-      EdgeLive s.graph v.edge ∧ NodeLive s.graph v.src ∧ NodeLive s.graph v.dst ∧
-        ∃ r, LatestEdge s.graph r ∧ r.edge = v.edge ∧ r.src = v.src ∧ r.dst = v.dst ∧
-          r.entry = .linked v.kind := by
-  simp only [activeEdges, List.mem_filterMap, List.mem_reverse, List.mem_filter, beq_iff_eq]
-  constructor
-  · rintro ⟨b, _, hv⟩
-    obtain ⟨h1, ha, hb, r, h2, h3, h4, h5, h6⟩ := (edgeView_some s h _ v).mp hv
-    have := latest_edge_live s h r h2 (by rw [h6]; simp)
-    rw [h3, ← h1] at this
-    exact ⟨this, ha, hb, r, h2, h3.trans h1.symm, h4, h5, h6⟩
-  · rintro ⟨_, ha, hb, r, h2, h3, h4, h5, h6⟩
-    obtain ⟨b, hm, h7, _, h8⟩ := (reachable_inv s h).edgeBorn r h2.1
-    exact ⟨b, ⟨hm, h8⟩, (edgeView_some s h _ v).mpr
-      ⟨(h7.trans h3).symm, ha, hb, r, h2, h7.symm, h4, h5, h6⟩⟩
-
-theorem activeEdges_complete (s : Store) (h : Reachable s) (row : EdgeRow KindName)
-    (hr : row ∈ s.graph.edges) :
-    (∃ v ∈ activeEdges s, v.edge = row.edge ∧ v.src = row.src ∧ v.dst = row.dst) ↔
-      EdgeLive s.graph row.edge ∧ NodeLive s.graph row.src ∧ NodeLive s.graph row.dst := by
-  constructor
-  · rintro ⟨v, hv, h1, h2, h3⟩
-    have := (activeEdges_iff s h v).mp hv
-    rw [h1, h2, h3] at this
-    exact ⟨this.1, this.2.1, this.2.2.1⟩
-  · rintro ⟨live, ha, hb⟩
-    obtain ⟨r, h1, h2⟩ := latest_edge_exists s h row.edge live.1
-    have ends := edge_endpoints_fixed s (reachable_inv s h) r row h1.1 hr h2
-    cases he : r.entry with
-    | retired => exact absurd ⟨r, h1.1, h2, he⟩ live.2
-    | linked k =>
-      exact ⟨⟨row.edge, row.src, row.dst, k⟩, (activeEdges_iff s h _).mpr
-        ⟨live, ha, hb, r, h1, h2, ends.1, ends.2, he⟩, rfl, rfl, rfl⟩
-
-theorem retired_node_hides_edges (s : Store) (h : Reachable s) (n : NodeId)
-    (gone : NodeGone s.graph n) : ∀ v ∈ activeEdges s, v.src ≠ n ∧ v.dst ≠ n := by
+theorem readyFiltered_subset_ready (s : Store) (ts : Timestamp)
+    (dependsOn doneKinds allOf anyOf noneOf : List KindName) :
+    ∀ v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf, v ∈ ready s ts := by
   intro v hv
-  obtain ⟨_, ha, hb, _⟩ := (activeEdges_iff s h v).mp hv
-  exact ⟨fun e => ha.2 (e ▸ gone), fun e => hb.2 (e ▸ gone)⟩
+  simp [readyFiltered] at hv
+  exact hv.1
 
-theorem activeEdges_facts (s : Store) (h : Reachable s) (e : EdgeId) (a b : NodeId) :
-    (∃ v ∈ activeEdges s, v.edge = e ∧ v.src = a ∧ v.dst = b) ↔
-      (facts s).edge e = some ⟨a, b, .live⟩ ∧ (facts s).node a = some .live ∧
-        (facts s).node b = some .live := by
-  have node (n : NodeId) : (facts s).node n = some .live ↔ NodeLive s.graph n := by
-    rw [← activeNodes_facts s h, activeNodes_complete s h]
-  have life : lifeOf (s.graph.edgeRetired e) = .live ↔ ¬ EdgeGone s.graph e := by
-    rw [← not_iff_false (edgeRetired_iff s.graph e)]
-    cases s.graph.edgeRetired e <;> simp [lifeOf]
-  rw [node, node]
-  constructor
-  · rintro ⟨v, hv, rfl, rfl, rfl⟩
-    obtain ⟨live, ha, hb, r, h1, h2, h3, h4, _⟩ := (activeEdges_iff s h v).mp hv
-    refine ⟨?_, ha, hb⟩
-    have hf := (find_latest EdgeRow.edge EdgeRow.eventId _ (rows_sorted s h).edges r).mpr h1
-    rw [h2] at hf
-    simp only [facts, hf, Option.map_some, h3, h4, life.mpr live.2]
-  · rintro ⟨hf, ha, hb⟩
-    simp only [facts, Option.map_eq_some_iff, EdgeFact.mk.injEq] at hf
-    obtain ⟨r, hr, rfl, rfl, hl⟩ := hf
-    have he : r.edge = e := by simpa using List.find?_some hr
-    have hm := List.mem_of_find?_eq_some hr
-    subst he
-    exact (activeEdges_complete s h r hm).mpr ⟨⟨⟨r, hm, rfl⟩, life.mp hl⟩, ha, hb⟩
+theorem readyFiltered_blocking_sound (s : Store) (ts : Timestamp)
+    (dependsOn doneKinds allOf anyOf noneOf : List KindName) (v : NodeView)
+    (hv : v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf) :
+    blockedBy s v.node dependsOn doneKinds = false := by
+  simp [readyFiltered, List.mem_filter] at hv
+  simpa using hv.2.2
 
-theorem edgeView_edge (g : Graph KindName) (e : EdgeId) (v : EdgeView)
-    (h : edgeView g e = some v) : v.edge = e := by
-  unfold edgeView at h
-  split at h
-  · split at h
-    · cases h; rfl
-    · cases h
-  · cases h
-
-theorem activeEdges_sorted (s : Store) (h : Reachable s) :
-    (activeEdges s).Pairwise fun a b => a.edge.toNat < b.edge.toNat := by
-  unfold activeEdges
-  rw [List.pairwise_filterMap, List.pairwise_reverse, List.pairwise_filter]
-  refine (rows_sorted s h).edges.imp ?_
-  intro newer older lt hn ho v hv w hw
-  rw [edgeView_edge _ _ _ hv, edgeView_edge _ _ _ hw, ← beq_iff_eq.mp hn, ← beq_iff_eq.mp ho]
-  exact lt
+theorem entityType_unknown_of_missing (s : Store) (id : EventId)
+    (h : (s.events.any fun e => e.id == id) = false) : entityType s id = .unknown := by
+  simp [entityType, h]
 
 theorem activeClaims_iff (s : Store) (ts : Timestamp) (r : ClaimRow) :
-    r ∈ activeClaims s ts ↔ LiveLease s.graph ts r := by
+    r ∈ activeClaims s ts ↔ LiveLease s ts r := by
   simp only [activeClaims, List.mem_reverse, List.mem_filter, Bool.and_eq_true, beq_iff_eq,
-    Bool.not_eq_true', decide_eq_true_eq, LiveLease, not_iff_false (claimRetired_iff s.graph r.claim)]
+    Bool.not_eq_true', decide_eq_true_eq, LiveLease, not_iff_false (claimRetired_iff s r.claim)]
   constructor
   · rintro ⟨h1, ⟨h2, h3⟩, h4⟩; exact ⟨h1, h2, h3, h4⟩
   · rintro ⟨h1, h2, h3, h4⟩; exact ⟨h1, ⟨h2, h3⟩, h4⟩
-
-theorem activeClaims_one_per_node (s : Store) (h : Inv s) (ts : Timestamp)
-    (now : s.lastTime ≤ ts) : (activeClaims s ts).Pairwise fun a b => a.node ≠ b.node := by
-  unfold activeClaims
-  rw [List.pairwise_reverse, List.pairwise_filter]
-  refine h.oneLease.imp ?_
-  intro newer older one hn ho same
-  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', decide_eq_true_eq,
-    not_iff_false (claimRetired_iff s.graph _)] at hn ho
-  rcases one hn.1.1 ho.1.1 same.symm with gone | past
-  · exact ho.1.2 gone
-  · exact absurd ho.2 (Int.not_lt.mpr (Int.le_trans past now))
 
 theorem activeClaims_unique (s : Store) (h : Inv s) (ts : Timestamp) (now : s.lastTime ≤ ts)
     (a b : ClaimRow) (ha : a ∈ activeClaims s ts) (hb : b ∈ activeClaims s ts)
     (same : a.node = b.node) : a = b :=
   one_live_lease_per_node s h ts now a b ((activeClaims_iff s ts a).mp ha)
     ((activeClaims_iff s ts b).mp hb) same
-
-theorem effective_after_last (s : Store) (now : Timestamp) :
-    s.lastTime ≤ effectiveTime s now := by
-  unfold effectiveTime
-  split
-  · assumption
-  · exact Int.le_refl _
-
-theorem activeClaims_now_one_per_node (s : Store) (h : Inv s) (now : Timestamp) :
-    (activeClaims s (effectiveTime s now)).Pairwise fun a b => a.node ≠ b.node :=
-  activeClaims_one_per_node s h _ (effective_after_last s now)
-
-theorem activeClaims_held (s : Store) (ts : Timestamp) (n : NodeId) :
-    (∃ r ∈ activeClaims s ts, r.node = n) ↔ s.graph.nodeHeld n ts = true := by
-  simp only [activeClaims_iff]
-  cases hb : s.graph.nodeHeld n ts with
-  | false =>
-    have := (nodeHeld_iff s.graph n ts).mp hb
-    simp only [Bool.false_eq_true, iff_false]
-    rintro ⟨r, h1, h2⟩
-    exact this r h1 h2
-  | true =>
-    simp only [iff_true]
-    apply Classical.byContradiction
-    intro none_
-    have := (nodeHeld_iff s.graph n ts).mpr fun r h1 h2 => none_ ⟨r, h1, h2⟩
-    rw [hb] at this
-    cases this
-
-theorem activeClaims_facts (s : Store) (h : Inv s) (ts : Timestamp) (r : ClaimRow) :
-    r ∈ activeClaims s ts ↔
-      (facts s).claim r.claim = some ⟨r, .live⟩ ∧ ts < r.expiresAt := by
-  have life : lifeOf (s.graph.claimRetired r.claim) = .live ↔ ¬ ClaimGone s.graph r.claim := by
-    rw [← not_iff_false (claimRetired_iff s.graph r.claim)]
-    cases s.graph.claimRetired r.claim <;> simp [lifeOf]
-  rw [activeClaims_iff]
-  simp only [facts, Option.map_eq_some_iff, ClaimFact.mk.injEq]
-  constructor
-  · rintro ⟨h1, h2, h3, h4⟩
-    refine ⟨⟨r, ?_, rfl, life.mpr h3⟩, h4⟩
-    cases hl : s.graph.leaseOf r.claim with
-    | none =>
-      have := List.find?_eq_none.mp hl r h1
-      simp [h2] at this
-    | some old =>
-      obtain ⟨h5, h6, h7⟩ := leaseOf_some hl
-      rw [lease_row_unique s h old r h5 h1 h6 h7 h2]
-  · rintro ⟨⟨old, h1, rfl, h2⟩, h3⟩
-    obtain ⟨h5, _, h7⟩ := leaseOf_some h1
-    exact ⟨h5, h7, life.mp h2, h3⟩
-
-theorem activeClaims_sorted (s : Store) (h : Reachable s) (ts : Timestamp) :
-    (activeClaims s ts).Pairwise fun a b => a.claim.toNat < b.claim.toNat := by
-  have inv := reachable_inv s h
-  unfold activeClaims
-  rw [List.pairwise_reverse, List.pairwise_filter]
-  have named : s.graph.claims.Pairwise fun newer older =>
-      (newer.status = .leased → newer.claim = newer.eventId) ∧
-        (older.status = .leased → older.claim = older.eventId) :=
-    List.pairwise_iff_forall_sublist.mpr fun {a b} hab =>
-      ⟨inv.claimNamed a (hab.subset (by simp)), inv.claimNamed b (hab.subset (by simp))⟩
-  refine ((inv.claimLife.and (rows_sorted s h).claims).and named).imp ?_
-  intro newer older p hn ho
-  simp only [Bool.and_eq_true, beq_iff_eq] at hn ho
-  have e1 := p.2.1 hn.1.1
-  have e2 := p.2.2 ho.1.1
-  have different : newer.claim ≠ older.claim := fun same => by
-    have := congrArg ClaimRow.status (p.1.1 same).2
-    rw [hn.1.1] at this
-    cases this
-  have : older.claim.toNat ≠ newer.claim.toNat := fun e => different (UInt64.toNat_inj.mp e).symm
-  have := p.1.2
-  rw [e1, e2] at *
-  omega
 
 end RevisedAlgebra

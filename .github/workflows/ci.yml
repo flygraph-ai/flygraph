@@ -190,7 +190,9 @@ jobs:
       - name: cargo test lean differential
         env:
           FLYGRAPH_REQUIRE_LEAN: "1"
-        run: cargo test --locked -p flygraph-tests
+        run: |
+          set -euo pipefail
+          cargo test --locked -p flygraph-tests
 
   verify:
     runs-on: ubuntu-latest

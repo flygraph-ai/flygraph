@@ -797,19 +797,13 @@ fn random_op(rng: &mut Rng) -> Op {
 }
 
 fn mixed_log(rng: &mut Rng) -> Vec<LogEvent> {
+    if rng.usize(3) == 0 {
+        return reject_log(rng.usize(20), rng.usize(100)).0;
+    }
     let (mut log, mut store) = start_log(1);
     let mut n = 0;
     while n < 10 {
-        let op = if rng.usize(3) == 0 {
-            random_op(rng)
-        } else {
-            match pick_valid_op(&store, rng) {
-                Some(op) => op,
-                None => Op::AddKind {
-                    kind: "n".to_string(),
-                },
-            }
-        };
+        let op = pick_mixed_op(&store, rng);
         let ts = store.last_time() + if rng.usize(5) == 0 { -1 } else { 1 };
         let seq = store.last_id() + 1;
         let event = LogEvent {
@@ -825,6 +819,22 @@ fn mixed_log(rng: &mut Rng) -> Vec<LogEvent> {
         n += 1;
     }
     log
+}
+
+fn pick_mixed_op(store: &Store, rng: &mut Rng) -> Op {
+    match rng.usize(4) {
+        0 => random_op(rng),
+        1 => match pick_candidate(store, rng) {
+            Some(op) => op,
+            None => random_op(rng),
+        },
+        _ => match pick_valid_op(store, rng) {
+            Some(op) => op,
+            None => Op::AddKind {
+                kind: "n".to_string(),
+            },
+        },
+    }
 }
 
 fn assert_replay_ok(log: &[LogEvent]) -> Store {
@@ -1025,9 +1035,80 @@ fn weighted_generator_fixed_seed() {
     }
     assert_eq!(valid_ok, 200);
     assert!(rejected >= 10);
+    assert_mixed_coverage();
     let log = random_valid_log(&mut Rng::new(99));
     let rendered = render_outcome(&replay(&log));
     assert_eq!(rendered.last().map(String::as_str), Some("ok"));
+}
+
+fn reject_index(reject: Reject) -> usize {
+    match reject {
+        Reject::ClockRewind => 0,
+        Reject::KindWasRetired => 1,
+        Reject::KindExists => 2,
+        Reject::KindUnknown => 3,
+        Reject::KindAlreadyRetired => 4,
+        Reject::KindInactive => 5,
+        Reject::NodeUnknown => 6,
+        Reject::NodeRetired => 7,
+        Reject::EdgeUnknown => 8,
+        Reject::EdgeRetired => 9,
+        Reject::EndpointUnknown => 10,
+        Reject::EndpointRetired => 11,
+        Reject::ClaimNodeUnknown => 12,
+        Reject::ClaimNodeRetired => 13,
+        Reject::ExpiryNotFuture => 14,
+        Reject::NodeHeld => 15,
+        Reject::ClaimUnknown => 16,
+        Reject::ClaimAlreadyRetired => 17,
+        Reject::TransferNodeRetired => 18,
+        Reject::ClaimExpired => 19,
+        Reject::TooLarge | Reject::IdsExhausted => 20,
+    }
+}
+
+fn count_mixed_outcome(log: &[LogEvent], accepted: &mut usize, seen: &mut [bool; 21]) {
+    let mut store = None;
+    for event in log {
+        match &store {
+            None => {
+                store = replay(std::slice::from_ref(event)).state;
+            }
+            Some(current) => match decode_record(&event.payload) {
+                Some(Record::Op(op)) => {
+                    match flygraph_tests::oracle::step(current, event.timestamp, &op) {
+                        Ok(next) => {
+                            *accepted += 1;
+                            store = Some(next);
+                        }
+                        Err(reject) => {
+                            seen[reject_index(reject)] = true;
+                            return;
+                        }
+                    }
+                }
+                _ => return,
+            },
+        }
+    }
+}
+
+fn assert_mixed_coverage() {
+    let mut rng = Rng::new(11);
+    let mut accepted = 0;
+    let mut seen = [false; 21];
+    let mut n = 0;
+    while n < 600 {
+        let log = mixed_log(&mut rng);
+        count_mixed_outcome(&log, &mut accepted, &mut seen);
+        n += 1;
+    }
+    assert!(accepted >= 200);
+    let mut i = 0;
+    while i < 20 {
+        assert!(seen[i]);
+        i += 1;
+    }
 }
 
 fn workspace_root() -> PathBuf {
@@ -1066,11 +1147,27 @@ fn fnv64(bytes: &[u8]) -> u64 {
     hash
 }
 
+fn push_chunk(bytes: &mut Vec<u8>, label: &[u8], payload: &[u8]) {
+    bytes.extend_from_slice(label);
+    bytes.push(0);
+    bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(payload);
+    bytes.push(0xff);
+}
+
 fn cache_key(lean: &Path) -> String {
     let mut bytes = Vec::new();
+    push_chunk(&mut bytes, b"flag", b"--version");
+    push_chunk(&mut bytes, b"flag", b"--root");
+    push_chunk(&mut bytes, b"flag", b"-o");
+    push_chunk(&mut bytes, b"flag", b"-c");
+    push_chunk(&mut bytes, b"flag", b"LEAN_PATH");
+    push_chunk(&mut bytes, b"flag", b"leanc");
     if let Ok(out) = Command::new(lean).arg("--version").output() {
-        bytes.extend(out.stdout);
-        bytes.extend(out.stderr);
+        push_chunk(&mut bytes, b"lean-stdout", &out.stdout);
+        push_chunk(&mut bytes, b"lean-stderr", &out.stderr);
+    } else {
+        panic!("lean version");
     }
     let lean_dir = workspace_root().join("spec/lean");
     for name in [
@@ -1083,8 +1180,9 @@ fn cache_key(lean: &Path) -> String {
         "Observers.lean",
         "R8Trace.lean",
     ] {
-        if let Ok(content) = fs::read(lean_dir.join(name)) {
-            bytes.extend(content);
+        match fs::read(lean_dir.join(name)) {
+            Ok(content) => push_chunk(&mut bytes, name.as_bytes(), &content),
+            Err(_) => panic!("lean source"),
         }
     }
     format!("{:016x}", fnv64(&bytes))
@@ -1275,7 +1373,9 @@ fn run_r8trace(bin: &Path, input: &str) -> (i32, String) {
         panic!("write");
     }
     let output = Command::new(bin).arg(&path).output();
-    let _ = fs::remove_file(&path);
+    if fs::remove_file(&path).is_err() {
+        panic!("remove");
+    }
     match output {
         Ok(out) => (
             out.status.code().unwrap_or(1),
@@ -2036,4 +2136,191 @@ fn remaining_precedence_pairs() {
         ),
         Some(Reject::EdgeRetired)
     );
+}
+
+#[test]
+fn active_edges_hide_when_destination_retires_first() {
+    let (mut log, mut store) = labeled_observer_store();
+    store = expand_observer_store(&mut log, store);
+    store = push_op(&mut log, store, 19, Op::RetireNode { node: 5 });
+    let edges = active_edges(&store);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].edge, 13);
+    assert_eq!(edges[0].src, 4);
+    assert_eq!(edges[0].dst, 12);
+    store = push_op(&mut log, store, 20, Op::RetireNode { node: 12 });
+    assert!(active_edges(&store).is_empty());
+    assert_eq!(active_nodes(&store).len(), 1);
+    assert_eq!(active_nodes(&store)[0].node, 4);
+}
+
+#[test]
+fn create_edge_destination_unknown_or_retired() {
+    let (mut log, store) = seeded_graph(21);
+    assert_eq!(
+        check(
+            &store,
+            22,
+            &Op::CreateEdge {
+                src: 4,
+                dst: 99,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointUnknown)
+    );
+    let store = push_op(&mut log, store, 22, Op::RetireNode { node: 5 });
+    assert_eq!(
+        check(
+            &store,
+            23,
+            &Op::CreateEdge {
+                src: 4,
+                dst: 5,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointRetired)
+    );
+    assert_eq!(
+        check(
+            &store,
+            23,
+            &Op::LabelEdge {
+                edge: 6,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointRetired)
+    );
+}
+
+fn retired_edge_kind_store() -> Store {
+    let (mut log, mut store) = start_log(1);
+    store = push_op(
+        &mut log,
+        store,
+        2,
+        Op::AddKind {
+            kind: "n".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        3,
+        Op::AddKind {
+            kind: "e".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        4,
+        Op::CreateNode {
+            kind: "n".to_string(),
+            value: None,
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        5,
+        Op::CreateNode {
+            kind: "n".to_string(),
+            value: None,
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        6,
+        Op::CreateEdge {
+            src: 4,
+            dst: 5,
+            kind: "e".to_string(),
+        },
+    );
+    push_op(
+        &mut log,
+        store,
+        7,
+        Op::RetireKind {
+            kind: "e".to_string(),
+        },
+    )
+}
+
+#[test]
+fn retired_edge_kind_is_inactive_on_create_and_label() {
+    let retired = retired_edge_kind_store();
+    assert_eq!(
+        check(
+            &retired,
+            8,
+            &Op::CreateEdge {
+                src: 4,
+                dst: 5,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::KindInactive)
+    );
+    assert_eq!(
+        check(
+            &retired,
+            8,
+            &Op::LabelEdge {
+                edge: 6,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::KindInactive)
+    );
+}
+
+#[test]
+fn remaining_op_size_bounds_and_empty_transfer_holder() {
+    let create_kind = "a".repeat(MAX_PAYLOAD - 11);
+    assert_op_size_bounds(
+        Op::CreateNode {
+            kind: "n".to_string(),
+            value: Some(create_kind.clone()),
+        },
+        Op::CreateNode {
+            kind: "n".to_string(),
+            value: Some(format!("{create_kind}a")),
+        },
+    );
+    let label_edge_kind = "a".repeat(MAX_PAYLOAD - 13);
+    assert_op_size_bounds(
+        Op::LabelEdge {
+            edge: 1,
+            kind: label_edge_kind.clone(),
+        },
+        Op::LabelEdge {
+            edge: 1,
+            kind: format!("{label_edge_kind}a"),
+        },
+    );
+    let transfer_holder = "a".repeat(MAX_PAYLOAD - 21);
+    assert_op_size_bounds(
+        Op::TransferClaim {
+            old: 1,
+            holder: transfer_holder.clone(),
+            expires_at: 2,
+        },
+        Op::TransferClaim {
+            old: 1,
+            holder: format!("{transfer_holder}a"),
+            expires_at: 2,
+        },
+    );
+    let empty = Op::TransferClaim {
+        old: 1,
+        holder: String::new(),
+        expires_at: 2,
+    };
+    let encoded = encode_record(&Record::Op(empty.clone()));
+    assert_eq!(decode_record(&encoded), Some(Record::Op(empty)));
 }

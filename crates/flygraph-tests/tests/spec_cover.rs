@@ -1,8 +1,9 @@
 use flygraph_spec::{
-    ClaimId, Damage, EdgeId, EventId, FrameError, FrameRead, HeaderError, LogEvent, MAX_EVENT_ID,
-    MAX_FRAME_LEN, MAX_PAYLOAD, NodeId, Op, Record, Reject, crc32c, decode_header, encode_frame,
-    encode_header, frame_body, log_header, op_size, read_frame, record_fits, record_size,
-    text_size, value_size,
+    ClaimId, CodecError, Damage, EdgeId, EventId, FrameError, FrameRead, HeaderError, LEGACY_MAGIC,
+    LogEvent, MAGIC, MAX_EVENT_ID, MAX_FRAME_LEN, MAX_PAYLOAD, NodeId, Op, Record, Reject, crc32c,
+    decode_header, decode_record, encode_event, encode_frame, encode_header, encode_opt_string,
+    encode_record, encode_string, frame_body, log_header, op_size, read_frame, record_fits,
+    record_size, text_size, value_size,
 };
 use flygraph_tests::oracle::{self, LogEvent as OracleEvent, Op as OracleOp, Opened};
 
@@ -268,16 +269,119 @@ fn record_fits_rejects_oversized_payloads() {
     assert_eq!(record_size(&Record::Genesis), 1);
 }
 
-#[test]
-fn ids_and_reject_names_match_contract() {
+fn assert_pinned_constants() {
     assert_eq!(MAX_EVENT_ID, 9_223_372_036_854_775_807);
     assert_eq!(MAX_EVENT_ID, oracle::MAX_EVENT_ID);
+    assert_eq!(MAX_FRAME_LEN, oracle::MAX_FRAME_LEN);
+    assert_eq!(MAX_PAYLOAD, oracle::MAX_PAYLOAD);
+    assert_eq!(MAGIC, oracle::MAGIC);
+    assert_eq!(LEGACY_MAGIC, oracle::LEGACY_MAGIC);
+}
+
+fn assert_id_wrappers() {
     assert_eq!(EventId::new(MAX_EVENT_ID).get(), MAX_EVENT_ID);
+    assert_eq!(EventId::new(0).get(), 0);
+    assert!(EventId::new(1) < EventId::new(2));
     assert_eq!(NodeId::new(3).get(), 3);
     assert_eq!(EdgeId::new(5).get(), 5);
     assert_eq!(ClaimId::new(7).get(), 7);
-    assert_eq!(Reject::TooLarge.as_str(), "tooLarge");
-    assert_eq!(Reject::ClaimExpired.to_string(), "claimExpired");
-    assert_eq!(Reject::KindInactive.as_str(), "kindInactive");
+}
+
+#[test]
+fn ids_and_reject_names_match_contract() {
+    assert_pinned_constants();
+    assert_id_wrappers();
+    assert_reject_names();
     let _: &dyn std::error::Error = &Reject::TooLarge;
+}
+
+fn assert_reject_names() {
+    let names = [
+        (Reject::TooLarge, "tooLarge"),
+        (Reject::IdsExhausted, "idsExhausted"),
+        (Reject::ClockRewind, "clockRewind"),
+        (Reject::KindWasRetired, "kindWasRetired"),
+        (Reject::KindExists, "kindExists"),
+        (Reject::KindUnknown, "kindUnknown"),
+        (Reject::KindAlreadyRetired, "kindAlreadyRetired"),
+        (Reject::KindInactive, "kindInactive"),
+        (Reject::NodeUnknown, "nodeUnknown"),
+        (Reject::NodeRetired, "nodeRetired"),
+        (Reject::EdgeUnknown, "edgeUnknown"),
+        (Reject::EdgeRetired, "edgeRetired"),
+        (Reject::EndpointUnknown, "endpointUnknown"),
+        (Reject::EndpointRetired, "endpointRetired"),
+        (Reject::ClaimNodeUnknown, "claimNodeUnknown"),
+        (Reject::ClaimNodeRetired, "claimNodeRetired"),
+        (Reject::ExpiryNotFuture, "expiryNotFuture"),
+        (Reject::NodeHeld, "nodeHeld"),
+        (Reject::ClaimUnknown, "claimUnknown"),
+        (Reject::ClaimAlreadyRetired, "claimAlreadyRetired"),
+        (Reject::TransferNodeRetired, "transferNodeRetired"),
+        (Reject::ClaimExpired, "claimExpired"),
+    ];
+    for (reject, name) in names {
+        assert_eq!(reject.as_str(), name);
+        assert_eq!(reject.to_string(), name);
+    }
+}
+
+#[test]
+fn encode_event_and_string_helpers_match_oracle() {
+    let event = add_kind_event();
+    match encode_event(&event) {
+        Ok(bytes) => assert_eq!(bytes, oracle::encode_event(&to_oracle_event(&event))),
+        Err(_) => panic!("encode event"),
+    }
+    match encode_string("café") {
+        Ok(bytes) => assert_eq!(bytes, oracle::encode_string("café")),
+        Err(_) => panic!("encode string"),
+    }
+    match encode_opt_string(&Some("k\0".to_string())) {
+        Ok(bytes) => assert_eq!(bytes, oracle::encode_opt_string(&Some("k\0".to_string()))),
+        Err(_) => panic!("encode opt"),
+    }
+    match encode_opt_string(&None) {
+        Ok(bytes) => assert_eq!(bytes, vec![0]),
+        Err(_) => panic!("encode none"),
+    }
+}
+
+fn assert_size_helpers() {
+    assert_eq!(text_size("é"), oracle::text_size("é"));
+    assert_eq!(text_size("k\0"), oracle::text_size("k\0"));
+    assert_eq!(value_size(&None), oracle::value_size(&None));
+    assert_eq!(
+        value_size(&Some("😀".to_string())),
+        oracle::value_size(&Some("😀".to_string()))
+    );
+}
+
+fn assert_exact_limit_record(at_limit: &Record) {
+    assert_eq!(record_size(at_limit), MAX_PAYLOAD);
+    assert!(record_fits(at_limit));
+    match encode_record(at_limit) {
+        Ok(bytes) => {
+            assert_eq!(bytes.len(), MAX_PAYLOAD);
+            match decode_record(&bytes) {
+                Ok(decoded) => assert_eq!(decoded, *at_limit),
+                Err(_) => panic!("limit decode"),
+            }
+        }
+        Err(_) => panic!("limit encode"),
+    }
+}
+
+#[test]
+fn size_helpers_and_exact_record_fits_match_oracle() {
+    assert_size_helpers();
+    let at_limit = Record::Op(Op::AddKind {
+        kind: "a".repeat(MAX_PAYLOAD - 5),
+    });
+    assert_exact_limit_record(&at_limit);
+    let over = Record::Op(Op::AddKind {
+        kind: "a".repeat(MAX_PAYLOAD - 4),
+    });
+    assert!(!record_fits(&over));
+    assert_eq!(encode_record(&over), Err(CodecError::TooLarge));
 }

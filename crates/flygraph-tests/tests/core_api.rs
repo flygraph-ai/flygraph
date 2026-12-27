@@ -1,7 +1,7 @@
 use flygraph_core::{
-    Category, ClaimId, CoreError, EdgeId, EventId, FixedClock, Graph, LogEvent, MAX_EVENT_ID,
-    MAX_PAYLOAD, NodeId, NodeRef, Op, Reason, Record, Reject, State, WriteOp, as_of, check,
-    effective_time, encode_record, genesis, reject_category, replay, step, write_event,
+    Category, ClaimId, CoreError, EdgeId, EventId, FixedClock, Graph, LogEvent, MAX_PAYLOAD,
+    NodeId, NodeRef, Op, Reason, Record, Reject, State, WriteOp, as_of, check, effective_time,
+    encode_record, genesis, reject_category, replay, step, write_event,
 };
 use flygraph_spec::{encode_frame, encode_header, log_header};
 use flygraph_store::{Store, log_path};
@@ -169,7 +169,7 @@ fn to_oracle_event(event: &LogEvent) -> OracleEvent {
 fn to_oracle_store(state: &State) -> OracleStore {
     OracleStore {
         events: state
-            .events
+            .events()
             .iter()
             .map(|event| oracle::Event {
                 id: event.id.get(),
@@ -177,7 +177,7 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         kinds: state
-            .kinds
+            .kinds()
             .iter()
             .map(|row| OracleKind {
                 event_id: row.event_id.get(),
@@ -189,7 +189,7 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         nodes: state
-            .nodes
+            .nodes()
             .iter()
             .map(|row| OracleNode {
                 event_id: row.event_id.get(),
@@ -203,7 +203,7 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         node_kinds: state
-            .node_kinds
+            .node_kinds()
             .iter()
             .map(|row| OracleNodeKind {
                 event_id: row.event_id.get(),
@@ -218,7 +218,7 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         edges: state
-            .edges
+            .edges()
             .iter()
             .map(|row| OracleEdge {
                 event_id: row.event_id.get(),
@@ -234,7 +234,7 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         claims: state
-            .claims
+            .claims()
             .iter()
             .map(|row| OracleClaim {
                 event_id: row.event_id.get(),
@@ -884,32 +884,6 @@ fn reject_cases() -> Vec<(Vec<Op>, Op, i64, Reject)> {
     ]
 }
 
-fn assert_ids_exhausted_matches_oracle() {
-    let mut exhausted = genesis(1);
-    exhausted.events[0].id = EventId::new(MAX_EVENT_ID);
-    assert_eq!(
-        check(
-            &exhausted,
-            2,
-            &Op::AddKind {
-                kind: "k".to_string()
-            }
-        ),
-        Some(Reject::IdsExhausted)
-    );
-    let oracle_exhausted = OracleStore::with_last(MAX_EVENT_ID, 1);
-    assert_eq!(
-        oracle::check(
-            &oracle_exhausted,
-            2,
-            &OracleOp::AddKind {
-                kind: "k".to_string()
-            }
-        ),
-        Some(OracleReject::IdsExhausted)
-    );
-}
-
 fn assert_kind_bytes_are_distinct() {
     let mut state = genesis(1);
     state = match step(
@@ -973,7 +947,6 @@ fn retire_edge_after_endpoint_state() -> State {
 
 #[test]
 fn ids_exhausted_and_kind_bytes_and_retire_edge_after_endpoint() {
-    assert_ids_exhausted_matches_oracle();
     assert_kind_bytes_are_distinct();
     let mut live = retire_edge_after_endpoint_state();
     assert_eq!(
@@ -2006,8 +1979,8 @@ fn oracle_ready_len(state: &State, ts: i64) -> usize {
 fn free_as_of_zero_and_graph_observe() {
     let state = genesis(10);
     let slice = as_of(&state, 0);
-    assert!(slice.events.is_empty());
-    assert!(slice.kinds.is_empty());
+    assert!(slice.events().is_empty());
+    assert!(slice.kinds().is_empty());
     let dir = TempDir::new();
     let mut graph = open_graph(dir.path());
     write_op(&mut graph, person_kind());
@@ -2356,6 +2329,7 @@ fn failed_batch_op_rolls_back_state_and_log() {
         None => panic!("state after reject"),
     }
     assert_eq!(read_log(dir.path()), before_log);
+    assert_rollback_index_clean(&graph);
     assert_rollback_followup(&mut graph);
 }
 
@@ -2376,6 +2350,37 @@ fn seed_rollback_graph(graph: &mut Graph) {
     );
 }
 
+fn staged_rollback_ops() -> Vec<Op> {
+    vec![
+        Op::AddKind {
+            kind: "note".to_string(),
+        },
+        Op::AddKind {
+            kind: "link".to_string(),
+        },
+        Op::CreateNode {
+            key: Some("next".to_string()),
+            kind: "task".to_string(),
+            value: Some("w".to_string()),
+        },
+        Op::CreateNode {
+            key: Some("other".to_string()),
+            kind: "task".to_string(),
+            value: Some("x".to_string()),
+        },
+        Op::CreateEdge {
+            src: NodeId::new(6),
+            dst: NodeId::new(7),
+            kind: "link".to_string(),
+        },
+        Op::AcquireClaim {
+            node: NodeId::new(6),
+            holder: "holder".to_string(),
+            expires_at: 40,
+        },
+    ]
+}
+
 fn read_log(dir: &Path) -> Vec<u8> {
     match fs::read(log_path(dir)) {
         Ok(bytes) => bytes,
@@ -2384,50 +2389,61 @@ fn read_log(dir: &Path) -> Vec<u8> {
 }
 
 fn reject_rollback_batch(graph: &mut Graph) {
-    match graph.write_batch(&[
-        Op::AddKind {
-            kind: "note".to_string(),
-        },
-        Op::CreateNode {
-            key: Some("next".to_string()),
-            kind: "task".to_string(),
-            value: Some("w".to_string()),
-        },
-        Op::AddKind {
-            kind: "task".to_string(),
-        },
-        Op::CreateNode {
-            key: Some("later".to_string()),
-            kind: "task".to_string(),
-            value: None,
-        },
-    ]) {
+    let mut ops = staged_rollback_ops();
+    ops.push(Op::AddKind {
+        kind: "task".to_string(),
+    });
+    ops.push(Op::CreateNode {
+        key: Some("later".to_string()),
+        kind: "task".to_string(),
+        value: None,
+    });
+    match graph.write_batch(&ops) {
         Err(CoreError::BatchRejected {
-            index: 2,
+            index: 6,
             reject: Reject::KindExists,
         }) => {}
         other => panic!("batch reject {other:?}"),
     }
 }
 
+fn assert_missing_key(graph: &Graph, key: &str) {
+    match graph.key_lookup(key) {
+        flygraph_core::KeyLookup::Missing => {}
+        other => panic!("{key} key {other:?}"),
+    }
+    match graph.node_by_key(key) {
+        None => {}
+        Some(_) => panic!("{key} leaked"),
+    }
+}
+
+fn assert_rollback_index_clean(graph: &Graph) {
+    assert_missing_key(graph, "next");
+    assert_missing_key(graph, "other");
+    assert!(graph.list_edges(&[]).is_empty());
+    assert!(graph.active_claims(10).is_empty());
+    let ready = graph.ready(10);
+    assert_eq!(ready.len(), 1);
+    match ready.first() {
+        Some(view) => assert_eq!(view.key.as_deref(), Some("keep")),
+        None => panic!("ready"),
+    }
+    match graph.node_by_key("keep") {
+        Some(view) => assert_eq!(view.node.get(), 3),
+        None => panic!("keep"),
+    }
+}
+
 fn assert_rollback_followup(graph: &mut Graph) {
-    write_op(
-        graph,
-        Op::AddKind {
-            kind: "note".to_string(),
-        },
-    );
-    write_op(
-        graph,
-        Op::CreateNode {
-            key: Some("next".to_string()),
-            kind: "task".to_string(),
-            value: Some("w".to_string()),
-        },
-    );
+    assert_rollback_index_clean(graph);
+    match graph.write_batch(&staged_rollback_ops()) {
+        Ok(ids) => assert_eq!(ids.len(), 6),
+        Err(_) => panic!("restage"),
+    }
     assert_eq!(
         graph.kinds_of(),
-        vec!["task".to_string(), "note".to_string()]
+        vec!["task".to_string(), "note".to_string(), "link".to_string()]
     );
     match graph.node_by_key("next") {
         Some(view) => assert_eq!(
@@ -2436,6 +2452,12 @@ fn assert_rollback_followup(graph: &mut Graph) {
         ),
         None => panic!("next"),
     }
+    match graph.node_by_key("other") {
+        Some(_) => {}
+        None => panic!("other"),
+    }
+    assert_eq!(graph.list_edges(&[]).len(), 1);
+    assert_eq!(graph.active_claims(10).len(), 1);
     match graph.node_by_key("later") {
         None => {}
         Some(_) => panic!("later leaked"),

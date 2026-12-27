@@ -133,7 +133,7 @@ fn to_oracle_reject(reject: Reject) -> OracleReject {
 fn to_oracle_store(state: &State) -> OracleStore {
     OracleStore {
         events: state
-            .events
+            .events()
             .iter()
             .map(|event| oracle::Event {
                 id: event.id.get(),
@@ -141,7 +141,7 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         kinds: state
-            .kinds
+            .kinds()
             .iter()
             .map(|row| oracle::KindRow {
                 event_id: row.event_id.get(),
@@ -153,7 +153,7 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         nodes: state
-            .nodes
+            .nodes()
             .iter()
             .map(|row| oracle::NodeRow {
                 event_id: row.event_id.get(),
@@ -167,7 +167,7 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         node_kinds: state
-            .node_kinds
+            .node_kinds()
             .iter()
             .map(|row| oracle::NodeKindRow {
                 event_id: row.event_id.get(),
@@ -182,7 +182,7 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         edges: state
-            .edges
+            .edges()
             .iter()
             .map(|row| oracle::EdgeRow {
                 event_id: row.event_id.get(),
@@ -198,7 +198,7 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         claims: state
-            .claims
+            .claims()
             .iter()
             .map(|row| oracle::ClaimRow {
                 event_id: row.event_id.get(),
@@ -526,7 +526,7 @@ fn assert_observers(
     assert_base_observers(state, oracle_state, ts);
     assert_filtered_observers(state, oracle_state, ts, kinds, filter_seed);
     assert_unknown_and_types(state, oracle_state, kinds);
-    for row in &state.nodes {
+    for row in state.nodes() {
         if let flygraph_core::NodeAction::Create { key: Some(key) } = &row.action {
             assert_node_by_key(state, oracle_state, key);
             assert_key_lookup(state, key);
@@ -778,6 +778,136 @@ fn resolve_op(state: &OracleStore, choice: &Choice) -> Op {
     }
 }
 
+fn resolve_node_ref(state: &OracleStore, created: &[Option<u64>], node: &NodeRef) -> Option<u64> {
+    match node {
+        NodeRef::Id(id) => Some(id.get()),
+        NodeRef::Key(key) => oracle::node_by_key(state, key).map(|view| view.node),
+        NodeRef::BatchOp(target) => created.get(*target).copied().flatten(),
+    }
+}
+
+fn lower_write_op(state: &OracleStore, created: &[Option<u64>], write_op: &WriteOp) -> Option<Op> {
+    match write_op {
+        WriteOp::AddKind { kind } => Some(Op::AddKind { kind: kind.clone() }),
+        WriteOp::RetireKind { kind } => Some(Op::RetireKind { kind: kind.clone() }),
+        WriteOp::CreateNode { key, kind, value } => Some(Op::CreateNode {
+            key: key.clone(),
+            kind: kind.clone(),
+            value: value.clone(),
+        }),
+        WriteOp::SetNodeKind { node, kind, value } => Some(Op::SetNodeKind {
+            node: NodeId::new(resolve_node_ref(state, created, node)?),
+            kind: kind.clone(),
+            value: value.clone(),
+        }),
+        WriteOp::UnsetNodeKind { node, kind } => Some(Op::UnsetNodeKind {
+            node: NodeId::new(resolve_node_ref(state, created, node)?),
+            kind: kind.clone(),
+        }),
+        WriteOp::RetireNode { node } => Some(Op::RetireNode {
+            node: NodeId::new(resolve_node_ref(state, created, node)?),
+        }),
+        WriteOp::CreateEdge { src, dst, kind } => Some(Op::CreateEdge {
+            src: NodeId::new(resolve_node_ref(state, created, src)?),
+            dst: NodeId::new(resolve_node_ref(state, created, dst)?),
+            kind: kind.clone(),
+        }),
+        WriteOp::LabelEdge { edge, kind } => Some(Op::LabelEdge {
+            edge: *edge,
+            kind: kind.clone(),
+        }),
+        WriteOp::RetireEdge { edge } => Some(Op::RetireEdge { edge: *edge }),
+        WriteOp::AcquireClaim {
+            node,
+            holder,
+            expires_at,
+        } => Some(Op::AcquireClaim {
+            node: NodeId::new(resolve_node_ref(state, created, node)?),
+            holder: holder.clone(),
+            expires_at: *expires_at,
+        }),
+        WriteOp::RetireClaim { claim } => Some(Op::RetireClaim { claim: *claim }),
+        WriteOp::TransferClaim {
+            old,
+            holder,
+            expires_at,
+        } => Some(Op::TransferClaim {
+            old: *old,
+            holder: holder.clone(),
+            expires_at: *expires_at,
+        }),
+    }
+}
+
+fn mixed_write_op(state: &OracleStore, choice: &Choice, created_in_batch: usize) -> WriteOp {
+    let op = resolve_op(state, choice);
+    match &op {
+        Op::SetNodeKind { kind, value, .. }
+            if choice.pick.is_multiple_of(2) && oracle::node_by_key(state, "batch-a").is_some() =>
+        {
+            WriteOp::SetNodeKind {
+                node: NodeRef::Key("batch-a".to_string()),
+                kind: kind.clone(),
+                value: value.clone(),
+            }
+        }
+        Op::CreateEdge { kind, .. } if created_in_batch >= 2 && choice.alt.is_multiple_of(2) => {
+            WriteOp::CreateEdge {
+                src: NodeRef::BatchOp(0),
+                dst: NodeRef::BatchOp(1),
+                kind: kind.clone(),
+            }
+        }
+        Op::AcquireClaim {
+            holder, expires_at, ..
+        } if !choice.spoil && oracle::node_by_key(state, "batch-a").is_some() => {
+            WriteOp::AcquireClaim {
+                node: NodeRef::Key("batch-a".to_string()),
+                holder: holder.clone(),
+                expires_at: *expires_at,
+            }
+        }
+        _ => WriteOp::from_op(&op),
+    }
+}
+
+fn seed_batch_nodes() -> Vec<(i64, WriteOp)> {
+    vec![
+        (
+            0,
+            WriteOp::CreateNode {
+                key: Some("batch-a".to_string()),
+                kind: "n".to_string(),
+                value: Some("a".to_string()),
+            },
+        ),
+        (
+            0,
+            WriteOp::CreateNode {
+                key: Some("batch-b".to_string()),
+                kind: "n".to_string(),
+                value: Some("b".to_string()),
+            },
+        ),
+        (
+            0,
+            WriteOp::SetNodeKind {
+                node: NodeRef::BatchOp(0),
+                kind: "n".to_string(),
+                value: Some("a2".to_string()),
+            },
+        ),
+        (
+            0,
+            WriteOp::CreateEdge {
+                src: NodeRef::Key("batch-a".to_string()),
+                dst: NodeRef::BatchOp(1),
+                kind: "n".to_string(),
+            },
+        ),
+    ]
+}
+
 fn apply_seed(graph: &mut Graph, oracle_state: &mut OracleStore) {
     for kind in seed_kinds() {
         let op = Op::AddKind {
@@ -883,7 +1013,10 @@ proptest! {
     #[test]
     fn random_timed_batch_matches_oracle(
         choices in prop::collection::vec(arb_choice(), 4..12),
-        fail_at in prop::option::of(0usize..12),
+        fail_at in 1usize..12,
+        inject_fail in any::<bool>(),
+        rewind_at in prop::option::of(1usize..12),
+        expect_mode in 0u8..3,
     ) {
         let dir = TempDir::new();
         let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
@@ -893,51 +1026,127 @@ proptest! {
         let mut oracle_state = oracle::genesis(5);
         apply_seed(&mut graph, &mut oracle_state);
         let mut preview = oracle_state.clone();
-        let mut timed = Vec::new();
+        let mut timed = seed_batch_nodes();
         let mut time = preview.last_time();
+        let mut created = Vec::new();
         let mut failed = None;
-        for (index, choice) in choices.iter().enumerate() {
+        let mut index = 0usize;
+        while index < timed.len() {
             time += 1;
-            let op = resolve_op(&preview, choice);
-            timed.push((time, WriteOp::from_op(&op)));
+            timed[index].0 = time;
+            let write_op = timed[index].1.clone();
+            let creates = matches!(write_op, WriteOp::CreateNode { .. });
+            match lower_write_op(&preview, &created, &write_op) {
+                Some(op) => match oracle::step(&preview, time, &to_oracle_op(&op)) {
+                    Ok(next) => {
+                        preview = next;
+                        created.push(creates.then_some(preview.last_id()));
+                    }
+                    Err(reject) => {
+                        failed = Some((index, reject));
+                        break;
+                    }
+                },
+                None => panic!("seed lower"),
+            }
+            index += 1;
+        }
+        for choice in &choices {
+            if failed.is_some() {
+                break;
+            }
+            time += 1;
+            let mut write_op = mixed_write_op(&preview, choice, created.iter().flatten().count());
+            let op = match lower_write_op(&preview, &created, &write_op) {
+                Some(op) => op,
+                None => {
+                    let fallback = resolve_op(&preview, choice);
+                    write_op = WriteOp::from_op(&fallback);
+                    fallback
+                }
+            };
+            let creates = matches!(write_op, WriteOp::CreateNode { .. });
+            timed.push((time, write_op));
             match oracle::step(&preview, time, &to_oracle_op(&op)) {
-                Ok(next) => preview = next,
+                Ok(next) => {
+                    preview = next;
+                    created.push(creates.then_some(preview.last_id()));
+                }
                 Err(reject) => {
-                    failed = Some((index, reject));
-                    break;
+                    failed = Some((timed.len() - 1, reject));
                 }
             }
         }
-        if fail_at.is_some() && failed.is_none() {
-            time += 1;
-            let bad = Op::AddKind {
+        if inject_fail && failed.is_none() && timed.len() > 1 {
+            let slot = 1 + (fail_at % (timed.len() - 1));
+            let bad = WriteOp::AddKind {
                 kind: String::new(),
             };
-            let index = timed.len();
-            timed.push((time, WriteOp::from_op(&bad)));
-            failed = Some((index, OracleReject::EmptyKind));
+            timed.insert(slot, (timed[slot].0, bad));
+            failed = Some((slot, OracleReject::EmptyKind));
+        }
+        if let Some(raw) = rewind_at
+            && failed.is_none()
+            && timed.len() > 1
+        {
+            let slot = 1 + (raw % (timed.len() - 1));
+            timed[slot].0 = timed[slot - 1].0.saturating_sub(1);
+            failed = Some((slot, OracleReject::ClockRewind));
         }
         let before = graph.last_id();
-        match (graph.write_batch_timed(&timed, None), failed) {
-            (Ok(ids), None) => {
-                oracle_state = preview;
-                prop_assert_eq!(ids.len(), timed.len());
-                prop_assert_eq!(graph.last_id(), oracle_state.last_id());
-            }
-            (Err(CoreError::BatchRejected { index, reject }), Some((want_index, want))) => {
-                prop_assert_eq!(index, want_index);
-                prop_assert_eq!(to_oracle_reject(reject), want);
-                prop_assert_eq!(graph.last_id(), before);
-            }
-            other => panic!("timed batch mismatch {other:?}"),
-        }
-        let state = match graph.state() {
-            Some(state) => state,
+        let before_state = match graph.state() {
+            Some(state) => state.clone(),
             None => panic!("state"),
         };
-        let kinds = oracle::kinds_of(&oracle_state);
-        for ts in observe_times(oracle_state.last_time()) {
-            assert_observers(state, &oracle_state, ts, &kinds, 1);
+        let expect = match expect_mode {
+            1 => Some(before),
+            2 => Some(0),
+            _ => None,
+        };
+        if expect_mode == 2 {
+            match graph.write_batch_timed(&timed, expect) {
+                Err(CoreError::LastIdMismatch { expected: 0, actual }) => {
+                    prop_assert_eq!(actual, before);
+                }
+                other => panic!("stale expect {other:?}"),
+            }
+            prop_assert_eq!(graph.last_id(), before);
+            let state = match graph.state() {
+                Some(state) => state,
+                None => panic!("state"),
+            };
+            prop_assert_eq!(state, &before_state);
+            let kinds = oracle::kinds_of(&oracle_state);
+            for ts in observe_times(oracle_state.last_time()) {
+                assert_observers(state, &oracle_state, ts, &kinds, 1);
+            }
+        } else {
+            match (graph.write_batch_timed(&timed, expect), failed) {
+                (Ok(ids), None) => {
+                    oracle_state = preview;
+                    prop_assert_eq!(ids.len(), timed.len());
+                    prop_assert_eq!(graph.last_id(), oracle_state.last_id());
+                }
+                (Err(CoreError::BatchRejected { index, reject }), Some((want_index, want))) => {
+                    prop_assert_eq!(index, want_index);
+                    prop_assert_eq!(to_oracle_reject(reject), want);
+                    prop_assert_eq!(graph.last_id(), before);
+                    let state = match graph.state() {
+                        Some(state) => state,
+                        None => panic!("state"),
+                    };
+                    prop_assert_eq!(state, &before_state);
+                }
+                other => panic!("timed batch mismatch {other:?}"),
+            }
+            let state = match graph.state() {
+                Some(state) => state,
+                None => panic!("state"),
+            };
+            let kinds = oracle::kinds_of(&oracle_state);
+            for ts in observe_times(oracle_state.last_time()) {
+                assert_observers(state, &oracle_state, ts, &kinds, 1);
+            }
         }
         drop(graph);
         let reopened = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {

@@ -434,3 +434,28 @@ pub fn step(state: &State, ts: i64, op: &Op) -> Result<State, Reject> {
         None => Ok(apply(state, ts, op)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Op, Reject, check};
+    use crate::state::genesis;
+    use flygraph_spec::{EventId, MAX_EVENT_ID};
+
+    #[test]
+    fn ids_exhausted_when_last_event_is_max() {
+        let mut exhausted = genesis(1);
+        if let Some(event) = exhausted.events.first_mut() {
+            event.id = EventId::new(MAX_EVENT_ID);
+        }
+        assert_eq!(
+            check(
+                &exhausted,
+                2,
+                &Op::AddKind {
+                    kind: "k".to_string()
+                }
+            ),
+            Some(Reject::IdsExhausted)
+        );
+    }
+}

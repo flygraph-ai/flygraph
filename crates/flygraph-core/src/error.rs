@@ -307,6 +307,5 @@ pub fn map_store(error: StoreError) -> CoreError {
         StoreError::Sequence { expected, actual } => CoreError::Sequence { expected, actual },
         StoreError::SeqExhausted => CoreError::SeqExhausted,
         StoreError::Poisoned => CoreError::Poisoned,
-        StoreError::Incompatible { seq, code } => CoreError::ExportV1 { seq, code },
     }
 }

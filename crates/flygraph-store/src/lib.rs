@@ -8,7 +8,7 @@ mod v1;
 pub use engine::{Store, lock_path, log_path};
 pub use error::StoreError;
 pub use flygraph_spec::{Damage, LogEvent};
-pub use v1::{V1Export, V1TimedOp, export_v1};
+pub use v1::read_v1_events;
 
 pub const LOG_NAME: &str = "log";
 pub const LOCK_NAME: &str = "lock";

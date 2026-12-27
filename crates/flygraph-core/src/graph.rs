@@ -450,7 +450,7 @@ impl Graph {
 
     pub fn events(&self) -> Vec<Event> {
         match &self.state {
-            Some(state) => state.events.clone(),
+            Some(state) => state.events().to_vec(),
             None => Vec::new(),
         }
     }
@@ -506,8 +506,8 @@ impl Graph {
     }
 }
 
-pub fn export_v1_store(dir: &Path) -> Result<flygraph_store::V1Export, CoreError> {
-    flygraph_store::export_v1(dir).map_err(map_store)
+pub fn export_v1_store(dir: &Path) -> Result<crate::v1::V1Export, CoreError> {
+    crate::v1::export_v1_store(dir)
 }
 
 pub fn reject_of(error: &CoreError) -> Option<Reject> {

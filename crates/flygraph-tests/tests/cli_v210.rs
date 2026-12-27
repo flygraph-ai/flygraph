@@ -1,3 +1,4 @@
+use flygraph_spec::{LogEvent, encode_frame, encode_header_version, log_header};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -568,5 +569,73 @@ fn batch_parse_error_op_index_notes() {
     let truncated_err = stderr_text(&truncated);
     if truncated_err.contains("\"opIndex\":") {
         panic!("truncated array {truncated_err}");
+    }
+}
+
+fn write_v1_genesis(dir: &Path) {
+    if fs::create_dir_all(dir).is_err() {
+        panic!("dir");
+    }
+    let event = LogEvent {
+        seq: 1,
+        timestamp: 1000,
+        payload: vec![0x10],
+    };
+    let mut bytes = encode_header_version(1, log_header()).to_vec();
+    match encode_frame(std::slice::from_ref(&event)) {
+        Ok(frame) => bytes.extend(frame),
+        Err(_) => panic!("frame"),
+    }
+    if fs::write(dir.join("log"), bytes).is_err() {
+        panic!("write log");
+    }
+    if fs::write(dir.join("lock"), []).is_err() {
+        panic!("write lock");
+    }
+}
+
+fn ops_array(export_json: &str) -> String {
+    let key = "\"ops\":";
+    let start = match export_json.find(key) {
+        Some(index) => index + key.len(),
+        None => panic!("ops {export_json}"),
+    };
+    export_json[start..]
+        .trim()
+        .trim_end_matches('}')
+        .trim()
+        .to_string()
+}
+
+#[test]
+fn genesis_only_v1_export_replays_empty_ops() {
+    let temp = TempDir::new();
+    let source = temp.store();
+    write_v1_genesis(source.as_path());
+    let exported = run(source.as_path(), &["export-v1"]);
+    assert_ok(&exported);
+    let export_json = stdout_text(&exported);
+    if !export_json.contains("\"ops\":[]") {
+        panic!("ops {export_json}");
+    }
+    let ops = ops_array(&export_json);
+    if ops != "[]" {
+        panic!("ops array {ops}");
+    }
+    let target = temp.path.join("target");
+    assert_ok(&run(target.as_path(), &["init"]));
+    let before = stdout_text(&run(target.as_path(), &["status"]));
+    if !before.contains("\"lastId\":1") {
+        panic!("genesis target {before}");
+    }
+    let follow = run_stdin(
+        target.as_path(),
+        &["batch", "--replay"],
+        br#"[{"time":1000,"op":"addKind","kind":"task"}]"#,
+    );
+    assert_ok(&follow);
+    let status = stdout_text(&run(target.as_path(), &["status"]));
+    if !status.contains("\"lastId\":2") {
+        panic!("genesis replay {status}");
     }
 }

@@ -7,6 +7,7 @@ mod observe;
 mod replay;
 mod rules;
 mod state;
+mod v1;
 mod write;
 
 pub use clock::{Clock, FixedClock, SystemClock};
@@ -21,7 +22,6 @@ pub use flygraph_spec::{
     encode_header_version, encode_opt_string, encode_record, encode_string, frame_body, log_header,
     op_size, read_frame, record_fits, record_size, text_size, value_size,
 };
-pub use flygraph_store::{V1Export, V1TimedOp};
 pub use graph::{Graph, export_v1_store, reject_of};
 pub use observe::{
     EdgeView, EntityType, KeyLookup, NodeView, Observation, active_claims, active_edges,
@@ -38,4 +38,5 @@ pub use state::{
     ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, Event, KindAction, KindRow, NodeAction,
     NodeKindAction, NodeKindRow, NodeRow, State, genesis,
 };
+pub use v1::{V1Export, V1TimedOp};
 pub use write::{NodeRef, WriteOp};

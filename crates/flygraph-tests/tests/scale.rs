@@ -71,7 +71,7 @@ fn build_log(nodes: usize) -> Vec<LogEvent> {
     let mut log = vec![LogEvent {
         seq: 1,
         timestamp: 1000,
-        payload: state.events[0].payload.clone(),
+        payload: state.events()[0].payload.clone(),
     }];
     for op in seed_ops(nodes) {
         let (event, next) = match write_event(&state, 2000, &op) {
@@ -84,51 +84,65 @@ fn build_log(nodes: usize) -> Vec<LogEvent> {
     log
 }
 
-fn median3(mut samples: [u128; 3]) -> u128 {
+fn median5(mut samples: [u128; 5]) -> u128 {
     samples.sort();
-    samples[1]
+    samples[2]
+}
+
+fn scale_n() -> usize {
+    if cfg!(debug_assertions) { 240 } else { 2000 }
+}
+
+fn replay_once(log: &[LogEvent]) {
+    let outcome = replay(log);
+    if outcome.fault.is_some() || outcome.state.is_none() {
+        panic!("replay");
+    }
 }
 
 fn time_replay(nodes: usize) -> u128 {
     let log = build_log(nodes);
-    let mut samples = [0u128; 3];
+    replay_once(&log);
+    let mut samples = [0u128; 5];
     let mut run = 0usize;
-    while run < 3 {
+    while run < 5 {
         let start = Instant::now();
-        let outcome = replay(&log);
+        replay_once(&log);
         samples[run] = start.elapsed().as_micros();
-        if outcome.fault.is_some() || outcome.state.is_none() {
-            panic!("replay");
-        }
         run += 1;
     }
-    median3(samples)
+    median5(samples)
+}
+
+fn batch_once(nodes: usize) {
+    let dir = TempDir::new();
+    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(1000)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("open"),
+    };
+    let ops = seed_ops(nodes);
+    match graph.write_batch(&ops) {
+        Ok(_) => {}
+        Err(_) => panic!("batch"),
+    }
+    drop(graph);
+    let _store = match Store::open(dir.path()) {
+        Ok(store) => store,
+        Err(_) => panic!("store"),
+    };
 }
 
 fn time_batch(nodes: usize) -> u128 {
-    let mut samples = [0u128; 3];
+    batch_once(nodes);
+    let mut samples = [0u128; 5];
     let mut run = 0usize;
-    while run < 3 {
-        let dir = TempDir::new();
-        let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(1000)) {
-            Ok(graph) => graph,
-            Err(_) => panic!("open"),
-        };
-        let ops = seed_ops(nodes);
+    while run < 5 {
         let start = Instant::now();
-        match graph.write_batch(&ops) {
-            Ok(_) => {}
-            Err(_) => panic!("batch"),
-        }
+        batch_once(nodes);
         samples[run] = start.elapsed().as_micros();
-        drop(graph);
-        let _store = match Store::open(dir.path()) {
-            Ok(store) => store,
-            Err(_) => panic!("store"),
-        };
         run += 1;
     }
-    median3(samples)
+    median5(samples)
 }
 
 fn assert_near_linear(small: u128, large: u128, label: &str) {
@@ -143,7 +157,7 @@ fn assert_near_linear(small: u128, large: u128, label: &str) {
 
 #[test]
 fn replay_and_batch_scale_near_linear() {
-    let n = 240usize;
+    let n = scale_n();
     let replay_n = time_replay(n);
     let replay_2n = time_replay(n * 2);
     assert_near_linear(replay_n, replay_2n, "replay");

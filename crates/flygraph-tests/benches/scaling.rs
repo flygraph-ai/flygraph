@@ -448,7 +448,7 @@ fn time_cmd_stdin_opt(
         peak = max_opt(peak, read_rss_kb(pid));
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => thread::yield_now(),
+            Ok(None) => thread::sleep(Duration::from_millis(1)),
             Err(err) => return Err(format!("wait flygraph: {err}")),
         }
     };

@@ -214,6 +214,11 @@ fn help_unknown_topic_is_usage() {
     if !stderr_text(&output).contains("\"hint\":") {
         panic!("hint {}", stderr_text(&output));
     }
+    let nested = run_raw(&["help", "claim", "nope"]);
+    assert_fail(&nested, 2, "unknownCommand");
+    if !stderr_text(&nested).contains("\"message\":\"nope\"") {
+        panic!("nested help {}", stderr_text(&nested));
+    }
 }
 
 #[test]
@@ -490,6 +495,34 @@ fn repeated_flag_is_usage() {
         &["--format", "json", "--format", "text", "status"],
     );
     assert_fail(&output, 2, "repeatedFlag");
+    let equals = run(
+        store.as_path(),
+        &["--format=json", "--format=text", "status"],
+    );
+    assert_fail(&equals, 2, "repeatedFlag");
+    let last_now = run(store.as_path(), &["--now=1", "--now=10", "clock"]);
+    assert_ok(&last_now);
+    if !stdout_text(&last_now).contains("\"now\":10") {
+        panic!("last now {}", stdout_text(&last_now));
+    }
+}
+
+#[test]
+fn empty_equals_flag_values_are_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(store.as_path());
+    assert_fail(&run_raw(&["--dir=", "status"]), 2, "emptyDir");
+    assert_fail(
+        &run(store.as_path(), &["node", "list", "--kind="]),
+        2,
+        "emptyKind",
+    );
+    assert_fail(
+        &run(store.as_path(), &["node", "ready", "--depends-on="]),
+        2,
+        "emptyDependsOn",
+    );
 }
 
 #[test]

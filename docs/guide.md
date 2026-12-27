@@ -54,9 +54,13 @@ The code is `io`.
 
 A flag can use `--flag VALUE` or `--flag=VALUE`.
 
-If a flag is repeated, the exit code is 2.
+If `--dir` or `--format` is repeated, the exit code is 2.
 
 The code is `repeatedFlag`.
+
+`--depends-on`, `--kind`, and `--exclude-kind` can repeat.
+
+If `--now`, `--as-of`, `--value`, or `--expires-at` is repeated, the program uses the last value.
 
 `--help`, `-h`, `help`, `--version`, and `-V` return at once.
 

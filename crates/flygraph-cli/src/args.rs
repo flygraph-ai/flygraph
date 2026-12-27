@@ -128,6 +128,11 @@ fn check_help_topic(topic: &[String]) -> CliResult<()> {
         [] => Ok(()),
         [group] if known_group(group) || known_leaf(group) => Ok(()),
         [group, sub] if known_subcommand(group, sub) => Ok(()),
+        [group, sub, ..] if known_group(group) => Err(Fail::usage_hint(
+            "unknownCommand",
+            sub,
+            hint_for_topic(topic),
+        )),
         [other, ..] => Err(Fail::usage_hint(
             "unknownCommand",
             other,

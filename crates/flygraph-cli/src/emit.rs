@@ -1,6 +1,8 @@
 use crate::args::Format;
 use crate::json::{array, bool_text, escape, i64_text, object, opt_string, string_list, u64_text};
-use flygraph_core::{ClaimRow, ClaimStatus, EdgeView, Event, NodeEntry, NodeRow, NodeView};
+use flygraph_core::{
+    ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, EdgeView, Event, NodeEntry, NodeRow, NodeView,
+};
 
 pub fn ok_id(id: u64) -> String {
     object(&[("ok", bool_text(true)), ("id", u64_text(id))])
@@ -187,6 +189,54 @@ pub fn claim_history_json(rows: &[ClaimRow]) -> String {
     object(&[("ok", bool_text(true)), ("history", array(&items))])
 }
 
+pub fn edge_history_json(rows: &[EdgeRow]) -> String {
+    let items: Vec<String> = rows.iter().map(edge_row_json).collect();
+    object(&[("ok", bool_text(true)), ("history", array(&items))])
+}
+
+fn edge_row_json(row: &EdgeRow) -> String {
+    match &row.entry {
+        EdgeEntry::Linked { kind } => object(&[
+            ("eventId", u64_text(row.event_id.get())),
+            ("edge", u64_text(row.edge.get())),
+            ("src", u64_text(row.src.get())),
+            ("dst", u64_text(row.dst.get())),
+            ("entry", escape("linked")),
+            ("kind", escape(kind)),
+        ]),
+        EdgeEntry::Retired => object(&[
+            ("eventId", u64_text(row.event_id.get())),
+            ("edge", u64_text(row.edge.get())),
+            ("src", u64_text(row.src.get())),
+            ("dst", u64_text(row.dst.get())),
+            ("entry", escape("retired")),
+        ]),
+    }
+}
+
+pub fn text_edge_history(rows: &[EdgeRow]) -> String {
+    rows.iter()
+        .map(|row| match &row.entry {
+            EdgeEntry::Linked { kind } => format!(
+                "{} {} {} {} linked {}",
+                row.event_id.get(),
+                row.edge.get(),
+                row.src.get(),
+                row.dst.get(),
+                kind
+            ),
+            EdgeEntry::Retired => format!(
+                "{} {} {} {} retired",
+                row.event_id.get(),
+                row.edge.get(),
+                row.src.get(),
+                row.dst.get()
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn render(format: Format, json: &str, text: &str) -> String {
     match format {
         Format::Json => {
@@ -208,8 +258,10 @@ pub fn text_ok_id(id: u64) -> String {
     format!("id {id}")
 }
 
-pub fn text_status(last_id: u64, last_time: i64, now: i64, effective: i64) -> String {
-    format!("lastId {last_id}\nlastTime {last_time}\nnow {now}\neffectiveTime {effective}")
+pub fn text_status(dir: &str, last_id: u64, last_time: i64, now: i64, effective: i64) -> String {
+    format!(
+        "dir {dir}\nlastId {last_id}\nlastTime {last_time}\nnow {now}\neffectiveTime {effective}"
+    )
 }
 
 pub fn text_clock(now: i64, effective: i64, last_time: i64) -> String {

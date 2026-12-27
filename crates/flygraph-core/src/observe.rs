@@ -4,6 +4,7 @@ use crate::state::{
 };
 use flygraph_spec::{ClaimId, EdgeId, EventId, NodeId};
 
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityType {
     Genesis,
@@ -209,10 +210,11 @@ pub fn ready_filtered(
     include_kinds: &[&str],
     exclude_kinds: &[&str],
 ) -> Vec<NodeView> {
+    let edges = active_edges(state);
     ready(state, ts)
         .into_iter()
         .filter(|view| kind_allowed(&view.kind, include_kinds, exclude_kinds))
-        .filter(|view| !blocked(state, view.node, depends_on))
+        .filter(|view| !blocked(&edges, state, view.node, depends_on))
         .collect()
 }
 
@@ -225,11 +227,11 @@ fn kind_allowed(kind: &str, include_kinds: &[&str], exclude_kinds: &[&str]) -> b
     included && !kind_listed(kind, exclude_kinds)
 }
 
-fn blocked(state: &State, node: NodeId, depends_on: &[&str]) -> bool {
+fn blocked(edges: &[EdgeView], state: &State, node: NodeId, depends_on: &[&str]) -> bool {
     if depends_on.is_empty() {
         return false;
     }
-    active_edges(state).iter().any(|edge| {
+    edges.iter().any(|edge| {
         edge.src == node && kind_listed(&edge.kind, depends_on) && node_live(state, edge.dst)
     })
 }
@@ -256,6 +258,9 @@ pub fn entity_type(state: &State, id: EventId) -> Option<EntityType> {
 
 fn kind_entity(state: &State, id: EventId) -> Option<EntityType> {
     let row = state.kinds.iter().find(|row| row.event_id == id)?;
+    if row.action != KindAction::Add {
+        return None;
+    }
     if kind_retired(&state.kinds, &row.kind) {
         Some(EntityType::RetiredVocab)
     } else {

@@ -372,6 +372,8 @@ fn entity_type_covers_retired_classes_and_as_of() {
     assert_type(&retired, 8, Some(EntityType::Event));
     assert_type(&retired, 9, Some(EntityType::Event));
     assert_type(&retired, 10, Some(EntityType::Event));
+    assert_type(&retired, 11, Some(EntityType::Event));
+    assert_type(&retired, 2, Some(EntityType::RetiredVocab));
     let past = as_of(&retired, 4);
     assert_type(&past, 4, Some(EntityType::Node));
     assert_type(&past, 6, None);

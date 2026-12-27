@@ -21,4 +21,7 @@ fn version_flag_writes_json() {
     if !stdout.contains("flygraph") {
         panic!("name {stdout}");
     }
+    if !stdout.contains("\"version\":\"1.1.0\"") {
+        panic!("version {stdout}");
+    }
 }

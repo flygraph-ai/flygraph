@@ -14,6 +14,7 @@ pub struct Invocation {
     pub as_of: Option<u64>,
     pub help: bool,
     pub version: bool,
+    pub help_topic: Vec<String>,
     pub command: Option<Command>,
     pub value: Option<String>,
     pub expires_at: Option<i64>,
@@ -43,6 +44,7 @@ pub enum Command {
     EdgeRetire { edge: u64 },
     EdgeGet { edge: u64 },
     EdgeList,
+    EdgeHistory { edge: u64 },
     ClaimAcquire { node: u64, holder: String },
     ClaimTransfer { claim: u64, holder: String },
     ClaimRetire { claim: u64 },
@@ -70,18 +72,26 @@ struct Parsed {
 
 pub fn parse(args: &[String]) -> CliResult<Invocation> {
     let parsed = scan(args)?;
-    let command = if parsed.help || parsed.version {
+    let help_topic = help_topic(&parsed)?;
+    let help = parsed.help || help_topic.is_some();
+    let command = if help || parsed.version {
         None
     } else {
         Some(parse_command(&parsed)?)
     };
+    let dir = if help || parsed.version {
+        parsed.dir.unwrap_or_default()
+    } else {
+        resolve_dir(parsed.dir)?
+    };
     Ok(Invocation {
-        dir: resolve_dir(parsed.dir)?,
+        dir,
         format: parsed.format,
         now: parsed.now,
         as_of: parsed.as_of,
-        help: parsed.help,
+        help,
         version: parsed.version,
+        help_topic: help_topic.unwrap_or_default(),
         command,
         value: parsed.value,
         expires_at: parsed.expires_at,
@@ -89,6 +99,69 @@ pub fn parse(args: &[String]) -> CliResult<Invocation> {
         kinds: parsed.kinds,
         exclude_kinds: parsed.exclude_kinds,
     })
+}
+
+fn help_topic(parsed: &Parsed) -> CliResult<Option<Vec<String>>> {
+    if parsed.positionals.first().map(String::as_str) == Some("help") {
+        let topic: Vec<String> = parsed.positionals.iter().skip(1).cloned().collect();
+        check_help_topic(&topic)?;
+        return Ok(Some(topic));
+    }
+    if parsed.help {
+        return Ok(Some(recognized_help_topic(&parsed.positionals)));
+    }
+    Ok(None)
+}
+
+fn recognized_help_topic(positionals: &[String]) -> Vec<String> {
+    match positionals {
+        [] => Vec::new(),
+        [group] if known_group(group) || known_leaf(group) => vec![group.clone()],
+        [group, sub] if known_subcommand(group, sub) => vec![group.clone(), sub.clone()],
+        [group, ..] if known_group(group) || known_leaf(group) => vec![group.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn check_help_topic(topic: &[String]) -> CliResult<()> {
+    match topic {
+        [] => Ok(()),
+        [group] if known_group(group) || known_leaf(group) => Ok(()),
+        [group, sub] if known_subcommand(group, sub) => Ok(()),
+        [other, ..] => Err(Fail::usage_hint(
+            "unknownCommand",
+            other,
+            hint_for_topic(topic),
+        )),
+    }
+}
+
+fn known_leaf(name: &str) -> bool {
+    matches!(name, "init" | "status" | "store" | "clock")
+}
+
+fn known_group(name: &str) -> bool {
+    matches!(name, "vocab" | "node" | "edge" | "claim" | "event")
+}
+
+fn known_subcommand(group: &str, sub: &str) -> bool {
+    match group {
+        "vocab" => matches!(sub, "add" | "retire" | "list"),
+        "node" => matches!(
+            sub,
+            "record" | "label" | "retire" | "get" | "list" | "ready" | "unclaimed" | "history"
+        ),
+        "edge" => matches!(
+            sub,
+            "record" | "label" | "retire" | "get" | "list" | "history"
+        ),
+        "claim" => matches!(
+            sub,
+            "acquire" | "transfer" | "retire" | "get" | "list" | "history"
+        ),
+        "event" => sub == "list",
+        _ => false,
+    }
 }
 
 fn resolve_dir(dir: Option<PathBuf>) -> CliResult<PathBuf> {
@@ -144,74 +217,130 @@ fn scan_one(args: &[String], index: usize, rest: bool, parsed: &mut Parsed) -> C
 }
 
 fn take_flag(args: &[String], index: usize, token: &str, parsed: &mut Parsed) -> CliResult<usize> {
-    match token {
-        "-h" | "--help" => {
-            parsed.help = true;
-            Ok(index + 1)
-        }
-        "-V" | "--version" => {
-            parsed.version = true;
-            Ok(index + 1)
-        }
-        "--dir" => take_dir(args, index, parsed),
-        "--format" => take_format(args, index, parsed),
-        "--now" => take_now(args, index, parsed),
-        "--as-of" => take_as_of(args, index, parsed),
-        "--value" => take_value(args, index, parsed),
-        "--expires-at" => take_expires(args, index, parsed),
-        "--depends-on" => take_depends_on(args, index, parsed),
-        "--kind" => take_kind(args, index, parsed),
-        "--exclude-kind" => take_exclude_kind(args, index, parsed),
-        other => Err(Fail::usage("unknownFlag", other)),
+    let (name, inline) = split_flag(token);
+    match name {
+        "-h" | "--help" => take_bool(index, inline, token, parsed, true),
+        "-V" | "--version" => take_bool(index, inline, token, parsed, false),
+        "--dir" => take_dir(args, index, parsed, inline),
+        "--format" => take_format(args, index, parsed, inline),
+        "--now" => take_now(args, index, parsed, inline),
+        "--as-of" => take_as_of(args, index, parsed, inline),
+        "--value" => take_value(args, index, parsed, inline),
+        "--expires-at" => take_expires(args, index, parsed, inline),
+        "--depends-on" => take_depends_on(args, index, parsed, inline),
+        "--kind" => take_kind(args, index, parsed, inline),
+        "--exclude-kind" => take_exclude_kind(args, index, parsed, inline),
+        _ => Err(unknown_flag(token, parsed)),
     }
 }
 
-fn take_dir(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
+fn split_flag(token: &str) -> (&str, Option<&str>) {
+    if let Some(rest) = token.strip_prefix("--")
+        && let Some((name, value)) = rest.split_once('=')
+    {
+        return (&token[..name.len() + 2], Some(value));
+    }
+    (token, None)
+}
+
+fn take_bool(
+    index: usize,
+    inline: Option<&str>,
+    token: &str,
+    parsed: &mut Parsed,
+    help: bool,
+) -> CliResult<usize> {
+    if inline.is_some() {
+        return Err(unknown_flag(token, parsed));
+    }
+    if help {
+        parsed.help = true;
+    } else {
+        parsed.version = true;
+    }
+    Ok(index + 1)
+}
+
+fn unknown_flag(token: &str, parsed: &Parsed) -> Box<Fail> {
+    Fail::usage_flags("unknownFlag", token, &valid_flags(&parsed.positionals))
+}
+
+fn take_dir(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
     if parsed.dir.is_some() {
         return Err(Fail::usage("repeatedFlag", "--dir"));
     }
-    let value = need_value(args, index, "--dir")?;
+    let value = need_value(args, index, "--dir", inline)?;
     if value.is_empty() {
         return Err(Fail::usage("emptyDir", "--dir"));
     }
     parsed.dir = Some(PathBuf::from(value));
-    Ok(index + 2)
+    Ok(next_index(index, inline))
 }
 
-fn take_format(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
+fn take_format(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
     if parsed.format_set {
         return Err(Fail::usage("repeatedFlag", "--format"));
     }
-    parsed.format = parse_format(need_value(args, index, "--format")?)?;
+    parsed.format = parse_format(need_value(args, index, "--format", inline)?)?;
     parsed.format_set = true;
-    Ok(index + 2)
+    Ok(next_index(index, inline))
 }
 
-fn take_now(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
-    parsed.now = Some(parse_i64(need_value(args, index, "--now")?, "now")?);
-    Ok(index + 2)
+fn take_now(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    parsed.now = Some(parse_i64(need_value(args, index, "--now", inline)?, "now")?);
+    Ok(next_index(index, inline))
 }
 
-fn take_as_of(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
-    let value = parse_u64(need_value(args, index, "--as-of")?, "asOf")?;
+fn take_as_of(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    let value = parse_u64(need_value(args, index, "--as-of", inline)?, "asOf")?;
     if value == 0 {
         return Err(Fail::usage("asOf", "--as-of"));
     }
     parsed.as_of = Some(value);
-    Ok(index + 2)
+    Ok(next_index(index, inline))
 }
 
-fn take_value(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
-    parsed.value = Some(need_value(args, index, "--value")?.to_string());
-    Ok(index + 2)
+fn take_value(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    parsed.value = Some(need_value(args, index, "--value", inline)?.to_string());
+    Ok(next_index(index, inline))
 }
 
-fn take_expires(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
+fn take_expires(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
     parsed.expires_at = Some(parse_i64(
-        need_value(args, index, "--expires-at")?,
+        need_value(args, index, "--expires-at", inline)?,
         "expiresAt",
     )?);
-    Ok(index + 2)
+    Ok(next_index(index, inline))
 }
 
 fn take_repeat(
@@ -220,40 +349,81 @@ fn take_repeat(
     flag: &str,
     empty_code: &'static str,
     dest: &mut Vec<String>,
+    inline: Option<&str>,
 ) -> CliResult<usize> {
-    let value = need_value(args, index, flag)?;
+    let value = need_value(args, index, flag, inline)?;
     if value.is_empty() {
         return Err(Fail::usage(empty_code, flag));
     }
     dest.push(value.to_string());
-    Ok(index + 2)
+    Ok(next_index(index, inline))
 }
 
-fn take_depends_on(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
+fn take_depends_on(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
     take_repeat(
         args,
         index,
         "--depends-on",
         "emptyDependsOn",
         &mut parsed.depends_on,
+        inline,
     )
 }
 
-fn take_kind(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
-    take_repeat(args, index, "--kind", "emptyKind", &mut parsed.kinds)
+fn take_kind(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    take_repeat(
+        args,
+        index,
+        "--kind",
+        "emptyKind",
+        &mut parsed.kinds,
+        inline,
+    )
 }
 
-fn take_exclude_kind(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
+fn take_exclude_kind(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
     take_repeat(
         args,
         index,
         "--exclude-kind",
         "emptyExcludeKind",
         &mut parsed.exclude_kinds,
+        inline,
     )
 }
 
-fn need_value<'a>(args: &'a [String], index: usize, flag: &str) -> CliResult<&'a str> {
+fn next_index(index: usize, inline: Option<&str>) -> usize {
+    if inline.is_some() {
+        index + 1
+    } else {
+        index + 2
+    }
+}
+
+fn need_value<'a>(
+    args: &'a [String],
+    index: usize,
+    flag: &str,
+    inline: Option<&'a str>,
+) -> CliResult<&'a str> {
+    if let Some(value) = inline {
+        return Ok(value);
+    }
     match args.get(index + 1) {
         Some(value) if is_flag_token(value) => Err(Fail::usage("missingValue", flag)),
         Some(value) => Ok(value.as_str()),
@@ -296,8 +466,14 @@ fn parse_command(parsed: &Parsed) -> CliResult<Command> {
         "edge" => parse_edge(&parsed.positionals),
         "claim" => parse_claim(&parsed.positionals),
         "event" => parse_event(&parsed.positionals),
-        other => Err(Fail::usage("unknownCommand", other)),
+        other => Err(unknown_command(other, GROUPS)),
     }
+}
+
+const GROUPS: &str = "init status store clock vocab node edge claim event help";
+
+fn unknown_command(name: &str, hint: &str) -> Box<Fail> {
+    Fail::usage_hint("unknownCommand", name, hint)
 }
 
 fn leaf(positionals: &[String], expect: usize, command: Command) -> CliResult<Command> {
@@ -313,7 +489,7 @@ fn parse_vocab(positionals: &[String]) -> CliResult<Command> {
         Some("add") => one_text(positionals, |kind| Command::VocabAdd { kind }),
         Some("retire") => one_text(positionals, |kind| Command::VocabRetire { kind }),
         Some("list") => leaf(positionals, 2, Command::VocabList),
-        Some(other) => Err(Fail::usage("unknownCommand", other)),
+        Some(other) => Err(unknown_command(other, "add retire list")),
         None => Err(Fail::usage("missingCommand", "vocab")),
     }
 }
@@ -328,7 +504,10 @@ fn parse_node(positionals: &[String]) -> CliResult<Command> {
         Some("ready") => leaf(positionals, 2, Command::NodeReady),
         Some("unclaimed") => leaf(positionals, 2, Command::NodeUnclaimed),
         Some("history") => one_id(positionals, |node| Command::NodeHistory { node }),
-        Some(other) => Err(Fail::usage("unknownCommand", other)),
+        Some(other) => Err(unknown_command(
+            other,
+            "record label retire get list ready unclaimed history",
+        )),
         None => Err(Fail::usage("missingCommand", "node")),
     }
 }
@@ -350,7 +529,11 @@ fn parse_edge(positionals: &[String]) -> CliResult<Command> {
         Some("retire") => one_id(positionals, |edge| Command::EdgeRetire { edge }),
         Some("get") => one_id(positionals, |edge| Command::EdgeGet { edge }),
         Some("list") => leaf(positionals, 2, Command::EdgeList),
-        Some(other) => Err(Fail::usage("unknownCommand", other)),
+        Some("history") => one_id(positionals, |edge| Command::EdgeHistory { edge }),
+        Some(other) => Err(unknown_command(
+            other,
+            "record label retire get list history",
+        )),
         None => Err(Fail::usage("missingCommand", "edge")),
     }
 }
@@ -384,7 +567,10 @@ fn parse_claim(positionals: &[String]) -> CliResult<Command> {
         Some("get") => one_id(positionals, |claim| Command::ClaimGet { claim }),
         Some("list") => leaf(positionals, 2, Command::ClaimList),
         Some("history") => one_id(positionals, |claim| Command::ClaimHistory { claim }),
-        Some(other) => Err(Fail::usage("unknownCommand", other)),
+        Some(other) => Err(unknown_command(
+            other,
+            "acquire transfer retire get list history",
+        )),
         None => Err(Fail::usage("missingCommand", "claim")),
     }
 }
@@ -412,7 +598,7 @@ fn parse_claim_transfer(positionals: &[String]) -> CliResult<Command> {
 fn parse_event(positionals: &[String]) -> CliResult<Command> {
     match positionals.get(1).map(String::as_str) {
         Some("list") => leaf(positionals, 2, Command::EventList),
-        Some(other) => Err(Fail::usage("unknownCommand", other)),
+        Some(other) => Err(unknown_command(other, "list")),
         None => Err(Fail::usage("missingCommand", "event")),
     }
 }
@@ -478,6 +664,119 @@ pub fn allows_exclude_kind(command: &Command) -> bool {
     matches!(command, Command::NodeReady)
 }
 
-pub fn help_text() -> &'static str {
-    "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list [--as-of ID]\nnode record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node> [--as-of ID]\nnode list [--kind KIND] [--as-of ID]\nnode ready [--depends-on KIND] [--kind KIND] [--exclude-kind KIND] [--as-of ID]\nnode unclaimed [--as-of ID]\nnode history <node> [--as-of ID]\nedge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND] [--as-of ID]\nclaim acquire <node> <holder> --expires-at MS\nclaim transfer <claim> <holder> --expires-at MS\nclaim retire <claim>\nclaim get <claim> [--as-of ID]\nclaim list [--as-of ID]\nclaim history <claim> [--as-of ID]\nevent list [--as-of ID]\n"
+pub fn help_for(topic: &[String]) -> String {
+    let mut text = match topic {
+        [] => global_help(),
+        [group] => group_help(group),
+        [group, sub] => command_help(group, sub),
+        _ => global_help(),
+    };
+    text.push_str(exit_help());
+    text
+}
+
+fn global_help() -> String {
+    String::from(
+        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node>\nnode list [--kind KIND]\nnode ready [--depends-on KIND] [--kind KIND] [--exclude-kind KIND]\nnode unclaimed\nnode history <node>\nedge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]\nedge history <edge>\nclaim acquire <node> <holder> --expires-at MS\nclaim transfer <claim> <holder> --expires-at MS\nclaim retire <claim>\nclaim get <claim>\nclaim list\nclaim history <claim>\nevent list\nhelp [<group> [<subcommand>]]\n",
+    )
+}
+
+fn group_help(group: &str) -> String {
+    match group {
+        "init" => String::from("flygraph init\n"),
+        "status" => String::from("flygraph status [--as-of ID]\n"),
+        "store" => String::from("flygraph store [--as-of ID]\n"),
+        "clock" => String::from("flygraph clock [--as-of ID]\n"),
+        "vocab" => String::from("vocab add <kind>\nvocab retire <kind>\nvocab list [--as-of ID]\n"),
+        "node" => String::from(
+            "node record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node> [--as-of ID]\nnode list [--kind KIND] [--as-of ID]\nnode ready [--depends-on KIND] [--kind KIND] [--exclude-kind KIND] [--as-of ID]\nnode unclaimed [--as-of ID]\nnode history <node> [--as-of ID]\n",
+        ),
+        "edge" => String::from(
+            "edge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND] [--as-of ID]\nedge history <edge> [--as-of ID]\n",
+        ),
+        "claim" => String::from(
+            "claim acquire <node> <holder> --expires-at MS\nclaim transfer <claim> <holder> --expires-at MS\nclaim retire <claim>\nclaim get <claim> [--as-of ID]\nclaim list [--as-of ID]\nclaim history <claim> [--as-of ID]\nrequired flags: --expires-at MS\n",
+        ),
+        "event" => String::from("event list [--as-of ID]\n"),
+        _ => global_help(),
+    }
+}
+
+fn command_help(group: &str, sub: &str) -> String {
+    match (group, sub) {
+        ("vocab", "add") => String::from("vocab add <kind>\n"),
+        ("vocab", "retire") => String::from("vocab retire <kind>\n"),
+        ("vocab", "list") => String::from("vocab list [--as-of ID]\n"),
+        ("node", "record") => String::from("node record <kind> [--value TEXT]\n"),
+        ("node", "label") => String::from("node label <node> <kind> [--value TEXT]\n"),
+        ("node", "retire") => String::from("node retire <node>\n"),
+        ("node", "get") => String::from("node get <node> [--as-of ID]\n"),
+        ("node", "list") => String::from("node list [--kind KIND] [--as-of ID]\n"),
+        ("node", "ready") => String::from(
+            "node ready [--depends-on KIND] [--kind KIND] [--exclude-kind KIND] [--as-of ID]\n",
+        ),
+        ("node", "unclaimed") => String::from("node unclaimed [--as-of ID]\n"),
+        ("node", "history") => String::from("node history <node> [--as-of ID]\n"),
+        ("edge", "record") => String::from("edge record <src> <dst> <kind>\n"),
+        ("edge", "label") => String::from("edge label <edge> <kind>\n"),
+        ("edge", "retire") => String::from("edge retire <edge>\n"),
+        ("edge", "get") => String::from("edge get <edge> [--as-of ID]\n"),
+        ("edge", "list") => String::from("edge list [--kind KIND] [--as-of ID]\n"),
+        ("edge", "history") => String::from("edge history <edge> [--as-of ID]\n"),
+        ("claim", "acquire") => String::from(
+            "claim acquire <node> <holder> --expires-at MS\nrequired flags: --expires-at MS\n",
+        ),
+        ("claim", "transfer") => String::from(
+            "claim transfer <claim> <holder> --expires-at MS\nrequired flags: --expires-at MS\n",
+        ),
+        ("claim", "retire") => String::from("claim retire <claim>\n"),
+        ("claim", "get") => String::from("claim get <claim> [--as-of ID]\n"),
+        ("claim", "list") => String::from("claim list [--as-of ID]\n"),
+        ("claim", "history") => String::from("claim history <claim> [--as-of ID]\n"),
+        ("event", "list") => String::from("event list [--as-of ID]\n"),
+        _ => group_help(group),
+    }
+}
+
+fn exit_help() -> &'static str {
+    "exit 0 ok\nexit 2 invalidInput\nexit 3 notFound\nexit 4 conflict\nexit 5 invariant\nexit 6 storage\n"
+}
+
+fn hint_for_topic(topic: &[String]) -> &'static str {
+    match topic.first().map(String::as_str) {
+        Some("vocab") => "add retire list",
+        Some("node") => "record label retire get list ready unclaimed history",
+        Some("edge") => "record label retire get list history",
+        Some("claim") => "acquire transfer retire get list history",
+        Some("event") => "list",
+        _ => GROUPS,
+    }
+}
+
+fn valid_flags(positionals: &[String]) -> Vec<&'static str> {
+    let mut flags = vec![
+        "--dir",
+        "--format",
+        "--now",
+        "--as-of",
+        "--help",
+        "-h",
+        "--version",
+        "-V",
+    ];
+    match (
+        positionals.first().map(String::as_str),
+        positionals.get(1).map(String::as_str),
+    ) {
+        (Some("node"), Some("record" | "label")) => flags.push("--value"),
+        (Some("node"), Some("list")) | (Some("edge"), Some("list")) => flags.push("--kind"),
+        (Some("node"), Some("ready")) => {
+            flags.push("--depends-on");
+            flags.push("--kind");
+            flags.push("--exclude-kind");
+        }
+        (Some("claim"), Some("acquire" | "transfer")) => flags.push("--expires-at"),
+        _ => {}
+    }
+    flags
 }

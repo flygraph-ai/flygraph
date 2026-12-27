@@ -325,6 +325,9 @@ fn oracle_claim_retired(store: &OracleStore, claim: u64) -> bool {
 
 fn oracle_kind_type(store: &OracleStore, id: u64) -> Option<&'static str> {
     let row = store.kinds.iter().find(|row| row.event_id == id)?;
+    if row.action != OracleKindAction::Add {
+        return None;
+    }
     Some(if oracle_kind_retired(store, &row.kind) {
         "retiredVocab"
     } else {

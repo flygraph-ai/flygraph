@@ -1,6 +1,6 @@
 use crate::args::{
     Command, Format, Invocation, allows_depends_on, allows_exclude_kind, allows_kind, allows_value,
-    help_text, is_write, needs_expires, parse,
+    help_for, is_write, needs_expires, parse,
 };
 use crate::clock::CliClock;
 use crate::emit;
@@ -45,11 +45,8 @@ fn finish(result: CliResult<()>) -> u8 {
 fn run(args: &[String]) -> CliResult<()> {
     let invocation = parse(args)?;
     if invocation.help {
-        return write_ok(
-            invocation.format,
-            &emit::help_json(help_text()),
-            help_text(),
-        );
+        let text = help_for(&invocation.help_topic);
+        return write_ok(invocation.format, &emit::help_json(&text), &text);
     }
     if invocation.version {
         let json = emit::version_json();
@@ -85,7 +82,11 @@ fn check_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
         return Err(Fail::usage("unexpectedFlag", "--value"));
     }
     if needs_expires(command) && invocation.expires_at.is_none() {
-        return Err(Fail::usage("missingFlag", "--expires-at"));
+        return Err(Fail::usage_flags(
+            "missingFlag",
+            "--expires-at",
+            &["--expires-at"],
+        ));
     }
     if invocation.expires_at.is_some() && !needs_expires(command) {
         return Err(Fail::usage("unexpectedFlag", "--expires-at"));
@@ -277,7 +278,11 @@ fn claim_acquire(node: u64, holder: &str, invocation: &Invocation) -> CliResult<
             holder: holder.to_string(),
             expires_at,
         }),
-        None => Err(Fail::usage("missingFlag", "--expires-at")),
+        None => Err(Fail::usage_flags(
+            "missingFlag",
+            "--expires-at",
+            &["--expires-at"],
+        )),
     }
 }
 
@@ -288,7 +293,11 @@ fn claim_transfer(claim: u64, holder: &str, invocation: &Invocation) -> CliResul
             holder: holder.to_string(),
             expires_at,
         }),
-        None => Err(Fail::usage("missingFlag", "--expires-at")),
+        None => Err(Fail::usage_flags(
+            "missingFlag",
+            "--expires-at",
+            &["--expires-at"],
+        )),
     }
 }
 
@@ -305,6 +314,7 @@ fn run_read(invocation: &Invocation, command: &Command, clock: CliClock) -> CliR
         Command::NodeHistory { node } => read_node_history(invocation, &graph, *node),
         Command::EdgeGet { edge } => read_edge(invocation, &graph, *edge),
         Command::EdgeList => read_edges(invocation, &graph),
+        Command::EdgeHistory { edge } => read_edge_history(invocation, &graph, *edge),
         Command::ClaimGet { claim } => read_claim(invocation, &graph, *claim),
         Command::ClaimList => read_claims(invocation, &graph),
         Command::ClaimHistory { claim } => read_claim_history(invocation, &graph, *claim),
@@ -341,6 +351,7 @@ fn write_status(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
         view_ts(&state, graph),
     );
     let text = emit::text_status(
+        dir.as_ref(),
         state.last_id(),
         state.last_time(),
         graph.now_ms(),
@@ -477,6 +488,25 @@ fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
         invocation.format,
         &emit::edges_json(&edges),
         &emit::text_edges(&edges),
+    )
+}
+
+fn read_edge_history(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let rows: Vec<_> = state
+        .graph
+        .edges
+        .iter()
+        .filter(|row| row.edge.get() == edge)
+        .cloned()
+        .collect();
+    if rows.is_empty() {
+        return Err(read_fail(&state, "edge", edge));
+    }
+    write_ok(
+        invocation.format,
+        &emit::edge_history_json(&rows),
+        &emit::text_edge_history(&rows),
     )
 }
 

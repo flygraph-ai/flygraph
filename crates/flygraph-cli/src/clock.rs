@@ -11,12 +11,15 @@ impl CliClock {
         if let Some(value) = now {
             return Ok(Self { fixed: Some(value) });
         }
-        match std::env::var(NOW_ENV) {
-            Ok(text) => match text.parse::<i64>() {
-                Ok(value) => Ok(Self { fixed: Some(value) }),
+        match std::env::var_os(NOW_ENV) {
+            None => Ok(Self { fixed: None }),
+            Some(raw) => match raw.into_string() {
+                Ok(text) => match text.parse::<i64>() {
+                    Ok(value) => Ok(Self { fixed: Some(value) }),
+                    Err(_) => Err(()),
+                },
                 Err(_) => Err(()),
             },
-            Err(_) => Ok(Self { fixed: None }),
         }
     }
 }

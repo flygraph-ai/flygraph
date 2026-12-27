@@ -1164,8 +1164,7 @@ fn observer_invariants_on_generated_logs() {
     );
     store = push_op(&mut log, store, 31, Op::RetireNode { node: 4 });
     let live = active_claims(&store, 31);
-    assert_eq!(live.len(), 1);
-    assert_eq!(live[0].node, 4);
+    assert!(live.is_empty());
 }
 
 #[test]
@@ -1577,14 +1576,19 @@ fn observers_match_exact_live_sets() {
     store = push_op(&mut log, store, 19, Op::RetireEdge { edge: 13 });
     assert_eq!(active_edges(&store).len(), 1);
     assert_eq!(active_edges(&store)[0].edge, 6);
-    store = push_op(&mut log, store, 20, Op::RetireNode { node: 4 });
+    assert_retired_node_drops_claim(&mut log, store);
+}
+
+fn assert_retired_node_drops_claim(log: &mut Vec<LogEvent>, mut store: Store) {
+    store = push_op(log, store, 20, Op::RetireNode { node: 4 });
     assert!(active_edges(&store).is_empty());
     assert_eq!(active_nodes(&store).len(), 2);
-    assert_eq!(active_claims(&store, 20).len(), 2);
-    store = push_op(&mut log, store, 21, Op::RetireClaim { claim: 14 });
+    assert_eq!(active_claims(&store, 20).len(), 1);
+    assert_eq!(active_claims(&store, 20)[0].claim, 15);
+    store = push_op(log, store, 21, Op::RetireClaim { claim: 14 });
     assert_eq!(active_claims(&store, 21).len(), 1);
     assert_eq!(active_claims(&store, 21)[0].claim, 15);
-    store = push_op(&mut log, store, 22, Op::RetireNode { node: 5 });
+    store = push_op(log, store, 22, Op::RetireNode { node: 5 });
     assert_eq!(active_nodes(&store).len(), 1);
     assert_eq!(active_nodes(&store)[0].node, 12);
 }

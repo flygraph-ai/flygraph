@@ -2533,6 +2533,34 @@ fn observed_claim_status_and_as_of_time_ignore_later_clock() {
 }
 
 #[test]
+fn retiring_claimed_node_hides_claim_until_as_of() {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    write_op(&mut graph, person_kind());
+    write_op(&mut graph, person_node());
+    let claim = write_op(
+        &mut graph,
+        Op::AcquireClaim {
+            node: NodeId::new(3),
+            holder: "h".to_string(),
+            expires_at: 40,
+        },
+    );
+    write_op(
+        &mut graph,
+        Op::RetireNode {
+            node: NodeId::new(3),
+        },
+    );
+    assert!(graph.active_claims(10).is_empty());
+    let slice = match graph.as_of(claim) {
+        Ok(slice) => slice,
+        Err(_) => panic!("as_of"),
+    };
+    assert_eq!(flygraph_core::active_claims(&slice, 10).len(), 1);
+}
+
+#[test]
 fn graph_open_refuses_legacy_db() {
     let dir = TempDir::new();
     if fs::create_dir_all(dir.path()).is_err() {

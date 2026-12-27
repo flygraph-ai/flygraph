@@ -1970,3 +1970,86 @@ fn as_of_claim_and_ready_ignore_advanced_now() {
         panic!("explicit now as-of get {}", stdout_text(&expired));
     }
 }
+
+#[test]
+fn retiring_node_drops_claim_list_and_keeps_as_of() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let _ = ok(&store, &["init"]);
+    let _ = ok(&store, &["vocab", "add", "task"]);
+    let node = json_id(&ok(
+        &store,
+        &["node", "create", "--key", "task-a", "--kind", "task"],
+    ));
+    let claim = json_id(&ok(
+        &store,
+        &[
+            "claim",
+            "acquire",
+            &node.to_string(),
+            "holder",
+            "--expires-at",
+            "50",
+        ],
+    ));
+    let listed = ok(&store, &["claim", "list"]);
+    if !listed.contains(&format!("\"claim\":{claim}")) {
+        panic!("listed {listed}");
+    }
+    let _ = ok(&store, &["node", "retire", &node.to_string()]);
+    let after = ok(&store, &["claim", "list"]);
+    if after.contains(&format!("\"claim\":{claim}")) {
+        panic!("retired list {after}");
+    }
+    let got = ok(&store, &["claim", "get", &claim.to_string()]);
+    if !got.contains("\"status\":\"leased\"") {
+        panic!("get {got}");
+    }
+    let historical = ok(&store, &["--as-of", &claim.to_string(), "claim", "list"]);
+    if !historical.contains(&format!("\"claim\":{claim}")) {
+        panic!("as-of {historical}");
+    }
+}
+
+#[test]
+fn done_kind_ready_excludes_finished_nodes() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let _ = ok(&store, &["init"]);
+    let _ = ok(&store, &["vocab", "add", "task"]);
+    let _ = ok(&store, &["vocab", "add", "done"]);
+    let _ = ok(&store, &["vocab", "add", "depends"]);
+    let src = json_id(&ok(&store, &["node", "create", "--kind", "task"]));
+    let dst = json_id(&ok(&store, &["node", "create", "--kind", "task"]));
+    let _ = ok(
+        &store,
+        &[
+            "edge",
+            "record",
+            &src.to_string(),
+            &dst.to_string(),
+            "depends",
+        ],
+    );
+    let _ = ok(
+        &store,
+        &["node", "set-kind", &dst.to_string(), "--kind", "done"],
+    );
+    let ready = ok(
+        &store,
+        &[
+            "node",
+            "ready",
+            "--depends-on",
+            "depends",
+            "--done-kind",
+            "done",
+        ],
+    );
+    if !ready.contains(&format!("\"node\":{src}")) {
+        panic!("src {ready}");
+    }
+    if ready.contains(&format!("\"node\":{dst}")) {
+        panic!("dst {ready}");
+    }
+}

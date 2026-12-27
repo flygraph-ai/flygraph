@@ -1689,7 +1689,7 @@ fn repeated_flag_help() -> &'static str {
 }
 
 fn depends_on_help() -> &'static str {
-    "--depends-on KIND: src depends on dst\nempty --depends-on uses every active edge kind\nedge record SRC DST KIND blocks SRC while DST is live and DST has no --done-kind\n--done-kind KIND: a live dst with that kind does not block\n"
+    "--depends-on KIND: src depends on dst\nempty --depends-on uses every active edge kind\nedge record SRC DST KIND blocks SRC while DST is live and DST has no --done-kind\n--done-kind KIND: a live dst with that kind does not block\n--done-kind KIND: a node with that kind is not ready\n"
 }
 
 fn value_help() -> &'static str {

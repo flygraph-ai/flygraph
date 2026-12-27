@@ -331,6 +331,9 @@ fn ready_done_kind_and_all_of() {
     if !stdout_text(&ready).contains(&format!("\"node\":{src}")) {
         panic!("done-kind {}", stdout_text(&ready));
     }
+    if stdout_text(&ready).contains(&format!("\"node\":{dst}")) {
+        panic!("done node {}", stdout_text(&ready));
+    }
 }
 
 #[test]

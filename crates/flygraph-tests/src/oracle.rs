@@ -1550,6 +1550,7 @@ pub fn active_claims(store: &Store, ts: i64) -> Vec<ClaimRow> {
             row.status == ClaimStatus::Leased
                 && !claim_retired(&store.claims, row.claim)
                 && ts < row.expires_at
+                && node_live(store, row.node)
         })
         .cloned()
         .collect();
@@ -1655,6 +1656,9 @@ pub fn ready_filtered(
             has_all(view, all_of)
                 && has_any(view, any_of)
                 && has_none(view, none_of)
+                && !done_kinds
+                    .iter()
+                    .any(|kind| node_has_kind(store, view.node, kind))
                 && !blocked_by(store, &edges, view.node, depends_on, done_kinds)
         })
         .collect()

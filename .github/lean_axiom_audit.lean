@@ -61,6 +61,8 @@ run_meta do
 #print axioms RevisedAlgebra.asOf_key_history_unique
 #print axioms RevisedAlgebra.retired_key_non_resurrection
 #print axioms RevisedAlgebra.readyFiltered_empty_dependsOn_sub
+#print axioms RevisedAlgebra.activeClaims_retired_node
+#print axioms RevisedAlgebra.readyFiltered_excludes_doneKinds
 #print axioms RevisedStore.beginWrite_refused_of_poison
 #print axioms RevisedStore.beginWrite_refused_of_halt
 #print axioms RevisedStore.commit_clean

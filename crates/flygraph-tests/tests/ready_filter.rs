@@ -97,7 +97,7 @@ fn empty_filters_match_ready() {
             &[],
             &[]
         )),
-        vec![5, 6, 7]
+        Vec::<u64>::new()
     );
 }
 
@@ -304,7 +304,7 @@ fn held_claim_and_blocker_and_kind_filters() {
             &["task"],
             &[]
         )),
-        vec![6]
+        Vec::<u64>::new()
     );
     assert_eq!(
         ids(&ready_filtered(
@@ -316,7 +316,7 @@ fn held_claim_and_blocker_and_kind_filters() {
             &[],
             &["note"]
         )),
-        vec![6]
+        Vec::<u64>::new()
     );
     assert_eq!(ids(&ready(&state, 10)), vec![6, 7]);
 }
@@ -466,6 +466,73 @@ fn entity_type_covers_retired_classes_and_as_of() {
     let past = as_of(&retired, 4);
     assert_type(&past, 4, Some(EntityType::Node));
     assert_type(&past, 6, None);
+}
+
+#[test]
+fn done_kind_excludes_nodes_that_carry_it() {
+    let mut state = seed_kinds(genesis(1));
+    state = apply(
+        state,
+        Op::AddKind {
+            kind: "done".to_string(),
+        },
+    );
+    state = apply(
+        state,
+        Op::CreateNode {
+            key: None,
+            kind: "task".to_string(),
+            value: None,
+        },
+    );
+    state = apply(
+        state,
+        Op::CreateNode {
+            key: None,
+            kind: "task".to_string(),
+            value: None,
+        },
+    );
+    state = apply(
+        state,
+        Op::CreateEdge {
+            src: NodeId::new(6),
+            dst: NodeId::new(7),
+            kind: "depends_on".to_string(),
+        },
+    );
+    state = apply(
+        state,
+        Op::SetNodeKind {
+            node: NodeId::new(7),
+            kind: "done".to_string(),
+            value: None,
+        },
+    );
+    assert_eq!(
+        ids(&ready_filtered(
+            &state,
+            10,
+            &["depends_on"],
+            &["done"],
+            &[],
+            &[],
+            &[]
+        )),
+        vec![6]
+    );
+    assert_eq!(
+        ids(&ready_filtered(
+            &state,
+            10,
+            &["depends_on"],
+            &[],
+            &[],
+            &[],
+            &[]
+        )),
+        vec![7]
+    );
 }
 
 #[test]

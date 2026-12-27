@@ -124,12 +124,12 @@ pub(crate) struct StateIndex {
 
 #[derive(Clone, Debug)]
 pub struct State {
-    pub events: Vec<Event>,
-    pub kinds: Vec<KindRow>,
-    pub nodes: Vec<NodeRow>,
-    pub node_kinds: Vec<NodeKindRow>,
-    pub edges: Vec<EdgeRow>,
-    pub claims: Vec<ClaimRow>,
+    pub(crate) events: Vec<Event>,
+    pub(crate) kinds: Vec<KindRow>,
+    pub(crate) nodes: Vec<NodeRow>,
+    pub(crate) node_kinds: Vec<NodeKindRow>,
+    pub(crate) edges: Vec<EdgeRow>,
+    pub(crate) claims: Vec<ClaimRow>,
     pub(crate) index: StateIndex,
 }
 
@@ -147,6 +147,30 @@ impl PartialEq for State {
 impl Eq for State {}
 
 impl State {
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
+    pub fn kinds(&self) -> &[KindRow] {
+        &self.kinds
+    }
+
+    pub fn nodes(&self) -> &[NodeRow] {
+        &self.nodes
+    }
+
+    pub fn node_kinds(&self) -> &[NodeKindRow] {
+        &self.node_kinds
+    }
+
+    pub fn edges(&self) -> &[EdgeRow] {
+        &self.edges
+    }
+
+    pub fn claims(&self) -> &[ClaimRow] {
+        &self.claims
+    }
+
     pub fn last_id(&self) -> u64 {
         match self.events.last() {
             Some(event) => event.id.get(),

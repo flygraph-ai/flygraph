@@ -468,7 +468,7 @@ fn edge_label_id(state: Option<&State>, edge: u64, code: &str) -> u64 {
 
 fn edge_ends(state: &State, edge: u64) -> Option<(u64, u64)> {
     state
-        .edges
+        .edges()
         .iter()
         .find(|row| row.edge.get() == edge)
         .map(|row| (row.src.get(), row.dst.get()))
@@ -1037,7 +1037,7 @@ fn read_node_history(invocation: &Invocation, graph: &Graph, node: Option<u64>) 
     let state = view_state(graph, invocation.as_of)?;
     let node = history_node_id(&state, node, invocation.key.as_deref())?;
     let rows: Vec<_> = state
-        .nodes
+        .nodes()
         .iter()
         .filter(|row| row.node.get() == node)
         .cloned()
@@ -1046,7 +1046,7 @@ fn read_node_history(invocation: &Invocation, graph: &Graph, node: Option<u64>) 
         return Err(read_fail(&state, "node", node));
     }
     let kinds: Vec<_> = state
-        .node_kinds
+        .node_kinds()
         .iter()
         .filter(|row| row.node.get() == node)
         .cloned()
@@ -1133,7 +1133,7 @@ fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
 fn read_edge_history(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let rows: Vec<_> = state
-        .edges
+        .edges()
         .iter()
         .filter(|row| row.edge.get() == edge)
         .cloned()
@@ -1200,7 +1200,7 @@ fn read_claim(invocation: &Invocation, graph: &Graph, claim: u64) -> CliResult<(
 fn read_claim_history(invocation: &Invocation, graph: &Graph, claim: u64) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let rows: Vec<_> = state
-        .claims
+        .claims()
         .iter()
         .filter(|row| row.claim.get() == claim)
         .cloned()

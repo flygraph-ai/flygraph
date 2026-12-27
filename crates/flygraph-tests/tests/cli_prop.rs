@@ -1774,37 +1774,65 @@ proptest! {
         let store = temp.store();
         prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
         prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "depends"]).status.code(), Some(0));
+        let before = oracle_state(&store).last_id();
         let mut body = String::from("[");
+        body.push_str(
+            "{\"time\":20,\"op\":\"createNode\",\"key\":\"k0\",\"kind\":\"task\",\"value\":\"v0\"}",
+        );
+        body.push_str(
+            ",{\"time\":21,\"op\":\"setNodeKind\",\"nodeOp\":0,\"kind\":\"task\",\"value\":\"v0b\"}",
+        );
+        body.push_str(
+            ",{\"time\":22,\"op\":\"createNode\",\"key\":\"k1\",\"kind\":\"task\",\"value\":\"v1\"}",
+        );
+        body.push_str(
+            ",{\"time\":23,\"op\":\"createEdge\",\"srcOp\":0,\"dstOp\":2,\"kind\":\"depends\"}",
+        );
+        body.push_str(
+            ",{\"time\":24,\"op\":\"acquireClaim\",\"nodeOp\":0,\"holder\":\"h\",\"expiresAt\":80}",
+        );
         let mut index = 0usize;
         while index < count {
-            if index > 0 {
-                body.push(',');
-            }
-            let time = 20 + index as i64;
+            let time = 30 + index as i64;
             body.push_str(&format!(
-                "{{\"time\":{time},\"op\":\"createNode\",\"key\":\"k{index}\",\"kind\":\"task\",\"value\":\"v{index}\"}}"
+                ",{{\"time\":{time},\"op\":\"createNode\",\"key\":\"extra{index}\",\"kind\":\"task\",\"value\":\"e{index}\"}}"
             ));
             index += 1;
         }
+        if rewind {
+            body.push_str(",{\"time\":1,\"op\":\"addKind\",\"kind\":\"late\"}");
+        }
         body.push(']');
         let batch = run_stdin(&store, &["batch", "--replay"], &body);
-        prop_assert_eq!(batch.status.code(), Some(0));
-        let state = oracle_state(&store);
-        prop_assert_eq!(oracle::active_nodes(&state).len(), count);
-        for view in oracle::active_nodes(&state) {
-            prop_assert_eq!(
-                ok(&store, &["node", "get", &view.node.to_string()]),
-                json_line(&node_get_json(&view))
-            );
-        }
-        let last = state.last_id();
         if rewind {
-            let bad = "[{\"time\":1,\"op\":\"addKind\",\"kind\":\"late\"}]";
-            let rejected = run_stdin(&store, &["batch", "--replay"], bad);
-            prop_assert_eq!(rejected.status.code(), Some(5));
-            prop_assert!(stderr_text(&rejected).contains("clockRewind"));
-            prop_assert_eq!(oracle_state(&store).last_id(), last);
+            prop_assert_eq!(batch.status.code(), Some(5));
+            prop_assert!(stderr_text(&batch).contains("clockRewind"));
+            prop_assert_eq!(oracle_state(&store).last_id(), before);
+        } else {
+            prop_assert_eq!(batch.status.code(), Some(0));
+            let state = oracle_state(&store);
+            let mut ids = Vec::new();
+            let mut next = before + 1;
+            while next <= state.last_id() {
+                ids.push(next);
+                next += 1;
+            }
+            prop_assert_eq!(stdout_text(&batch), json_line(&batch_json(&ids)));
+            prop_assert_eq!(oracle::active_nodes(&state).len(), 2 + count);
+            for view in oracle::active_nodes(&state) {
+                prop_assert_eq!(
+                    ok(&store, &["node", "get", &view.node.to_string()]),
+                    json_line(&node_get_json(&view))
+                );
+            }
+            let edges = oracle::active_edges(&state);
+            prop_assert_eq!(edges.len(), 1);
+            let claims = oracle::active_claims(&state, 24);
+            prop_assert_eq!(claims.len(), 1);
+            prop_assert_eq!(state.last_id(), before + 5 + count as u64);
         }
+        let last = oracle_state(&store).last_id();
         let stale = run_stdin(
             &store,
             &["batch", "--replay", "--expect-last-id", "1"],

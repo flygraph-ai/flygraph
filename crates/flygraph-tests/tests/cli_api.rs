@@ -7,6 +7,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -839,4 +841,117 @@ fn non_utf8_now_flag_is_usage() {
         OsStr::new("status"),
     ]);
     assert_fail(&output, 2, "invalidInput", "invalidUtf8");
+}
+
+#[test]
+fn empty_dir_flag_is_usage_and_creates_no_files() {
+    let temp = TempDir::new();
+    let output = run_cwd(temp.path(), &["--dir", "", "init", "--now", "5"]);
+    assert_fail(&output, 2, "invalidInput", "emptyDir");
+    if temp.path().join("lock").exists() {
+        panic!("created lock");
+    }
+    if temp.path().join("log").exists() {
+        panic!("created log");
+    }
+    let names = match fs::read_dir(temp.path()) {
+        Ok(entries) => entries.count(),
+        Err(_) => panic!("read dir"),
+    };
+    if names != 0 {
+        panic!("created files");
+    }
+}
+
+#[cfg(unix)]
+fn unix_uid() -> u32 {
+    let output = match Command::new("id").arg("-u").output() {
+        Ok(output) => output,
+        Err(_) => panic!("id"),
+    };
+    let text = match String::from_utf8(output.stdout) {
+        Ok(text) => text,
+        Err(_) => panic!("uid utf8"),
+    };
+    match text.trim().parse::<u32>() {
+        Ok(uid) => uid,
+        Err(_) => panic!("uid parse"),
+    }
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    let perms = fs::Permissions::from_mode(mode);
+    if fs::set_permissions(path, perms).is_err() {
+        panic!("chmod");
+    }
+}
+
+#[cfg(unix)]
+struct RestoreMode {
+    path: PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl Drop for RestoreMode {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_store_dir_is_storage_on_read() {
+    if unix_uid() == 0 {
+        return;
+    }
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    set_mode(&store, 0o000);
+    let _restore = RestoreMode {
+        path: store.clone(),
+        mode: 0o755,
+    };
+    if fs::read_dir(&store).is_ok() {
+        return;
+    }
+    let output = run(&store, &["status"]);
+    assert_fail(&output, 6, "storage", "io");
+}
+
+#[test]
+fn missing_lock_fails_read_and_is_recreated_on_write() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let lock = store.join("lock");
+    if fs::remove_file(&lock).is_err() {
+        panic!("remove lock");
+    }
+    let output = run(&store, &["status"]);
+    assert_fail(&output, 6, "storage", "io");
+    if lock.exists() {
+        panic!("read created lock");
+    }
+    assert_ok(&run(&store, &["vocab", "add", "person"]));
+    if !lock.is_file() {
+        panic!("write missing lock");
+    }
+}
+
+#[test]
+fn missing_lock_is_recreated_on_init() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let lock = store.join("lock");
+    if fs::remove_file(&lock).is_err() {
+        panic!("remove lock");
+    }
+    assert_ok(&run(&store, &["init"]));
+    if !lock.is_file() {
+        panic!("init missing lock");
+    }
 }

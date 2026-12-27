@@ -8,7 +8,8 @@ use flygraph_core::{
     ClaimId, CoreError, EdgeId, EventId, Graph, NodeId, Op, State, active_claims, active_edges,
     active_nodes, effective_time, kinds_of, node_view, ready,
 };
-use std::io::{self, Write};
+use std::fs;
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 
 pub fn main_exit() -> u8 {
@@ -91,10 +92,11 @@ fn check_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
 }
 
 fn require_store(dir: &Path) -> CliResult<()> {
-    if dir.join("log").is_file() {
-        Ok(())
-    } else {
-        Err(Fail::missing_store())
+    match fs::metadata(dir.join("log")) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(Fail::missing_store()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Err(Fail::missing_store()),
+        Err(_) => Err(Fail::from_core(CoreError::Io { op: "open log" })),
     }
 }
 

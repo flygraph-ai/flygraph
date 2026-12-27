@@ -2,7 +2,7 @@ use flygraph_spec::{
     Damage, FrameError, HEADER_LEN, Header, LEGACY_MAGIC, LogEvent, MAX_FRAME_LEN, crc32c,
     encode_frame, encode_header, encode_header_version, log_header,
 };
-use flygraph_store::{Store, StoreError, log_path};
+use flygraph_store::{Store, StoreError, lock_path, log_path};
 use flygraph_tests::oracle::{self, Opened};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -832,4 +832,60 @@ fn poison_child() {
     let store = open_store(&dir);
     assert_eq!(store.frames(), &[vec![genesis()], vec![add_kind()]]);
     drop(store);
+}
+
+fn assert_empty_dir_refused(result: Result<Store, StoreError>) {
+    match result {
+        Err(StoreError::Io { op: "open dir", .. }) => {}
+        Ok(_) => panic!("empty dir open"),
+        Err(_) => panic!("empty dir error"),
+    }
+}
+
+fn cwd_entry_exists(name: &str) -> bool {
+    Path::new(name).exists()
+}
+
+#[test]
+fn empty_dir_path_is_refused_without_creating_files() {
+    let lock_existed = cwd_entry_exists("lock");
+    let log_existed = cwd_entry_exists("log");
+    let empty = Path::new("");
+    assert_empty_dir_refused(Store::open(empty));
+    assert_empty_dir_refused(Store::try_open(empty));
+    assert_empty_dir_refused(Store::open_shared(empty));
+    if cwd_entry_exists("lock") != lock_existed {
+        panic!("created lock");
+    }
+    if cwd_entry_exists("log") != log_existed {
+        panic!("created log");
+    }
+}
+
+#[test]
+fn shared_open_refuses_missing_lock_without_creating_it() {
+    let dir = temp_dir();
+    {
+        let mut store = open_store(&dir);
+        append(&mut store, &[genesis()]);
+    }
+    if fs::remove_file(lock_path(&dir)).is_err() {
+        panic!("remove lock");
+    }
+    match Store::open_shared(&dir) {
+        Err(StoreError::Io {
+            op: "open lock", ..
+        }) => {}
+        Ok(_) => panic!("shared missing lock"),
+        Err(_) => panic!("shared lock error"),
+    }
+    if lock_path(&dir).exists() {
+        panic!("shared created lock");
+    }
+    let store = open_store(&dir);
+    drop(store);
+    if !lock_path(&dir).is_file() {
+        panic!("write missing lock");
+    }
+    cleanup(&dir);
 }

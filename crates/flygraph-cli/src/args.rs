@@ -150,7 +150,11 @@ fn take_flag(args: &[String], index: usize, token: &str, parsed: &mut Parsed) ->
 }
 
 fn take_dir(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
-    parsed.dir = Some(PathBuf::from(need_value(args, index, "--dir")?));
+    let value = need_value(args, index, "--dir")?;
+    if value.is_empty() {
+        return Err(Fail::usage("emptyDir", "--dir"));
+    }
+    parsed.dir = Some(PathBuf::from(value));
     Ok(index + 2)
 }
 

@@ -86,7 +86,9 @@ Use `--limit N`, `--tail N`, and `--ids-only` on `edge list`.
 
 When `--limit` or `--tail` is active on `edge list`, JSON includes `total` and `truncated`.
 
-When `event list --limit N` is active, JSON includes `total` and `truncated`.
+Use `--limit N` and `--tail N` on `event list`.
+
+When `--limit` or `--tail` is active on `event list`, JSON includes `total` and `truncated`.
 
 ## Exit codes
 

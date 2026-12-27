@@ -224,9 +224,6 @@ fn check_window_flags(invocation: &Invocation, command: &Command) -> CliResult<(
     if invocation.tail.is_some() && !allows_window(command) {
         return Err(unexpected(command, "--tail"));
     }
-    if invocation.tail.is_some() && matches!(command, Command::EventList) {
-        return Err(unexpected(command, "--tail"));
-    }
     if invocation.ids_only && !allows_window(command) {
         return Err(unexpected(command, "--ids-only"));
     }
@@ -870,10 +867,6 @@ fn window_items<T>(
     (items, None, None)
 }
 
-fn window_limit<T>(items: Vec<T>, limit: Option<usize>) -> (Vec<T>, Option<u64>, Option<bool>) {
-    window_items(items, limit, None)
-}
-
 fn write_nodes(
     invocation: &Invocation,
     nodes: &[NodeView],
@@ -1228,7 +1221,7 @@ fn filter_events(invocation: &Invocation, graph: &Graph) -> Vec<LogEvent> {
 
 fn read_events(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let events = filter_events(invocation, graph);
-    let (events, total, truncated) = window_limit(events, invocation.limit);
+    let (events, total, truncated) = window_items(events, invocation.limit, invocation.tail);
     let meta = ListMeta {
         total,
         truncated,

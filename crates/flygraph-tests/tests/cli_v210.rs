@@ -1,0 +1,424 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new() -> Self {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("flygraph-cli-v210-{}-{}", std::process::id(), id));
+        let _ = fs::remove_dir_all(&path);
+        if fs::create_dir_all(&path).is_err() {
+            panic!("temp dir");
+        }
+        Self { path }
+    }
+
+    fn store(&self) -> PathBuf {
+        self.path.join("store")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn bin_name() -> &'static str {
+    if cfg!(windows) {
+        "flygraph.exe"
+    } else {
+        "flygraph"
+    }
+}
+
+fn flygraph_bin() -> PathBuf {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(resolve_bin).clone()
+}
+
+fn resolve_bin() -> PathBuf {
+    let candidate = locate_bin();
+    if candidate.is_file() {
+        return candidate;
+    }
+    build_bin();
+    locate_bin()
+}
+
+fn locate_bin() -> PathBuf {
+    if let Some(path) = option_env!("CARGO_BIN_EXE_flygraph") {
+        let candidate = PathBuf::from(path);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Ok(mut dir) = std::env::current_exe() {
+        while dir.pop() {
+            let candidate = dir.join(bin_name());
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    let mut fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    fallback.pop();
+    fallback.pop();
+    fallback.push("target");
+    fallback.push("debug");
+    fallback.push(bin_name());
+    fallback
+}
+
+fn build_bin() {
+    let cargo = match std::env::var("CARGO") {
+        Ok(path) => path,
+        Err(_) => String::from("cargo"),
+    };
+    let status = Command::new(cargo)
+        .args(["build", "-p", "flygraph-cli", "--locked"])
+        .status();
+    match status {
+        Ok(code) if code.success() => {}
+        _ => panic!("build flygraph-cli"),
+    }
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(flygraph_bin());
+    command.arg("--dir").arg(dir);
+    command.args(args);
+    command.env("FLYGRAPH_NOW", "10");
+    match command.output() {
+        Ok(output) => output,
+        Err(_) => panic!("spawn"),
+    }
+}
+
+fn run_stdin(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
+    let mut command = Command::new(flygraph_bin());
+    command.arg("--dir").arg(dir);
+    command.args(args);
+    command.env("FLYGRAPH_NOW", "10");
+    command.stdin(Stdio::piped());
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => panic!("spawn"),
+    };
+    if let Some(mut pipe) = child.stdin.take()
+        && pipe.write_all(stdin).is_err()
+    {
+        panic!("stdin");
+    }
+    match child.wait_with_output() {
+        Ok(output) => output,
+        Err(_) => panic!("wait"),
+    }
+}
+
+fn stdout_text(output: &Output) -> String {
+    match String::from_utf8(output.stdout.clone()) {
+        Ok(text) => text,
+        Err(_) => panic!("stdout"),
+    }
+}
+
+fn stderr_text(output: &Output) -> String {
+    match String::from_utf8(output.stderr.clone()) {
+        Ok(text) => text,
+        Err(_) => panic!("stderr"),
+    }
+}
+
+fn exit_code(output: &Output) -> i32 {
+    match output.status.code() {
+        Some(code) => code,
+        None => panic!("exit"),
+    }
+}
+
+fn assert_ok(output: &Output) {
+    if exit_code(output) != 0 {
+        panic!("ok {} {}", stdout_text(output), stderr_text(output));
+    }
+}
+
+fn assert_fail(output: &Output, exit: i32, code: &str) {
+    assert_eq!(exit_code(output), exit);
+    if !stderr_text(output).contains(&format!("\"code\":\"{code}\"")) {
+        panic!("code {}", stderr_text(output));
+    }
+}
+
+fn json_id(output: &Output) -> u64 {
+    assert_ok(output);
+    let text = stdout_text(output);
+    let key = "\"id\":";
+    let start = match text.find(key) {
+        Some(index) => index + key.len(),
+        None => panic!("id {text}"),
+    };
+    let rest = &text[start..];
+    let end = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    match rest[..end].parse::<u64>() {
+        Ok(id) => id,
+        Err(_) => panic!("id parse {text}"),
+    }
+}
+
+fn seed(dir: &Path) {
+    assert_ok(&run(dir, &["init"]));
+    assert_ok(&run(dir, &["vocab", "add", "task"]));
+    assert_ok(&run(dir, &["vocab", "add", "title"]));
+    assert_ok(&run(dir, &["vocab", "add", "depends"]));
+}
+
+#[test]
+fn issue_57_key_and_batch_op_avoid_predicted_id_race() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed(store.as_path());
+    for _ in 0..3 {
+        assert_ok(&run(store.as_path(), &["node", "create", "--kind", "task"]));
+    }
+    let other = json_id(&run(
+        store.as_path(),
+        &["node", "create", "--key", "other", "--kind", "task"],
+    ));
+    let raced = run_stdin(
+        store.as_path(),
+        &["batch"],
+        br#"[{"op":"createNode","key":"mine","kind":"task","value":null},{"op":"setNodeKind","nodeKey":"mine","kind":"title","value":"title meant for mine"},{"op":"setNodeKind","nodeOp":0,"kind":"task","value":"again"}]"#,
+    );
+    assert_ok(&raced);
+    let mine = run(store.as_path(), &["node", "get", "--key", "mine"]);
+    assert_ok(&mine);
+    let mine_text = stdout_text(&mine);
+    if !mine_text.contains("title meant for mine") {
+        panic!("mine {mine_text}");
+    }
+    let other_got = run(store.as_path(), &["node", "get", &other.to_string()]);
+    assert_ok(&other_got);
+    if stdout_text(&other_got).contains("title meant for mine") {
+        panic!("retarget {}", stdout_text(&other_got));
+    }
+    let stale = run_stdin(
+        store.as_path(),
+        &["batch", "--expect-last-id", "1"],
+        br#"[{"op":"createNode","key":"late","kind":"task","value":null}]"#,
+    );
+    assert_fail(&stale, 4, "expectLastId");
+    let stale_err = stderr_text(&stale);
+    if !stale_err.contains("\"expectedLastId\":1") || !stale_err.contains("\"lastId\":") {
+        panic!("expect last id {stale_err}");
+    }
+}
+
+#[test]
+fn issue_57_batch_ref_parse_errors_are_structured() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed(store.as_path());
+    let exclusive = run_stdin(
+        store.as_path(),
+        &["batch"],
+        br#"[{"op":"setNodeKind","node":7,"nodeKey":"k2","kind":"title","value":null}]"#,
+    );
+    assert_fail(&exclusive, 2, "batch");
+    let exclusive_err = stderr_text(&exclusive);
+    if !exclusive_err.contains("\"opIndex\":0")
+        || !exclusive_err.contains("\"reason\":\"exclusiveField\"")
+        || !exclusive_err.contains("\"validOps\":")
+    {
+        panic!("exclusive {exclusive_err}");
+    }
+    let missing = run_stdin(store.as_path(), &["batch"], br#"[{"op":"retireNode"}]"#);
+    assert_fail(&missing, 2, "batch");
+    let missing_err = stderr_text(&missing);
+    if !missing_err.contains("\"reason\":\"missingField\"") {
+        panic!("missing {missing_err}");
+    }
+    let bad = run_stdin(
+        store.as_path(),
+        &["batch"],
+        br#"[{"op":"createNode","key":"k","kind":"task","value":null},{"op":"setNodeKind","nodeOp":1,"kind":"title","value":null}]"#,
+    );
+    assert_fail(&bad, 2, "batch");
+    let bad_err = stderr_text(&bad);
+    if !bad_err.contains("\"opIndex\":1") || !bad_err.contains("\"reason\":\"batchOpRange\"") {
+        panic!("range {bad_err}");
+    }
+}
+
+#[test]
+fn issue_58_key_flags_write_and_read() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed(store.as_path());
+    let mine = json_id(&run(
+        store.as_path(),
+        &["node", "create", "--key", "mine", "--kind", "task"],
+    ));
+    let other = json_id(&run(
+        store.as_path(),
+        &["node", "create", "--key", "other", "--kind", "task"],
+    ));
+    assert_ok(&run(
+        store.as_path(),
+        &["node", "set-kind", "--key", "mine", "--kind", "title"],
+    ));
+    assert_ok(&run(
+        store.as_path(),
+        &["node", "unset-kind", "--key", "mine", "--kind", "title"],
+    ));
+    assert_ok(&run(
+        store.as_path(),
+        &[
+            "edge",
+            "record",
+            "--src-key",
+            "mine",
+            "--dst-key",
+            "other",
+            "depends",
+        ],
+    ));
+    assert_ok(&run(
+        store.as_path(),
+        &[
+            "claim",
+            "acquire",
+            "--node-key",
+            "mine",
+            "agent-a",
+            "--ttl-ms",
+            "1000",
+        ],
+    ));
+    let listed = run(
+        store.as_path(),
+        &["edge", "list", "--src-key", "mine", "--dst-key", "other"],
+    );
+    assert_ok(&listed);
+    if !stdout_text(&listed).contains(&format!("\"src\":{mine}")) {
+        panic!("edge list {}", stdout_text(&listed));
+    }
+    let claims = run(store.as_path(), &["claim", "list", "--node-key", "mine"]);
+    assert_ok(&claims);
+    if !stdout_text(&claims).contains(&format!("\"node\":{mine}")) {
+        panic!("claim list {}", stdout_text(&claims));
+    }
+    assert_ok(&run(store.as_path(), &["node", "history", "--key", "mine"]));
+    assert_ok(&run(store.as_path(), &["node", "retire", "--key", "other"]));
+    let retired_history = run(store.as_path(), &["node", "history", "--key", "other"]);
+    assert_ok(&retired_history);
+    if !stdout_text(&retired_history).contains(&other.to_string()) {
+        panic!("retired history {}", stdout_text(&retired_history));
+    }
+    let missing = run(
+        store.as_path(),
+        &["node", "set-kind", "--key", "never", "--kind", "title"],
+    );
+    assert_fail(&missing, 3, "notFound");
+    let missing_err = stderr_text(&missing);
+    if missing_err.contains("\"id\":0") || !missing_err.contains("\"key\":\"never\"") {
+        panic!("missing write {missing_err}");
+    }
+    let retired = run(
+        store.as_path(),
+        &["node", "set-kind", "--key", "other", "--kind", "title"],
+    );
+    assert_fail(&retired, 3, "notFound");
+    let retired_err = stderr_text(&retired);
+    if !retired_err.contains("\"actualType\":\"retiredNode\"")
+        || !retired_err.contains(&format!("\"id\":{other}"))
+    {
+        panic!("retired write {retired_err}");
+    }
+    let exclusive = run(
+        store.as_path(),
+        &[
+            "node",
+            "set-kind",
+            &mine.to_string(),
+            "--key",
+            "mine",
+            "--kind",
+            "title",
+        ],
+    );
+    assert_fail(&exclusive, 2, "exclusiveFlag");
+    let arity = run(store.as_path(), &["node", "set-kind", "--limit", "1"]);
+    assert_fail(&arity, 2, "unexpectedFlag");
+}
+
+#[test]
+fn concurrent_batch_key_refs_do_not_retarget() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed(store.as_path());
+    let store_path = store.clone();
+    let mut joins = Vec::new();
+    for index in 0..4 {
+        let dir = store_path.clone();
+        joins.push(thread::spawn(move || {
+            let key = format!("w{index}");
+            let body = format!(
+                "[{{\"op\":\"createNode\",\"key\":\"{key}\",\"kind\":\"task\",\"value\":null}},{{\"op\":\"setNodeKind\",\"nodeKey\":\"{key}\",\"kind\":\"title\",\"value\":\"{key}\"}},{{\"op\":\"setNodeKind\",\"nodeOp\":0,\"kind\":\"task\",\"value\":\"{key}\"}}]"
+            );
+            let output = run_stdin(
+                dir.as_path(),
+                &["--wait", "5000", "batch"],
+                body.as_bytes(),
+            );
+            (key, output)
+        }));
+    }
+    for join in joins {
+        let (key, output) = match join.join() {
+            Ok(pair) => pair,
+            Err(_) => panic!("join"),
+        };
+        assert_ok(&output);
+        let got = run(store.as_path(), &["node", "get", "--key", &key]);
+        assert_ok(&got);
+        let text = stdout_text(&got);
+        if !text.contains(&format!("\"value\":\"{key}\"")) {
+            panic!("cross node {key} {text}");
+        }
+    }
+}
+
+#[test]
+fn batch_parse_error_op_index_notes() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed(store.as_path());
+    let bare = run_stdin(store.as_path(), &["batch"], b"not json\n");
+    assert_fail(&bare, 2, "batch");
+    let bare_err = stderr_text(&bare);
+    if !bare_err.contains("\"opIndex\":0") {
+        panic!("bare ndjson {bare_err}");
+    }
+    let truncated = run_stdin(store.as_path(), &["batch"], b"[{\"op\":\"addKind\"");
+    assert_fail(&truncated, 2, "batch");
+    let truncated_err = stderr_text(&truncated);
+    if truncated_err.contains("\"opIndex\":") {
+        panic!("truncated array {truncated_err}");
+    }
+}

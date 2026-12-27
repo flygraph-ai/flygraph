@@ -6,8 +6,9 @@ use crate::observe::{
     event_of, key_lookup, kinds_of, list_edges, list_nodes, node_by_key, node_view, nodes_by_value,
     nodes_filtered, observe, ready, ready_filtered, unclaimed_filtered, unknown_kinds,
 };
-use crate::replay::{effective_time, genesis_event, replay, write_event};
+use crate::replay::{effective_time, genesis_event, replay};
 use crate::state::{ClaimRow, Event, State, genesis};
+use crate::write::{WriteOp, apply_write_ops, write_ops_from_ops};
 use flygraph_spec::{ClaimId, EdgeId, EventId, LogEvent, NodeId, Op, Reject};
 use flygraph_store::Store;
 use std::path::Path;
@@ -148,6 +149,29 @@ impl Graph {
     }
 
     pub fn write_batch_at(&mut self, ops: &[Op], now: i64) -> Result<Vec<EventId>, CoreError> {
+        self.write_batch_ref_at(&write_ops_from_ops(ops), now, None)
+    }
+
+    pub fn write_batch_ref(&mut self, ops: &[WriteOp]) -> Result<Vec<EventId>, CoreError> {
+        let now = self.clock.now_ms();
+        self.write_batch_ref_at(ops, now, None)
+    }
+
+    pub fn write_batch_ref_expect(
+        &mut self,
+        ops: &[WriteOp],
+        expect_last_id: Option<u64>,
+    ) -> Result<Vec<EventId>, CoreError> {
+        let now = self.clock.now_ms();
+        self.write_batch_ref_at(ops, now, expect_last_id)
+    }
+
+    pub fn write_batch_ref_at(
+        &mut self,
+        ops: &[WriteOp],
+        now: i64,
+        expect_last_id: Option<u64>,
+    ) -> Result<Vec<EventId>, CoreError> {
         if !self.writable {
             return Err(CoreError::ReadOnly);
         }
@@ -166,7 +190,7 @@ impl Graph {
                 });
             }
         };
-        let (events, ids, next) = apply_batch_ops(&state, now, ops)?;
+        let (events, ids, next) = apply_write_ops(&state, now, ops, expect_last_id)?;
         self.store.append(&events).map_err(map_store)?;
         self.state = Some(next);
         Ok(ids)
@@ -447,24 +471,6 @@ impl Graph {
             None => Ok(()),
         }
     }
-}
-
-fn apply_batch_ops(
-    state: &State,
-    now: i64,
-    ops: &[Op],
-) -> Result<(Vec<LogEvent>, Vec<EventId>, State), CoreError> {
-    let mut current = state.clone();
-    let mut events = Vec::new();
-    let mut ids = Vec::new();
-    for (index, op) in ops.iter().enumerate() {
-        let (event, next) = write_event(&current, now, op)
-            .map_err(|reject| CoreError::BatchRejected { index, reject })?;
-        ids.push(EventId::new(event.seq));
-        events.push(event);
-        current = next;
-    }
-    Ok((events, ids, current))
 }
 
 pub fn reject_of(error: &CoreError) -> Option<Reject> {

@@ -7,6 +7,7 @@ mod observe;
 mod replay;
 mod rules;
 mod state;
+mod write;
 
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use error::{Category, CoreError, reject_category};
@@ -36,3 +37,4 @@ pub use state::{
     ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, Event, KindAction, KindRow, NodeAction,
     NodeKindAction, NodeKindRow, NodeRow, State, genesis,
 };
+pub use write::{NodeRef, WriteOp};

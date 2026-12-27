@@ -60,6 +60,18 @@ Use `--now` to set the clock in Unix milliseconds.
 
 Use `--as-of` to read a past event id.
 
+Use `--key KEY` to name a live node on `node set-kind`, `node unset-kind`, `node retire`, and `node history`.
+
+Use `--src-key KEY` and `--dst-key KEY` on `edge record` and `edge list`.
+
+Use `--node-key KEY` on `claim acquire` and `claim list`.
+
+A batch op can name a node with `nodeKey`, `srcKey`, or `dstKey`.
+
+A batch op can name a node created earlier in the same batch with `nodeOp`, `srcOp`, or `dstOp`.
+
+Use `batch --expect-last-id N` to refuse the batch when the last event id is not `N`.
+
 ## Exit codes
 
 | Code | Meaning |

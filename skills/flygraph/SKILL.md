@@ -192,7 +192,7 @@ The program writes `node`, `key`, and `kinds`. Each kinds item has `kind` and `v
 
 A missing `--key` returns exit code 3. The error object writes `"kind":"key"` and the requested key. The error object does not write `"id":0`. A retired key returns the key, the retired node id, and `"actualType":"retiredNode"`.
 
-`--key` is valid on `node create`, `node get`, and `node list`. `--key` on `node set-kind`, `node unset-kind`, `node retire`, `node history`, `edge record`, or `claim acquire` returns `unexpectedFlag`.
+`--key` is valid on `node create`, `node get`, `node list`, `node set-kind`, `node unset-kind`, `node retire`, and `node history`. `--key KEY` on a write or history command names the node in place of the positional id. `--key` and a positional id together are `exclusiveFlag`. `node history --key KEY` reads a live key or a retired key. A missing key returns exit code 3 without `"id":0`. A retired key on a write returns the retired node id and `"actualType":"retiredNode"`. `--src-key KEY` and `--dst-key KEY` name edge endpoints. `--node-key KEY` names a claim node. `--key` on `edge record` or `claim acquire` returns `unexpectedFlag`.
 
 List live nodes:
 
@@ -214,6 +214,7 @@ flygraph --now 1000 node list --value write-spec --value-kind task
 
 ```
 flygraph --now 1000 node set-kind 8 --kind task --value write-spec-v2
+flygraph --now 1000 node set-kind --key q1 --kind answered
 flygraph --now 1000 node set-kind 8 --kind answered
 flygraph --now 1000 node set-kind 8 --kind task=write-spec-v2
 ```
@@ -230,6 +231,7 @@ Read stored rows for one node:
 
 ```
 flygraph --now 1000 node history 8
+flygraph --now 1000 node history --key q1
 ```
 
 ## Edges
@@ -238,6 +240,7 @@ Record a typed edge from `src` to `dst`:
 
 ```
 flygraph --now 1000 edge record 8 7 depends
+flygraph --now 1000 edge record --src-key q1 7 depends
 ```
 
 A new edge id is the event id of the record command. The `src` node depends on the `dst` node when the kind marks a blocker. Use the same `src` to `dst` direction when one task depends on another task.
@@ -254,6 +257,7 @@ List live edges with two live endpoints:
 flygraph --now 1000 edge list
 flygraph --now 1000 edge list --kind depends
 flygraph --now 1000 edge list --src 8 --dst 7
+flygraph --now 1000 edge list --src-key q1
 ```
 
 Repeat `--kind` on `edge list` to keep more than one kind. `--src` and `--dst` keep matching endpoints. `--strict` on `edge list` fails when a filter kind is unknown.
@@ -290,6 +294,7 @@ Acquire a lease with exactly one of `--expires-at MS` or `--ttl-ms MS`. `--expir
 
 ```
 flygraph --now 1000 claim acquire 8 agent-a --expires-at 5000
+flygraph --now 1000 claim acquire --node-key q1 agent-a --ttl-ms 1000
 ```
 
 The program writes `{"ok":true,"id":N}`. That `id` is the claim id.
@@ -299,6 +304,7 @@ List active leases:
 ```
 flygraph --now 1000 claim list
 flygraph --now 1000 claim list --node 8
+flygraph --now 1000 claim list --node-key q1
 ```
 
 Each claim has `eventId`, `claim`, `node`, `holder`, `status`, and `expiresAt`.
@@ -326,24 +332,24 @@ Write many ops as one frame:
 flygraph --now 1000 batch
 ```
 
-Send a JSON array or one JSON object per line on stdin. Each object needs `"op"` and the fields of that op. `batch` rejects an unknown field. `batch` decodes a UTF-16 surrogate-pair escape. Batch ops take integer ids only. A `node create` with `N` kinds is `N` ops and uses `N` ids.
+Send a JSON array or one JSON object per line on stdin. Each object needs `"op"` and the fields of that op. `batch` rejects an unknown field. `batch` decodes a UTF-16 surrogate-pair escape. A batch op can name a node by integer id, by `nodeKey` / `srcKey` / `dstKey`, or by `nodeOp` / `srcOp` / `dstOp` of an earlier `createNode` in the same batch. Those fields are mutually exclusive. The program resolves those references while it holds the write lock. Pass `--expect-last-id N` to refuse the batch with exit code 4 when the last event id is not `N`. A `node create` with `N` kinds is `N` ops and uses `N` ids.
 
 | CLI command | `op` | Fields |
 |---|---|---|
 | `vocab add` | `addKind` | `kind` |
 | `vocab retire` | `retireKind` | `kind` |
 | `node create` | `createNode` | `key`, `kind`, `value` |
-| `node set-kind` | `setNodeKind` | `node`, `kind`, `value` |
-| `node unset-kind` | `unsetNodeKind` | `node`, `kind` |
-| `node retire` | `retireNode` | `node` |
-| `edge record` | `createEdge` | `src`, `dst`, `kind` |
+| `node set-kind` | `setNodeKind` | `node` or `nodeKey` or `nodeOp`, `kind`, `value` |
+| `node unset-kind` | `unsetNodeKind` | `node` or `nodeKey` or `nodeOp`, `kind` |
+| `node retire` | `retireNode` | `node` or `nodeKey` or `nodeOp` |
+| `edge record` | `createEdge` | `src` or `srcKey` or `srcOp`, `dst` or `dstKey` or `dstOp`, `kind` |
 | `edge label` | `labelEdge` | `edge`, `kind` |
 | `edge retire` | `retireEdge` | `edge` |
-| `claim acquire` | `acquireClaim` | `node`, `holder`, `expiresAt` |
+| `claim acquire` | `acquireClaim` | `node` or `nodeKey` or `nodeOp`, `holder`, `expiresAt` |
 | `claim transfer` | `transferClaim` | `claim`, `holder`, `expiresAt` |
 | `claim retire` | `retireClaim` | `claim` |
 
-If a batch op is rejected, the error object writes `opIndex`. If a batch parse fails, the error object writes `reason`. The error object writes `opIndex` and `field` when known. Empty stdin, a JSON syntax error on a whole array, and `[]` omit `opIndex` and `field`. `reason` is `unknownOp`, `unknownField`, `missingField`, `badType`, `json`, or `empty`. If `reason` is `unknownOp`, the error object writes `validOps`.
+If a batch op is rejected, the error object writes `opIndex`. If a batch parse fails, the error object writes `reason`. The error object writes `opIndex` and `field` when known. Empty stdin, a JSON syntax error on a whole array, a truncated `[...]` array, and `[]` omit `opIndex` and `field`. A bare non-JSON NDJSON line reports `opIndex` `0` when it is the first parsed op. `reason` is `unknownOp`, `unknownField`, `missingField`, `exclusiveField`, `badType`, `batchOpRange`, `batchOpKind`, `json`, or `empty`. If `reason` is `unknownOp`, or a node reference is missing, exclusive, or invalid, the error object writes `validOps`.
 
 Use `--as-of ID` to read the state after event `ID`:
 
@@ -378,7 +384,7 @@ flygraph help --format text
 | 0 | The command succeeds. |
 | 2 | The command line is not valid. Codes include `unexpectedArg`, `unexpectedFlag`, and `legacyStore`. |
 | 3 | The store or the id is not found. An id lookup writes `code` as `notFound`. A write reject can write `nodeUnknown`, `endpointUnknown`, `claimUnknown`, or `claimNodeUnknown`. Match on `category` or `exit`. `--strict` also uses this code when a filter kind is unknown. |
-| 4 | A conflict occurs. Codes include `locked`, `nodeHeld`, `claimExpired`, `keyExists`, and `edgeExists`. |
+| 4 | A conflict occurs. Codes include `locked`, `nodeHeld`, `claimExpired`, `keyExists`, `edgeExists`, and `expectLastId`. |
 | 5 | An invariant fails. Codes include `emptyKind`, `emptyKey`, `keyWasRetired`, `kindInactive`, and `nodeKindNotPresent`. |
 | 6 | A storage fault occurs. Codes include `badVersion`. |
 
@@ -409,10 +415,10 @@ Read the live claim id from `claim list`. Retire that claim id. Mark the node fi
 1. Create the store with `flygraph init`.
 2. Add each kind with `vocab add`.
 3. Create nodes with `node create`. Pass `--key` for a stable caller key. Repeat `--kind` for more than one kind.
-4. Record a typed edge at once when a node refers to another node. Keep related ids on that edge.
+4. Record a typed edge at once when a node refers to another node. Keep related ids on that edge. Pass `--src-key` and `--dst-key` when the caller knows keys.
 5. Read work with `node ready --depends-on KIND`. Bare `node ready` treats every active edge kind as a blocker. Pass `--done-kind KIND` when a live finished node must unblock dependants. Pass `--strict` to fail on an unknown filter kind.
-6. Acquire a claim with `claim acquire NODE HOLDER` and exactly one of `--expires-at MS` or `--ttl-ms MS`. Pass `--wait MS` when another writer may hold the lock.
-7. Change one node kind with `node set-kind`. Remove one kind with `node unset-kind`.
+6. Acquire a claim with `claim acquire NODE HOLDER` or `claim acquire --node-key KEY HOLDER` and exactly one of `--expires-at MS` or `--ttl-ms MS`. Pass `--wait MS` when another writer may hold the lock.
+7. Change one node kind with `node set-kind`. Pass `--key KEY` when the caller knows the key. Remove one kind with `node unset-kind`.
 8. Read the claim id with `claim list --node NODE`.
 9. Retire the claim with `claim retire CLAIM`.
 10. Mark finished work with a done kind, or retire the node with `node retire NODE` when the node must leave the live set.

@@ -1,17 +1,18 @@
 use crate::args::{
     Command, Format, Invocation, allows_after, allows_all_of, allows_claim_node, allows_depends_on,
-    allows_done_kind, allows_exclude_kind, allows_key, allows_kind, allows_src_dst, allows_strict,
-    allows_ttl_ms, allows_value, allows_value_file, allows_value_kind, allows_window,
-    command_flags, help_for, is_write, needs_expires, parse,
+    allows_done_kind, allows_dst_key, allows_exclude_kind, allows_expect_last_id, allows_key,
+    allows_kind, allows_node_key, allows_src_dst, allows_src_key, allows_strict, allows_ttl_ms,
+    allows_value, allows_value_file, allows_value_kind, allows_window, command_flags, help_for,
+    is_write, needs_expires, parse, require_command_args,
 };
 use crate::batch::parse_batch;
 use crate::clock::CliClock;
 use crate::emit::{self, ListMeta};
 use crate::fail::{CliResult, Fail, io_fail};
 use flygraph_core::{
-    ClaimId, CoreError, EdgeId, EntityType, EventId, Graph, KeyLookup, NodeId, NodeView, Op, State,
-    claims_filtered, edges_filtered, effective_time, entity_type, key_lookup, kinds_of, node_view,
-    nodes_filtered, ready_filtered, unclaimed_filtered, unknown_kinds,
+    ClaimId, CoreError, EdgeId, EntityType, EventId, Graph, KeyLookup, NodeId, NodeRef, NodeView,
+    State, WriteOp, claims_filtered, edges_filtered, effective_time, entity_type, key_lookup,
+    kinds_of, node_view, nodes_filtered, ready_filtered, unclaimed_filtered, unknown_kinds,
 };
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
@@ -70,6 +71,7 @@ fn execute(invocation: &Invocation) -> CliResult<()> {
         None => return Err(Fail::usage("missingCommand", "command")),
     };
     check_flags(invocation, command)?;
+    require_command_args(invocation, command)?;
     let clock =
         CliClock::from_flag(invocation.now).map_err(|_| Fail::usage("now", "FLYGRAPH_NOW"))?;
     if matches!(command, Command::Init) {
@@ -89,6 +91,7 @@ fn check_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
     }
     check_value_flags(invocation, command)?;
     check_lookup_flags(invocation, command)?;
+    check_key_flags(invocation, command)?;
     check_expiry_flags(invocation, command)?;
     check_filter_flags(invocation, command)?;
     check_window_flags(invocation, command)
@@ -125,6 +128,9 @@ fn check_lookup_flags(invocation: &Invocation, command: &Command) -> CliResult<(
     if invocation.node.is_some() && !allows_claim_node(command) {
         return Err(unexpected(command, "--node"));
     }
+    if invocation.expect_last_id.is_some() && !allows_expect_last_id(command) {
+        return Err(unexpected(command, "--expect-last-id"));
+    }
     if invocation.after.is_some() && !allows_after(command) {
         return Err(unexpected(command, "--after"));
     }
@@ -133,6 +139,28 @@ fn check_lookup_flags(invocation: &Invocation, command: &Command) -> CliResult<(
     }
     if invocation.value_kind.is_some() && invocation.value.is_none() {
         return Err(Fail::usage_flags("missingFlag", "--value", &["--value"]));
+    }
+    Ok(())
+}
+
+fn check_key_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
+    if invocation.src_key.is_some() && !allows_src_key(command) {
+        return Err(unexpected(command, "--src-key"));
+    }
+    if invocation.dst_key.is_some() && !allows_dst_key(command) {
+        return Err(unexpected(command, "--dst-key"));
+    }
+    if invocation.node_key.is_some() && !allows_node_key(command) {
+        return Err(unexpected(command, "--node-key"));
+    }
+    if invocation.src.is_some() && invocation.src_key.is_some() {
+        return Err(Fail::usage("exclusiveFlag", "--src --src-key"));
+    }
+    if invocation.dst.is_some() && invocation.dst_key.is_some() {
+        return Err(Fail::usage("exclusiveFlag", "--dst --dst-key"));
+    }
+    if invocation.node.is_some() && invocation.node_key.is_some() {
+        return Err(Fail::usage("exclusiveFlag", "--node --node-key"));
     }
     Ok(())
 }
@@ -266,7 +294,7 @@ fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> Cli
         return run_batch(invocation, &mut graph);
     }
     let ops = write_ops(command, invocation, &graph)?;
-    let ids = match graph.write_batch(&ops) {
+    let ids = match graph.write_batch_ref(&ops) {
         Ok(ids) => ids,
         Err(error) => return Err(write_fail(&graph, command, single_write_error(error))),
     };
@@ -280,7 +308,7 @@ fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> Cli
 fn run_batch(invocation: &Invocation, graph: &mut Graph) -> CliResult<()> {
     let text = read_stdin()?;
     let ops = parse_batch(&text)?;
-    let ids = match graph.write_batch(&ops) {
+    let ids = match graph.write_batch_ref_expect(&ops, invocation.expect_last_id) {
         Ok(ids) => ids,
         Err(error) => return Err(batch_write_fail(error)),
     };
@@ -295,6 +323,12 @@ fn run_batch(invocation: &Invocation, graph: &mut Graph) -> CliResult<()> {
 fn single_write_error(error: CoreError) -> CoreError {
     match error {
         CoreError::BatchRejected { reject, .. } => CoreError::Rejected(reject),
+        CoreError::KeyMissing { key, .. } => CoreError::KeyMissing { key, index: None },
+        CoreError::KeyRetired { key, id, .. } => CoreError::KeyRetired {
+            key,
+            id,
+            index: None,
+        },
         other => other,
     }
 }
@@ -323,11 +357,16 @@ fn write_lookup_id(state: Option<&State>, command: &Command, fail: &Fail) -> Opt
         Command::NodeSetKind { node }
         | Command::NodeUnsetKind { node }
         | Command::NodeRetire { node }
-        | Command::ClaimAcquire { node, .. } => Some(*node),
-        Command::EdgeLabel { edge, .. } => Some(edge_label_id(state, *edge, &fail.code)),
-        Command::EdgeRetire { edge } => Some(*edge),
-        Command::ClaimTransfer { claim, .. } | Command::ClaimRetire { claim } => Some(*claim),
-        Command::EdgeRecord { src, dst, .. } => Some(bad_endpoint(state, &fail.code, *src, *dst)),
+        | Command::ClaimAcquire { node, .. } => *node,
+        Command::EdgeLabel { edge, .. } => edge.map(|edge| edge_label_id(state, edge, &fail.code)),
+        Command::EdgeRetire { edge } => *edge,
+        Command::ClaimTransfer { claim, .. } | Command::ClaimRetire { claim } => *claim,
+        Command::EdgeRecord { src, dst, .. } => match (*src, *dst) {
+            (Some(src), Some(dst)) => Some(bad_endpoint(state, &fail.code, src, dst)),
+            (Some(src), None) => Some(src),
+            (None, Some(dst)) => Some(dst),
+            (None, None) => None,
+        },
         _ => None,
     }
 }
@@ -406,52 +445,88 @@ fn read_fail(state: &State, kind: &'static str, id: u64) -> Box<Fail> {
     fail
 }
 
-fn write_ops(command: &Command, invocation: &Invocation, graph: &Graph) -> CliResult<Vec<Op>> {
+fn write_ops(command: &Command, invocation: &Invocation, graph: &Graph) -> CliResult<Vec<WriteOp>> {
     match command {
-        Command::VocabAdd { kind } => Ok(vec![Op::AddKind { kind: kind.clone() }]),
-        Command::VocabRetire { kind } => Ok(vec![Op::RetireKind { kind: kind.clone() }]),
-        Command::NodeCreate => create_ops(invocation, graph),
+        Command::VocabAdd { kind } => Ok(vec![WriteOp::AddKind { kind: kind.clone() }]),
+        Command::VocabRetire { kind } => Ok(vec![WriteOp::RetireKind { kind: kind.clone() }]),
+        Command::NodeCreate => create_ops(invocation),
         Command::NodeSetKind { node } => {
             let (kind, inline) = one_kind_pair(invocation)?;
-            Ok(vec![Op::SetNodeKind {
-                node: NodeId::new(*node),
+            Ok(vec![WriteOp::SetNodeKind {
+                node: node_ref(*node, invocation.key.as_deref())?,
                 kind,
                 value: set_kind_value(invocation, inline)?,
             }])
         }
-        Command::NodeUnsetKind { node } => Ok(vec![Op::UnsetNodeKind {
-            node: NodeId::new(*node),
+        Command::NodeUnsetKind { node } => Ok(vec![WriteOp::UnsetNodeKind {
+            node: node_ref(*node, invocation.key.as_deref())?,
             kind: one_kind(invocation)?,
         }]),
-        Command::NodeRetire { node } => Ok(vec![Op::RetireNode {
-            node: NodeId::new(*node),
+        Command::NodeRetire { node } => Ok(vec![WriteOp::RetireNode {
+            node: node_ref(*node, invocation.key.as_deref())?,
         }]),
-        Command::EdgeRecord { src, dst, kind } => Ok(vec![Op::CreateEdge {
-            src: NodeId::new(*src),
-            dst: NodeId::new(*dst),
-            kind: kind.clone(),
+        Command::EdgeRecord { src, dst, kind } => Ok(vec![WriteOp::CreateEdge {
+            src: node_ref(*src, invocation.src_key.as_deref())?,
+            dst: node_ref(*dst, invocation.dst_key.as_deref())?,
+            kind: need_kind(kind)?,
         }]),
-        Command::EdgeLabel { edge, kind } => Ok(vec![Op::LabelEdge {
-            edge: EdgeId::new(*edge),
-            kind: kind.clone(),
+        Command::EdgeLabel { edge, kind } => Ok(vec![WriteOp::LabelEdge {
+            edge: EdgeId::new(need_id(*edge)?),
+            kind: need_kind(kind)?,
         }]),
-        Command::EdgeRetire { edge } => Ok(vec![Op::RetireEdge {
-            edge: EdgeId::new(*edge),
+        Command::EdgeRetire { edge } => Ok(vec![WriteOp::RetireEdge {
+            edge: EdgeId::new(need_id(*edge)?),
         }]),
-        Command::ClaimAcquire { node, holder } => {
-            Ok(vec![claim_acquire(*node, holder, invocation, graph)?])
-        }
-        Command::ClaimTransfer { claim, holder } => {
-            Ok(vec![claim_transfer(*claim, holder, invocation, graph)?])
-        }
-        Command::ClaimRetire { claim } => Ok(vec![Op::RetireClaim {
-            claim: ClaimId::new(*claim),
+        Command::ClaimAcquire { node, holder } => Ok(vec![claim_acquire(
+            node_ref(*node, invocation.node_key.as_deref())?,
+            need_holder(holder)?,
+            invocation,
+            graph,
+        )?]),
+        Command::ClaimTransfer { claim, holder } => Ok(vec![claim_transfer(
+            need_id(*claim)?,
+            need_holder(holder)?,
+            invocation,
+            graph,
+        )?]),
+        Command::ClaimRetire { claim } => Ok(vec![WriteOp::RetireClaim {
+            claim: ClaimId::new(need_id(*claim)?),
         }]),
         _ => Err(Fail::usage("unknownCommand", "write")),
     }
 }
 
-fn create_ops(invocation: &Invocation, graph: &Graph) -> CliResult<Vec<Op>> {
+fn node_ref(id: Option<u64>, key: Option<&str>) -> CliResult<NodeRef> {
+    match (id, key) {
+        (Some(id), None) => Ok(NodeRef::Id(NodeId::new(id))),
+        (None, Some(key)) => Ok(NodeRef::Key(key.to_string())),
+        (Some(_), Some(_)) => Err(Fail::usage("exclusiveFlag", "id --key")),
+        (None, None) => Err(Fail::usage("missingArg", "id")),
+    }
+}
+
+fn need_id(id: Option<u64>) -> CliResult<u64> {
+    match id {
+        Some(id) => Ok(id),
+        None => Err(Fail::usage("missingArg", "id")),
+    }
+}
+
+fn need_kind(kind: &Option<String>) -> CliResult<String> {
+    match kind {
+        Some(kind) => Ok(kind.clone()),
+        None => Err(Fail::usage("missingArg", "kind")),
+    }
+}
+
+fn need_holder(holder: &Option<String>) -> CliResult<&str> {
+    match holder {
+        Some(holder) => Ok(holder.as_str()),
+        None => Err(Fail::usage("missingArg", "holder")),
+    }
+}
+
+fn create_ops(invocation: &Invocation) -> CliResult<Vec<WriteOp>> {
     let kinds = create_kinds(invocation)?;
     let first = match kinds.first() {
         Some(pair) => pair,
@@ -459,15 +534,14 @@ fn create_ops(invocation: &Invocation, graph: &Graph) -> CliResult<Vec<Op>> {
             return Err(Fail::usage_flags("missingFlag", "--kind", &["--kind"]));
         }
     };
-    let node = NodeId::new(graph.last_id().saturating_add(1));
-    let mut ops = vec![Op::CreateNode {
+    let mut ops = vec![WriteOp::CreateNode {
         key: invocation.key.clone(),
         kind: first.0.clone(),
         value: first.1.clone(),
     }];
     for pair in kinds.iter().skip(1) {
-        ops.push(Op::SetNodeKind {
-            node,
+        ops.push(WriteOp::SetNodeKind {
+            node: NodeRef::BatchOp(0),
             kind: pair.0.clone(),
             value: pair.1.clone(),
         });
@@ -563,9 +637,14 @@ fn utf8_text(bytes: Vec<u8>, source: &str) -> CliResult<String> {
     String::from_utf8(bytes).map_err(|_| Fail::usage("invalidUtf8", source))
 }
 
-fn claim_acquire(node: u64, holder: &str, invocation: &Invocation, graph: &Graph) -> CliResult<Op> {
-    Ok(Op::AcquireClaim {
-        node: NodeId::new(node),
+fn claim_acquire(
+    node: NodeRef,
+    holder: &str,
+    invocation: &Invocation,
+    graph: &Graph,
+) -> CliResult<WriteOp> {
+    Ok(WriteOp::AcquireClaim {
+        node,
         holder: holder.to_string(),
         expires_at: resolve_expires(invocation, graph)?,
     })
@@ -576,8 +655,8 @@ fn claim_transfer(
     holder: &str,
     invocation: &Invocation,
     graph: &Graph,
-) -> CliResult<Op> {
-    Ok(Op::TransferClaim {
+) -> CliResult<WriteOp> {
+    Ok(WriteOp::TransferClaim {
         old: ClaimId::new(claim),
         holder: holder.to_string(),
         expires_at: resolve_expires(invocation, graph)?,
@@ -618,14 +697,18 @@ fn run_read(invocation: &Invocation, command: &Command, clock: CliClock) -> CliR
         Command::NodeReady => read_ready(invocation, &graph),
         Command::NodeUnclaimed => read_unclaimed(invocation, &graph),
         Command::NodeHistory { node } => read_node_history(invocation, &graph, *node),
-        Command::EdgeGet { edge } => read_edge(invocation, &graph, *edge),
+        Command::EdgeGet { edge } => read_edge(invocation, &graph, need_read_id(*edge)?),
         Command::EdgeList => read_edges(invocation, &graph),
-        Command::EdgeHistory { edge } => read_edge_history(invocation, &graph, *edge),
-        Command::ClaimGet { claim } => read_claim(invocation, &graph, *claim),
+        Command::EdgeHistory { edge } => {
+            read_edge_history(invocation, &graph, need_read_id(*edge)?)
+        }
+        Command::ClaimGet { claim } => read_claim(invocation, &graph, need_read_id(*claim)?),
         Command::ClaimList => read_claims(invocation, &graph),
-        Command::ClaimHistory { claim } => read_claim_history(invocation, &graph, *claim),
+        Command::ClaimHistory { claim } => {
+            read_claim_history(invocation, &graph, need_read_id(*claim)?)
+        }
         Command::EventList => read_events(invocation, &graph),
-        Command::Entity { id } => read_entity(invocation, &graph, *id),
+        Command::Entity { id } => read_entity(invocation, &graph, need_read_id(*id)?),
         Command::UnknownKinds => read_unknown_cmd(invocation, &graph),
         _ => Err(Fail::usage("unknownCommand", "read")),
     }
@@ -875,8 +958,28 @@ fn read_node_key(invocation: &Invocation, state: &State, key: &str) -> CliResult
     }
 }
 
-fn read_node_history(invocation: &Invocation, graph: &Graph, node: u64) -> CliResult<()> {
+fn need_read_id(id: Option<u64>) -> CliResult<u64> {
+    match id {
+        Some(id) => Ok(id),
+        None => Err(Fail::usage("missingArg", "id")),
+    }
+}
+
+fn history_node_id(state: &State, node: Option<u64>, key: Option<&str>) -> CliResult<u64> {
+    match (node, key) {
+        (Some(_), Some(_)) => Err(Fail::usage("exclusiveFlag", "id --key")),
+        (Some(id), None) => Ok(id),
+        (None, Some(key)) => match key_lookup(state, key) {
+            KeyLookup::Active(id) | KeyLookup::Retired(id) => Ok(id.get()),
+            KeyLookup::Missing => Err(Fail::missing_key(key)),
+        },
+        (None, None) => Err(Fail::usage("missingArg", "id")),
+    }
+}
+
+fn read_node_history(invocation: &Invocation, graph: &Graph, node: Option<u64>) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
+    let node = history_node_id(&state, node, invocation.key.as_deref())?;
     let rows: Vec<_> = state
         .nodes
         .iter()
@@ -899,11 +1002,32 @@ fn read_node_history(invocation: &Invocation, graph: &Graph, node: u64) -> CliRe
     )
 }
 
+fn edge_list_endpoint(
+    state: &State,
+    id: Option<u64>,
+    key: Option<&str>,
+) -> CliResult<Option<NodeId>> {
+    match (id, key) {
+        (Some(_), Some(_)) => Err(Fail::usage("exclusiveFlag", "id --key")),
+        (Some(id), None) => Ok(Some(NodeId::new(id))),
+        (None, Some(key)) => match key_lookup(state, key) {
+            KeyLookup::Active(node) => Ok(Some(node)),
+            KeyLookup::Retired(node) => Err(Fail::retired_key(key, node.get())),
+            KeyLookup::Missing => Err(Fail::missing_key(key)),
+        },
+        (None, None) => Ok(None),
+    }
+}
+
+fn claim_list_node(state: &State, id: Option<u64>, key: Option<&str>) -> CliResult<Option<NodeId>> {
+    edge_list_endpoint(state, id, key)
+}
+
 fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let unknown = read_unknown(invocation, &state)?;
-    let src = invocation.src.map(NodeId::new);
-    let dst = invocation.dst.map(NodeId::new);
+    let src = edge_list_endpoint(&state, invocation.src, invocation.src_key.as_deref())?;
+    let dst = edge_list_endpoint(&state, invocation.dst, invocation.dst_key.as_deref())?;
     let mut edges = if invocation.kinds.len() == 1 {
         edges_filtered(&state, Some(invocation.kinds[0].as_str()), src, dst)
     } else {
@@ -958,7 +1082,7 @@ fn read_edge(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()>
 fn read_claims(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let unknown = read_unknown(invocation, &state)?;
-    let node = invocation.node.map(NodeId::new);
+    let node = claim_list_node(&state, invocation.node, invocation.node_key.as_deref())?;
     let mut claims = claims_filtered(&state, view_ts(&state, graph), node);
     if !invocation.kinds.is_empty() {
         claims.retain(|row| claim_has_kind(&state, row.node, &invocation.kinds));

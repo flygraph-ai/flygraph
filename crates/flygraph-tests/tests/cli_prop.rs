@@ -1563,4 +1563,54 @@ proptest! {
             json_line(&nodes_json(&genesis_nodes, None, None, &[]))
         );
     }
+
+    #[test]
+    fn node_ref_and_key_flags_match_oracle(use_key in any::<bool>()) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "title"]).status.code(), Some(0));
+        let body = if use_key {
+            "[{\"op\":\"createNode\",\"key\":\"pk\",\"kind\":\"task\",\"value\":null},{\"op\":\"setNodeKind\",\"nodeKey\":\"pk\",\"kind\":\"title\",\"value\":\"v\"}]"
+        } else {
+            "[{\"op\":\"createNode\",\"key\":\"pk\",\"kind\":\"task\",\"value\":null},{\"op\":\"setNodeKind\",\"nodeOp\":0,\"kind\":\"title\",\"value\":\"v\"}]"
+        };
+        let batch = run_stdin(&store, &["batch"], body);
+        prop_assert_eq!(batch.status.code(), Some(0));
+        let after = oracle_state(&store);
+        match oracle::node_by_key(&after, "pk") {
+            Some(view) => {
+                prop_assert_eq!(
+                    ok(&store, &["node", "get", "--key", "pk"]),
+                    json_line(&node_get_json(&view))
+                );
+                prop_assert_eq!(
+                    run(
+                        &store,
+                        &["node", "set-kind", "--key", "pk", "--kind", "task", "--value", "z"],
+                    )
+                    .status
+                    .code(),
+                    Some(0)
+                );
+            }
+            None => panic!("pk"),
+        }
+        let last = oracle_state(&store).last_id();
+        let stale = run_stdin(
+            &store,
+            &["batch", "--expect-last-id", "1"],
+            "[{\"op\":\"addKind\",\"kind\":\"late\"}]",
+        );
+        prop_assert_eq!(stale.status.code(), Some(4));
+        prop_assert!(stderr_text(&stale).contains("expectLastId"));
+        prop_assert_eq!(oracle_state(&store).last_id(), last);
+        let missing = run(
+            &store,
+            &["node", "history", "--key", "absent"],
+        );
+        prop_assert_eq!(missing.status.code(), Some(3));
+        prop_assert!(!stderr_text(&missing).contains("\"id\":0"));
+    }
 }

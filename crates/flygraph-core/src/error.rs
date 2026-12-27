@@ -42,30 +42,69 @@ impl Display for Category {
 
 #[derive(Debug)]
 pub enum CoreError {
-    InvalidInput { code: &'static str },
-    NotFound { kind: &'static str, id: u64 },
+    InvalidInput {
+        code: &'static str,
+    },
+    NotFound {
+        kind: &'static str,
+        id: u64,
+    },
     Rejected(Reject),
-    BatchRejected { index: usize, reject: Reject },
-    Replay { expected_seq: u64, reason: Reason },
+    BatchRejected {
+        index: usize,
+        reject: Reject,
+    },
+    LastIdMismatch {
+        expected: u64,
+        actual: u64,
+    },
+    KeyMissing {
+        key: String,
+        index: Option<usize>,
+    },
+    KeyRetired {
+        key: String,
+        id: u64,
+        index: Option<usize>,
+    },
+    BatchRef {
+        index: usize,
+        field: &'static str,
+        code: &'static str,
+    },
+    Replay {
+        expected_seq: u64,
+        reason: Reason,
+    },
     Locked,
     BadVersion,
     CorruptHeader,
-    Corrupt { offset: u64, damage: Damage },
+    Corrupt {
+        offset: u64,
+        damage: Damage,
+    },
     ReadOnly,
     Poisoned,
     Torn,
-    Sequence { expected: u64, actual: u64 },
+    Sequence {
+        expected: u64,
+        actual: u64,
+    },
     SeqExhausted,
     Frame(FrameError),
-    Io { op: &'static str },
+    Io {
+        op: &'static str,
+    },
 }
 
 impl CoreError {
     pub fn category(&self) -> Category {
         match self {
-            Self::InvalidInput { .. } => Category::InvalidInput,
-            Self::NotFound { .. } => Category::NotFound,
-            Self::Locked => Category::Conflict,
+            Self::InvalidInput { .. } | Self::BatchRef { .. } => Category::InvalidInput,
+            Self::NotFound { .. } | Self::KeyMissing { .. } | Self::KeyRetired { .. } => {
+                Category::NotFound
+            }
+            Self::Locked | Self::LastIdMismatch { .. } => Category::Conflict,
             Self::Rejected(reject) | Self::BatchRejected { reject, .. } => reject_category(*reject),
             Self::Replay { .. } | Self::Sequence { .. } | Self::SeqExhausted => Category::Invariant,
             Self::BadVersion
@@ -82,7 +121,9 @@ impl CoreError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidInput { code } => code,
-            Self::NotFound { .. } => "notFound",
+            Self::NotFound { .. } | Self::KeyMissing { .. } | Self::KeyRetired { .. } => "notFound",
+            Self::LastIdMismatch { .. } => "expectLastId",
+            Self::BatchRef { code, .. } => code,
             Self::Rejected(reject) | Self::BatchRejected { reject, .. } => reject.as_str(),
             Self::Replay { reason, .. } => reason.as_str(),
             Self::Locked => "locked",
@@ -120,7 +161,30 @@ impl CoreError {
 
     pub fn batch_index(&self) -> Option<usize> {
         match self {
-            Self::BatchRejected { index, .. } => Some(*index),
+            Self::BatchRejected { index, .. } | Self::BatchRef { index, .. } => Some(*index),
+            Self::KeyMissing { index, .. } | Self::KeyRetired { index, .. } => *index,
+            _ => None,
+        }
+    }
+
+    pub fn last_id_mismatch(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::LastIdMismatch { expected, actual } => Some((*expected, *actual)),
+            _ => None,
+        }
+    }
+
+    pub fn key_error(&self) -> Option<(&str, Option<u64>)> {
+        match self {
+            Self::KeyMissing { key, .. } => Some((key.as_str(), None)),
+            Self::KeyRetired { key, id, .. } => Some((key.as_str(), Some(*id))),
+            _ => None,
+        }
+    }
+
+    pub fn batch_ref_field(&self) -> Option<&'static str> {
+        match self {
+            Self::BatchRef { field, .. } => Some(*field),
             _ => None,
         }
     }
@@ -133,6 +197,12 @@ impl Display for CoreError {
             Self::NotFound { kind, id } => write!(f, "notFound {kind} {id}"),
             Self::Rejected(reject) => write!(f, "{reject}"),
             Self::BatchRejected { index, reject } => write!(f, "batch {index} {reject}"),
+            Self::LastIdMismatch { expected, actual } => {
+                write!(f, "expectLastId {expected} lastId {actual}")
+            }
+            Self::KeyMissing { key, .. } => write!(f, "notFound key {key}"),
+            Self::KeyRetired { key, id, .. } => write!(f, "notFound key {key} {id}"),
+            Self::BatchRef { index, field, code } => write!(f, "batch {index} {field} {code}"),
             Self::Replay {
                 expected_seq,
                 reason,
@@ -163,6 +233,10 @@ impl std::error::Error for CoreError {
             Self::Frame(error) => Some(error),
             Self::InvalidInput { .. }
             | Self::NotFound { .. }
+            | Self::LastIdMismatch { .. }
+            | Self::KeyMissing { .. }
+            | Self::KeyRetired { .. }
+            | Self::BatchRef { .. }
             | Self::Locked
             | Self::BadVersion
             | Self::CorruptHeader

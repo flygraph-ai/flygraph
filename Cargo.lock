@@ -125,14 +125,14 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "flygraph-cli"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "flygraph-core",
 ]
 
 [[package]]
 name = "flygraph-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "flygraph-spec",
  "flygraph-store",
@@ -140,18 +140,18 @@ dependencies = [
 
 [[package]]
 name = "flygraph-spec"
-version = "2.1.0"
+version = "2.1.1"
 
 [[package]]
 name = "flygraph-store"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "flygraph-spec",
 ]
 
 [[package]]
 name = "flygraph-tests"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "flygraph-core",
  "flygraph-spec",

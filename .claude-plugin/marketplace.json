@@ -9,7 +9,7 @@
     {
       "name": "flygraph",
       "source": ".",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "description": "Agent skill for the flygraph 2.x append-only graph CLI."
     }
   ]

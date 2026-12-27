@@ -514,9 +514,10 @@ fn mutation_event_ids_report_event_actual_type() {
         "notFound",
         Some("event"),
     );
+    assert_ok(&run(&store, &["vocab", "add", "related"]));
     let edge_label = json_id(&run(
         &store,
-        &["edge", "label", &ids.edge.to_string(), "depends_on"],
+        &["edge", "label", &ids.edge.to_string(), "related"],
     ));
     assert_actual(
         &run(&store, &["edge", "get", &edge_label.to_string()]),

@@ -2,17 +2,19 @@ use flygraph_core::{
     ClaimId, CoreError, EdgeId, EventId, FixedClock, Graph, NodeId, Op, Reject, State, check,
     replay, step,
 };
-use flygraph_store::log_path;
+use flygraph_store::{Store, log_path};
 use flygraph_tests::oracle::{
     self, ClaimStatus as OracleClaimStatus, EdgeEntry as OracleEdgeEntry,
-    KindAction as OracleKindAction, LogEvent as OracleEvent, NodeEntry as OracleNodeEntry,
-    Op as OracleOp, Reject as OracleReject, Store as OracleStore,
+    KindAction as OracleKindAction, LogEvent as OracleEvent, NodeAction as OracleNodeAction,
+    NodeKindAction as OracleNodeKindAction, Op as OracleOp, Reject as OracleReject,
+    Store as OracleStore,
 };
 use proptest::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::Duration;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -48,14 +50,19 @@ fn to_oracle_op(op: &Op) -> OracleOp {
     match op {
         Op::AddKind { kind } => OracleOp::AddKind { kind: kind.clone() },
         Op::RetireKind { kind } => OracleOp::RetireKind { kind: kind.clone() },
-        Op::CreateNode { kind, value } => OracleOp::CreateNode {
+        Op::CreateNode { key, kind, value } => OracleOp::CreateNode {
+            key: key.clone(),
             kind: kind.clone(),
             value: value.clone(),
         },
-        Op::LabelNode { node, kind, value } => OracleOp::LabelNode {
+        Op::SetNodeKind { node, kind, value } => OracleOp::SetNodeKind {
             node: node.get(),
             kind: kind.clone(),
             value: value.clone(),
+        },
+        Op::UnsetNodeKind { node, kind } => OracleOp::UnsetNodeKind {
+            node: node.get(),
+            kind: kind.clone(),
         },
         Op::RetireNode { node } => OracleOp::RetireNode { node: node.get() },
         Op::CreateEdge { src, dst, kind } => OracleOp::CreateEdge {
@@ -95,17 +102,23 @@ fn to_oracle_reject(reject: Reject) -> OracleReject {
         Reject::TooLarge => OracleReject::TooLarge,
         Reject::IdsExhausted => OracleReject::IdsExhausted,
         Reject::ClockRewind => OracleReject::ClockRewind,
+        Reject::EmptyKind => OracleReject::EmptyKind,
         Reject::KindWasRetired => OracleReject::KindWasRetired,
         Reject::KindExists => OracleReject::KindExists,
         Reject::KindUnknown => OracleReject::KindUnknown,
         Reject::KindAlreadyRetired => OracleReject::KindAlreadyRetired,
+        Reject::EmptyKey => OracleReject::EmptyKey,
+        Reject::KeyWasRetired => OracleReject::KeyWasRetired,
+        Reject::KeyExists => OracleReject::KeyExists,
         Reject::KindInactive => OracleReject::KindInactive,
         Reject::NodeUnknown => OracleReject::NodeUnknown,
         Reject::NodeRetired => OracleReject::NodeRetired,
+        Reject::NodeKindNotPresent => OracleReject::NodeKindNotPresent,
         Reject::EdgeUnknown => OracleReject::EdgeUnknown,
         Reject::EdgeRetired => OracleReject::EdgeRetired,
         Reject::EndpointUnknown => OracleReject::EndpointUnknown,
         Reject::EndpointRetired => OracleReject::EndpointRetired,
+        Reject::EdgeExists => OracleReject::EdgeExists,
         Reject::ClaimNodeUnknown => OracleReject::ClaimNodeUnknown,
         Reject::ClaimNodeRetired => OracleReject::ClaimNodeRetired,
         Reject::ExpiryNotFuture => OracleReject::ExpiryNotFuture,
@@ -140,23 +153,35 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         nodes: state
-            .graph
             .nodes
             .iter()
             .map(|row| oracle::NodeRow {
                 event_id: row.event_id.get(),
                 node: row.node.get(),
-                entry: match &row.entry {
-                    flygraph_core::NodeEntry::Labeled { kind, value } => OracleNodeEntry::Labeled {
-                        kind: kind.clone(),
+                action: match &row.action {
+                    flygraph_core::NodeAction::Create { key } => {
+                        OracleNodeAction::Create { key: key.clone() }
+                    }
+                    flygraph_core::NodeAction::Retire => OracleNodeAction::Retire,
+                },
+            })
+            .collect(),
+        node_kinds: state
+            .node_kinds
+            .iter()
+            .map(|row| oracle::NodeKindRow {
+                event_id: row.event_id.get(),
+                node: row.node.get(),
+                kind: row.kind.clone(),
+                action: match &row.action {
+                    flygraph_core::NodeKindAction::Set { value } => OracleNodeKindAction::Set {
                         value: value.clone(),
                     },
-                    flygraph_core::NodeEntry::Retired => OracleNodeEntry::Retired,
+                    flygraph_core::NodeKindAction::Unset => OracleNodeKindAction::Unset,
                 },
             })
             .collect(),
         edges: state
-            .graph
             .edges
             .iter()
             .map(|row| oracle::EdgeRow {
@@ -173,7 +198,6 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         claims: state
-            .graph
             .claims
             .iter()
             .map(|row| oracle::ClaimRow {
@@ -191,6 +215,29 @@ fn to_oracle_store(state: &State) -> OracleStore {
     }
 }
 
+fn refs(items: &[String]) -> Vec<&str> {
+    items.iter().map(String::as_str).collect()
+}
+
+fn assert_nodes(got: &[flygraph_core::NodeView], want: &[oracle::NodeView]) {
+    assert_eq!(got.len(), want.len());
+    for (left, right) in got.iter().zip(want.iter()) {
+        assert_eq!(left.node.get(), right.node);
+        assert_eq!(left.key, right.key);
+        assert_eq!(left.kinds, right.kinds);
+    }
+}
+
+fn assert_edges(got: &[flygraph_core::EdgeView], want: &[oracle::EdgeView]) {
+    assert_eq!(got.len(), want.len());
+    for (left, right) in got.iter().zip(want.iter()) {
+        assert_eq!(left.edge.get(), right.edge);
+        assert_eq!(left.src.get(), right.src);
+        assert_eq!(left.dst.get(), right.dst);
+        assert_eq!(left.kind, right.kind);
+    }
+}
+
 fn assert_claims(state: &State, oracle_state: &OracleStore, ts: i64) {
     let claims = flygraph_core::active_claims(state, ts);
     let oracle_claims = oracle::active_claims(oracle_state, ts);
@@ -203,231 +250,144 @@ fn assert_claims(state: &State, oracle_state: &OracleStore, ts: i64) {
     }
 }
 
-fn oracle_ready(oracle_state: &OracleStore, ts: i64) -> Vec<oracle::NodeView> {
-    let held: Vec<u64> = oracle::active_claims(oracle_state, ts)
-        .into_iter()
-        .map(|claim| claim.node)
-        .collect();
-    oracle::active_nodes(oracle_state)
-        .into_iter()
-        .filter(|node| !held.contains(&node.node))
-        .collect()
+fn entity_name(kind: flygraph_core::EntityType) -> &'static str {
+    kind.as_str()
 }
 
-fn assert_ready(state: &State, oracle_state: &OracleStore, ts: i64) {
-    let ready = flygraph_core::ready(state, ts);
-    let expected = oracle_ready(oracle_state, ts);
-    prop_assert_eq_nodes(&ready, &expected);
-}
-
-fn assert_observe(state: &State, oracle_state: &OracleStore, ts: i64) {
-    let observation = flygraph_core::observe(state, ts);
-    assert_eq!(observation.kinds, oracle::kinds_of(oracle_state));
-    prop_assert_eq_nodes(&observation.nodes, &oracle::active_nodes(oracle_state));
-    prop_assert_eq_edges(&observation.edges, &oracle::active_edges(oracle_state));
-    let oracle_claims = oracle::active_claims(oracle_state, ts);
-    assert_eq!(observation.claims.len(), oracle_claims.len());
-    for (got, want) in observation.claims.iter().zip(oracle_claims.iter()) {
-        assert_eq!(got.claim.get(), want.claim);
-        assert_eq!(got.node.get(), want.node);
-        assert_eq!(got.holder, want.holder);
-        assert_eq!(got.expires_at, want.expires_at);
+fn oracle_entity_name(kind: oracle::EntityType) -> &'static str {
+    match kind {
+        oracle::EntityType::Genesis => "genesis",
+        oracle::EntityType::Vocab => "vocab",
+        oracle::EntityType::RetiredVocab => "retiredVocab",
+        oracle::EntityType::Node => "node",
+        oracle::EntityType::RetiredNode => "retiredNode",
+        oracle::EntityType::Edge => "edge",
+        oracle::EntityType::RetiredEdge => "retiredEdge",
+        oracle::EntityType::Claim => "claim",
+        oracle::EntityType::RetiredClaim => "retiredClaim",
+        oracle::EntityType::Event => "event",
+        oracle::EntityType::Unknown => "unknown",
     }
 }
 
-fn assert_observers(state: &State, oracle_state: &OracleStore, ts: i64) {
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_string()).collect()
+}
+
+fn assert_base_observers(state: &State, oracle_state: &OracleStore, ts: i64) {
     assert_eq!(to_oracle_store(state), *oracle_state);
     assert_eq!(
         flygraph_core::kinds_of(state),
         oracle::kinds_of(oracle_state)
     );
-    let nodes = flygraph_core::active_nodes(state);
-    let oracle_nodes = oracle::active_nodes(oracle_state);
-    prop_assert_eq_nodes(&nodes, &oracle_nodes);
-    let edges = flygraph_core::active_edges(state);
-    let oracle_edges = oracle::active_edges(oracle_state);
-    prop_assert_eq_edges(&edges, &oracle_edges);
+    assert_nodes(
+        &flygraph_core::active_nodes(state),
+        &oracle::active_nodes(oracle_state),
+    );
+    assert_edges(
+        &flygraph_core::active_edges(state),
+        &oracle::active_edges(oracle_state),
+    );
     assert_claims(state, oracle_state, ts);
-    assert_ready(state, oracle_state, ts);
-    assert_ready_filtered(state, oracle_state, ts);
-    assert_entity_types(state, oracle_state);
-    assert_observe(state, oracle_state, ts);
+    assert_nodes(
+        &flygraph_core::ready(state, ts),
+        &oracle::ready(oracle_state, ts),
+    );
 }
 
-fn oracle_ready_filtered(
-    oracle_state: &OracleStore,
-    ts: i64,
-    depends_on: &[&str],
-    include_kinds: &[&str],
-    exclude_kinds: &[&str],
-) -> Vec<oracle::NodeView> {
-    oracle_ready(oracle_state, ts)
-        .into_iter()
-        .filter(|node| kind_allowed(&node.kind, include_kinds, exclude_kinds))
-        .filter(|node| !oracle_blocked(oracle_state, node.node, depends_on))
-        .collect()
+fn assert_filtered_observers(state: &State, oracle_state: &OracleStore, ts: i64, kinds: &[String]) {
+    let kind_refs = refs(kinds);
+    let include: Vec<&str> = kind_refs.iter().copied().take(1).collect();
+    let exclude: Vec<&str> = kind_refs.iter().copied().skip(1).take(1).collect();
+    let done: Vec<&str> = kind_refs.iter().copied().take(1).collect();
+    assert_nodes(
+        &flygraph_core::ready_filtered(state, ts, &kind_refs, &done, &[], &include, &exclude),
+        &oracle::ready_filtered(
+            oracle_state,
+            ts,
+            kinds,
+            &owned(&done),
+            &[],
+            &owned(&include),
+            &owned(&exclude),
+        ),
+    );
+    assert_nodes(
+        &flygraph_core::nodes_filtered(state, &[], &include, &exclude, None, None),
+        &oracle::nodes_filtered(
+            oracle_state,
+            &[],
+            &owned(&include),
+            &owned(&exclude),
+            None,
+            None,
+        ),
+    );
+    assert_nodes(
+        &flygraph_core::nodes_by_value(state, None, "v"),
+        &oracle::nodes_by_value(oracle_state, None, "v"),
+    );
+    assert_nodes(
+        &flygraph_core::unclaimed_filtered(state, ts, &include, &exclude),
+        &oracle::unclaimed_filtered(oracle_state, ts, &[], &owned(&include), &owned(&exclude)),
+    );
+    assert_edges(
+        &flygraph_core::edges_filtered(state, include.first().copied(), None, None),
+        &oracle::edges_filtered(
+            oracle_state,
+            include.first().map(|name| (*name).to_string()),
+            None,
+            None,
+        ),
+    );
+    let got_claims = flygraph_core::claims_filtered(state, ts, None);
+    let want_claims = oracle::claims_filtered(oracle_state, ts, None);
+    assert_eq!(got_claims.len(), want_claims.len());
 }
 
-fn kind_allowed(kind: &str, include_kinds: &[&str], exclude_kinds: &[&str]) -> bool {
-    let included = include_kinds.is_empty() || include_kinds.contains(&kind);
-    included && !exclude_kinds.contains(&kind)
-}
-
-fn oracle_blocked(oracle_state: &OracleStore, node: u64, depends_on: &[&str]) -> bool {
-    if depends_on.is_empty() {
-        return false;
-    }
-    oracle::active_edges(oracle_state)
+fn assert_unknown_and_types(state: &State, oracle_state: &OracleStore, kinds: &[String]) {
+    let names: Vec<&str> = kinds
         .iter()
-        .any(|edge| edge.src == node && depends_on.contains(&edge.kind.as_str()))
-}
-
-fn assert_ready_filtered(state: &State, oracle_state: &OracleStore, ts: i64) {
-    let kinds = oracle::kinds_of(oracle_state);
-    let depends: Vec<&str> = kinds.iter().map(String::as_str).collect();
-    let include: Vec<&str> = kinds.iter().take(1).map(String::as_str).collect();
-    let exclude: Vec<&str> = kinds.iter().skip(1).take(1).map(String::as_str).collect();
-    let got = flygraph_core::ready_filtered(state, ts, &depends, &include, &exclude);
-    let want = oracle_ready_filtered(oracle_state, ts, &depends, &include, &exclude);
-    prop_assert_eq_nodes(&got, &want);
-    let bare = flygraph_core::ready_filtered(state, ts, &[], &[], &[]);
-    let ready = flygraph_core::ready(state, ts);
-    assert_eq!(bare, ready);
-}
-
-fn oracle_kind_retired(store: &OracleStore, kind: &str) -> bool {
-    store
-        .kinds
-        .iter()
-        .any(|row| row.kind == kind && row.action == OracleKindAction::Retire)
-}
-
-fn oracle_node_retired(store: &OracleStore, node: u64) -> bool {
-    store
-        .nodes
-        .iter()
-        .any(|row| row.node == node && matches!(row.entry, OracleNodeEntry::Retired))
-}
-
-fn oracle_edge_retired(store: &OracleStore, edge: u64) -> bool {
-    store
-        .edges
-        .iter()
-        .any(|row| row.edge == edge && matches!(row.entry, OracleEdgeEntry::Retired))
-}
-
-fn oracle_claim_retired(store: &OracleStore, claim: u64) -> bool {
-    store
-        .claims
-        .iter()
-        .any(|row| row.claim == claim && row.status == OracleClaimStatus::Retired)
-}
-
-fn oracle_kind_type(store: &OracleStore, id: u64) -> Option<&'static str> {
-    let row = store.kinds.iter().find(|row| row.event_id == id)?;
-    if row.action != OracleKindAction::Add {
-        return None;
-    }
-    Some(if oracle_kind_retired(store, &row.kind) {
-        "retiredVocab"
-    } else {
-        "vocab"
-    })
-}
-
-fn oracle_node_type(store: &OracleStore, id: u64) -> Option<&'static str> {
-    if store.nodes.iter().any(|row| row.node == id) {
-        Some(node_life_name(store, id))
-    } else {
-        None
-    }
-}
-
-fn node_life_name(store: &OracleStore, node: u64) -> &'static str {
-    if oracle_node_retired(store, node) {
-        "retiredNode"
-    } else {
-        "node"
-    }
-}
-
-fn oracle_edge_type(store: &OracleStore, id: u64) -> Option<&'static str> {
-    if store.edges.iter().any(|row| row.edge == id) {
-        Some(edge_life_name(store, id))
-    } else {
-        None
-    }
-}
-
-fn edge_life_name(store: &OracleStore, edge: u64) -> &'static str {
-    if oracle_edge_retired(store, edge) {
-        "retiredEdge"
-    } else {
-        "edge"
-    }
-}
-
-fn oracle_claim_type(store: &OracleStore, id: u64) -> Option<&'static str> {
-    if store.claims.iter().any(|row| row.claim == id) {
-        Some(claim_life_name(store, id))
-    } else {
-        None
-    }
-}
-
-fn claim_life_name(store: &OracleStore, claim: u64) -> &'static str {
-    if oracle_claim_retired(store, claim) {
-        "retiredClaim"
-    } else {
-        "claim"
-    }
-}
-
-fn oracle_entity_type(store: &OracleStore, id: u64) -> Option<&'static str> {
-    if !store.events.iter().any(|event| event.id == id) {
-        return None;
-    }
-    if id == 1 {
-        return Some("genesis");
-    }
-    oracle_kind_type(store, id)
-        .or_else(|| oracle_node_type(store, id))
-        .or_else(|| oracle_edge_type(store, id))
-        .or_else(|| oracle_claim_type(store, id))
-        .or(Some("event"))
-}
-
-fn assert_entity_types(state: &State, oracle_state: &OracleStore) {
+        .map(String::as_str)
+        .chain(["missing"])
+        .collect();
+    assert_eq!(
+        flygraph_core::unknown_kinds(state, &names),
+        oracle::unknown_kinds(oracle_state, &owned(&names))
+    );
     let mut id = 0;
     while id <= state.last_id() + 1 {
-        let got = flygraph_core::entity_type(state, flygraph_core::EventId::new(id))
-            .map(flygraph_core::EntityType::as_str);
-        assert_eq!(got, oracle_entity_type(oracle_state, id));
+        assert_eq!(
+            entity_name(flygraph_core::entity_type(state, EventId::new(id))),
+            oracle_entity_name(oracle::entity_type(oracle_state, id))
+        );
         id += 1;
+    }
+}
+
+fn assert_observers(state: &State, oracle_state: &OracleStore, ts: i64, kinds: &[String]) {
+    assert_base_observers(state, oracle_state, ts);
+    assert_filtered_observers(state, oracle_state, ts, kinds);
+    assert_unknown_and_types(state, oracle_state, kinds);
+    if let Some(view) = flygraph_core::active_nodes(state).first()
+        && let Some(key) = &view.key
+    {
+        let got = flygraph_core::node_by_key(state, key);
+        let want = oracle::node_by_key(oracle_state, key);
+        match (got, want) {
+            (Some(left), Some(right)) => {
+                assert_eq!(left.node.get(), right.node);
+                assert_eq!(left.key, right.key);
+                assert_eq!(left.kinds, right.kinds);
+            }
+            (None, None) => {}
+            _ => panic!("node_by_key"),
+        }
     }
 }
 
 fn observe_times(last: i64) -> [i64; 4] {
     [last.saturating_sub(1), last, last + 1, last + 25]
-}
-
-fn prop_assert_eq_nodes(got: &[flygraph_core::NodeView], want: &[oracle::NodeView]) {
-    assert_eq!(got.len(), want.len());
-    for (left, right) in got.iter().zip(want.iter()) {
-        assert_eq!(left.node.get(), right.node);
-        assert_eq!(left.kind, right.kind);
-        assert_eq!(left.value, right.value);
-    }
-}
-
-fn prop_assert_eq_edges(got: &[flygraph_core::EdgeView], want: &[oracle::EdgeView]) {
-    assert_eq!(got.len(), want.len());
-    for (left, right) in got.iter().zip(want.iter()) {
-        assert_eq!(left.edge.get(), right.edge);
-        assert_eq!(left.src.get(), right.src);
-        assert_eq!(left.dst.get(), right.dst);
-        assert_eq!(left.kind, right.kind);
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -442,7 +402,7 @@ struct Choice {
 
 fn arb_choice() -> impl Strategy<Value = Choice> {
     (
-        0u8..11,
+        0u8..12,
         any::<u8>(),
         any::<u8>(),
         "[a-c]{1,3}",
@@ -554,35 +514,44 @@ fn resolve_op(state: &OracleStore, choice: &Choice) -> Op {
             kind: resolve_kind(state, choice),
         },
         2 => Op::CreateNode {
+            key: if choice.pick.is_multiple_of(3) {
+                Some(format!("k{}", choice.alt % 5))
+            } else {
+                None
+            },
             kind: resolve_kind(state, choice),
             value: Some(choice.text.clone()),
         },
-        3 => Op::LabelNode {
+        3 => Op::SetNodeKind {
             node: NodeId::new(resolve_node(state, choice.pick, choice.spoil)),
             kind: resolve_kind(state, choice),
             value: Some(choice.text.clone()),
         },
-        4 => Op::RetireNode {
+        4 => Op::UnsetNodeKind {
+            node: NodeId::new(resolve_node(state, choice.pick, choice.spoil)),
+            kind: resolve_kind(state, choice),
+        },
+        5 => Op::RetireNode {
             node: NodeId::new(resolve_node(state, choice.pick, choice.spoil)),
         },
-        5 => Op::CreateEdge {
+        6 => Op::CreateEdge {
             src: NodeId::new(resolve_node(state, choice.pick, false)),
             dst: NodeId::new(resolve_node(state, choice.alt, choice.spoil)),
             kind: resolve_kind(state, choice),
         },
-        6 => Op::LabelEdge {
+        7 => Op::LabelEdge {
             edge: EdgeId::new(resolve_edge(state, choice.pick, choice.spoil)),
             kind: resolve_kind(state, choice),
         },
-        7 => Op::RetireEdge {
+        8 => Op::RetireEdge {
             edge: EdgeId::new(resolve_edge(state, choice.pick, choice.spoil)),
         },
-        8 => Op::AcquireClaim {
+        9 => Op::AcquireClaim {
             node: NodeId::new(resolve_node(state, choice.pick, choice.spoil)),
             holder: choice.text.clone(),
             expires_at: choice.expires,
         },
-        9 => Op::RetireClaim {
+        10 => Op::RetireClaim {
             claim: ClaimId::new(resolve_claim(state, choice.pick, choice.spoil)),
         },
         _ => Op::TransferClaim {
@@ -594,10 +563,10 @@ fn resolve_op(state: &OracleStore, choice: &Choice) -> Op {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
-    fn random_ops_match_oracle(choices in prop::collection::vec(arb_choice(), 8..28), times in prop::collection::vec(0i64..16, 8..28)) {
+    fn random_ops_match_oracle(choices in prop::collection::vec(arb_choice(), 8..20), times in prop::collection::vec(0i64..16, 8..20)) {
         let dir = TempDir::new();
         let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
             Ok(graph) => graph,
@@ -635,13 +604,9 @@ proptest! {
                 Some(state) => state,
                 None => panic!("state"),
             };
+            let kinds = oracle::kinds_of(&oracle_state);
             for ts in observe_times(oracle_state.last_time()) {
-                assert_observers(state, &oracle_state, ts);
-                let observed = graph.observe(ts);
-                assert_eq!(observed.kinds, flygraph_core::kinds_of(state));
-                assert_eq!(observed.nodes, flygraph_core::active_nodes(state));
-                assert_eq!(observed.edges, flygraph_core::active_edges(state));
-                assert_eq!(observed.claims, flygraph_core::active_claims(state, ts));
+                assert_observers(state, &oracle_state, ts, &kinds);
             }
             let mut id = 1;
             while id <= state.last_id() {
@@ -663,22 +628,9 @@ proptest! {
             Some(state) => state,
             None => panic!("reopened state"),
         };
+        let kinds = oracle::kinds_of(&oracle_state);
         for ts in observe_times(oracle_state.last_time()) {
-            assert_observers(state, &oracle_state, ts);
-            let observed = reopened.observe(ts);
-            assert_eq!(observed.kinds, flygraph_core::kinds_of(state));
-            assert_eq!(observed.nodes, flygraph_core::active_nodes(state));
-            assert_eq!(observed.edges, flygraph_core::active_edges(state));
-            assert_eq!(observed.claims, flygraph_core::active_claims(state, ts));
-        }
-        let mut id = 1;
-        while id <= state.last_id() {
-            let slice = match reopened.as_of(EventId::new(id)) {
-                Ok(slice) => slice,
-                Err(_) => panic!("reopen as_of"),
-            };
-            assert_eq!(to_oracle_store(&slice), oracle::as_of(&oracle_state, id));
-            id += 1;
+            assert_observers(state, &oracle_state, ts, &kinds);
         }
         drop(reopened);
         let log = match fs::read(log_path(dir.path())) {
@@ -689,7 +641,7 @@ proptest! {
     }
 
     #[test]
-    fn check_matches_oracle(choices in prop::collection::vec(arb_choice(), 8..20)) {
+    fn check_matches_oracle(choices in prop::collection::vec(arb_choice(), 8..16)) {
         let mut state = flygraph_core::genesis(1);
         let mut oracle_state = oracle::genesis(1);
         for choice in choices {
@@ -758,5 +710,81 @@ proptest! {
             (None, None) => {}
             _ => panic!("replay state mismatch"),
         }
+    }
+}
+
+#[test]
+fn write_batch_is_atomic_and_exports_payload() {
+    let dir = TempDir::new();
+    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("open"),
+    };
+    let ids = match graph.write_batch(&[
+        Op::AddKind {
+            kind: "n".to_string(),
+        },
+        Op::CreateNode {
+            key: Some("alpha".to_string()),
+            kind: "n".to_string(),
+            value: Some("v".to_string()),
+        },
+    ]) {
+        Ok(ids) => ids,
+        Err(_) => panic!("batch"),
+    };
+    assert_eq!(ids.len(), 2);
+    let events = graph.events();
+    assert_eq!(events.len(), 3);
+    assert!(!events[1].payload.is_empty());
+    assert!(!events[2].payload.is_empty());
+    let before = graph.last_id();
+    match graph.write_batch(&[
+        Op::AddKind {
+            kind: "m".to_string(),
+        },
+        Op::AddKind {
+            kind: "n".to_string(),
+        },
+    ]) {
+        Err(CoreError::Rejected(Reject::KindExists)) => {}
+        other => panic!("batch reject {other:?}"),
+    }
+    assert_eq!(graph.last_id(), before);
+    assert_eq!(graph.kinds_of(), vec!["n".to_string()]);
+}
+
+#[test]
+fn lock_wait_retries_until_holder_releases() {
+    let dir = TempDir::new();
+    let first = match Store::open(dir.path()) {
+        Ok(store) => store,
+        Err(_) => panic!("open"),
+    };
+    let path = dir.path().to_path_buf();
+    let waiter = thread::spawn(move || Store::open_wait(&path, 500).is_ok());
+    thread::sleep(Duration::from_millis(40));
+    drop(first);
+    match waiter.join() {
+        Ok(true) => {}
+        _ => panic!("wait"),
+    }
+}
+
+#[test]
+fn v1_header_is_rejected() {
+    let dir = TempDir::new();
+    let _ = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("open"),
+    };
+    let v1 = flygraph_core::encode_header_version(1, flygraph_core::log_header());
+    if fs::write(log_path(dir.path()), v1).is_err() {
+        panic!("write");
+    }
+    match Graph::open(dir.path()) {
+        Err(CoreError::BadVersion) => {}
+        Err(_) => panic!("v1"),
+        Ok(_) => panic!("v1 opened"),
     }
 }

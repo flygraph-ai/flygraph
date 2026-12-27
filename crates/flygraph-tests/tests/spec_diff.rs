@@ -53,14 +53,19 @@ fn to_oracle_op(op: &Op) -> OracleOp {
     match op {
         Op::AddKind { kind } => OracleOp::AddKind { kind: kind.clone() },
         Op::RetireKind { kind } => OracleOp::RetireKind { kind: kind.clone() },
-        Op::CreateNode { kind, value } => OracleOp::CreateNode {
+        Op::CreateNode { key, kind, value } => OracleOp::CreateNode {
+            key: key.clone(),
             kind: kind.clone(),
             value: value.clone(),
         },
-        Op::LabelNode { node, kind, value } => OracleOp::LabelNode {
+        Op::SetNodeKind { node, kind, value } => OracleOp::SetNodeKind {
             node: node.get(),
             kind: kind.clone(),
             value: value.clone(),
+        },
+        Op::UnsetNodeKind { node, kind } => OracleOp::UnsetNodeKind {
+            node: node.get(),
+            kind: kind.clone(),
         },
         Op::RetireNode { node } => OracleOp::RetireNode { node: node.get() },
         Op::CreateEdge { src, dst, kind } => OracleOp::CreateEdge {
@@ -106,14 +111,19 @@ fn from_oracle_op(op: &OracleOp) -> Op {
     match op {
         OracleOp::AddKind { kind } => Op::AddKind { kind: kind.clone() },
         OracleOp::RetireKind { kind } => Op::RetireKind { kind: kind.clone() },
-        OracleOp::CreateNode { kind, value } => Op::CreateNode {
+        OracleOp::CreateNode { key, kind, value } => Op::CreateNode {
+            key: key.clone(),
             kind: kind.clone(),
             value: value.clone(),
         },
-        OracleOp::LabelNode { node, kind, value } => Op::LabelNode {
+        OracleOp::SetNodeKind { node, kind, value } => Op::SetNodeKind {
             node: NodeId::new(*node),
             kind: kind.clone(),
             value: value.clone(),
+        },
+        OracleOp::UnsetNodeKind { node, kind } => Op::UnsetNodeKind {
+            node: NodeId::new(*node),
+            kind: kind.clone(),
         },
         OracleOp::RetireNode { node } => Op::RetireNode {
             node: NodeId::new(*node),
@@ -245,21 +255,28 @@ fn all_records() -> Vec<Record> {
             kind: "k".to_string(),
         }),
         Record::Op(Op::CreateNode {
+            key: None,
             kind: "k".to_string(),
             value: None,
         }),
         Record::Op(Op::CreateNode {
+            key: None,
             kind: "k".to_string(),
             value: Some(String::new()),
         }),
         Record::Op(Op::CreateNode {
+            key: None,
             kind: "k".to_string(),
             value: Some("v".to_string()),
         }),
-        Record::Op(Op::LabelNode {
+        Record::Op(Op::SetNodeKind {
             node: NodeId::new(3),
             kind: "k".to_string(),
             value: None,
+        }),
+        Record::Op(Op::UnsetNodeKind {
+            node: NodeId::new(3),
+            kind: "k".to_string(),
         }),
         Record::Op(Op::RetireNode {
             node: NodeId::new(3),
@@ -313,7 +330,7 @@ fn crc32c_matches_oracle_and_lean_vector() {
 
 #[test]
 fn header_golden_matches_oracle() {
-    let golden = hex("464c5947524150480100000000000000010000000000000000000000f08042ed");
+    let golden = hex("464c5947524150480200000000000000010000000000000000000000379886b4");
     assert_eq!(encode_header(log_header()).as_slice(), golden.as_slice());
     assert_eq!(oracle::encode_header().as_slice(), golden.as_slice());
     assert_eq!(golden.len(), HEADER_LEN);
@@ -336,12 +353,12 @@ fn header_refusals_match_oracle() {
     assert_eq!(decode_header(&legacy), Err(HeaderError::CorruptHeader));
     assert_header_eq(&legacy);
     let v0 = encode_header_version(0, log_header());
-    let v2 = encode_header_version(2, log_header());
+    let v1 = encode_header_version(1, log_header());
     assert_eq!(decode_header(&v0), Err(HeaderError::BadVersion));
-    assert_eq!(decode_header(&v2), Err(HeaderError::BadVersion));
+    assert_eq!(decode_header(&v1), Err(HeaderError::BadVersion));
     assert_header_eq(&v0);
-    assert_header_eq(&v2);
-    assert_eq!(FORMAT_VERSION, 1);
+    assert_header_eq(&v1);
+    assert_eq!(FORMAT_VERSION, 2);
     let zero = encode_header(Header { first_seq: 0 });
     assert_eq!(decode_header(&zero), Err(HeaderError::CorruptHeader));
     assert_header_eq(&zero);
@@ -379,18 +396,19 @@ fn payload_goldens_match_oracle() {
         hex("1100000000"),
         hex("11010000006b"),
         hex("12010000006b"),
-        hex("13010000006b00"),
-        hex("13010000006b0100000000"),
-        hex("13010000006b010100000076"),
+        hex("1300010000006b00"),
+        hex("1300010000006b0100000000"),
+        hex("1300010000006b010100000076"),
         hex("140300000000000000010000006b00"),
-        hex("150300000000000000"),
-        hex("16030000000000000004000000000000000100000065"),
-        hex("1705000000000000000100000065"),
-        hex("180500000000000000"),
-        hex("190300000000000000000000000a00000000000000"),
-        hex("19030000000000000001000000680a00000000000000"),
-        hex("1a0700000000000000"),
-        hex("1b070000000000000001000000681400000000000000"),
+        hex("150300000000000000010000006b"),
+        hex("160300000000000000"),
+        hex("17030000000000000004000000000000000100000065"),
+        hex("1805000000000000000100000065"),
+        hex("190500000000000000"),
+        hex("1a0300000000000000000000000a00000000000000"),
+        hex("1a030000000000000001000000680a00000000000000"),
+        hex("1b0700000000000000"),
+        hex("1c070000000000000001000000681400000000000000"),
         hex("1110000000666c7967726170683a72657469726564"),
         hex("110e000000666c7967726170683a6c65617365"),
     ];
@@ -441,16 +459,19 @@ fn payload_refusals_match_oracle() {
     trailing.push(0);
     refuse(&trailing, CodecError::TrailingBytes);
     refuse(&hex("1101000000ff"), CodecError::InvalidUtf8);
-    refuse(&hex("13010000006b02"), CodecError::InvalidOption);
-    refuse(&hex("13010000006b020100000076"), CodecError::InvalidOption);
+    refuse(&hex("1300010000006b02"), CodecError::InvalidOption);
+    refuse(
+        &hex("1300010000006b020100000076"),
+        CodecError::InvalidOption,
+    );
     refuse(
         &hex("140300000000000000010000006b020100000076"),
         CodecError::InvalidOption,
     );
-    refuse(&hex("1503000000"), CodecError::Truncated);
+    refuse(&hex("1603000000"), CodecError::Truncated);
     refuse(&[], CodecError::Empty);
     refuse(&[0x00], CodecError::InvalidTag);
-    refuse(&[0x1C], CodecError::InvalidTag);
+    refuse(&[0x1D], CodecError::InvalidTag);
     let huge = vec![0x10; MAX_PAYLOAD + 1];
     refuse(&huge, CodecError::TooLarge);
     let max_ok = max_kind_payload();
@@ -671,7 +692,7 @@ fn header_magic_and_legacy_bytes_are_pinned() {
 fn header_first_seq_zero_and_bad_version_precede_checksum() {
     let zero = encode_header(Header { first_seq: 0 });
     assert_eq!(decode_header(&zero), Err(HeaderError::CorruptHeader));
-    let mut bad_version = encode_header_version(2, log_header()).to_vec();
+    let mut bad_version = encode_header_version(1, log_header()).to_vec();
     bad_version[31] ^= 0xFF;
     assert_eq!(decode_header(&bad_version), Err(HeaderError::BadVersion));
     assert_eq!(
@@ -704,6 +725,7 @@ fn non_ascii_and_embedded_nul_roundtrip() {
             kind: "k\0".to_string(),
         }),
         Record::Op(Op::CreateNode {
+            key: None,
             kind: "café".to_string(),
             value: Some("naïve".to_string()),
         }),

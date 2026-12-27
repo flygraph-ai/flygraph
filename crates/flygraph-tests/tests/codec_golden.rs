@@ -62,7 +62,7 @@ fn ready_kept(opened: Opened) -> Vec<u8> {
 
 #[test]
 fn header_golden_bytes() {
-    let golden = hex("464c5947524150480100000000000000010000000000000000000000f08042ed");
+    let golden = hex("464c5947524150480200000000000000010000000000000000000000379886b4");
     assert_eq!(encode_header().as_slice(), golden.as_slice());
     assert_eq!(golden.len(), HEADER_LEN);
     match decode_header(&golden) {
@@ -100,9 +100,9 @@ fn header_short_legacy_and_versions() {
     assert_eq!(decode_header(&legacy), Err(HeaderError::CorruptHeader));
     let v0 = encode_header_v(0, 1);
     assert_eq!(decode_header(&v0), Err(HeaderError::BadVersion));
-    let v2 = encode_header_v(2, 1);
-    assert_eq!(decode_header(&v2), Err(HeaderError::BadVersion));
-    assert_eq!(FORMAT_VERSION, 1);
+    let v1 = encode_header_v(1, 1);
+    assert_eq!(decode_header(&v1), Err(HeaderError::BadVersion));
+    assert_eq!(FORMAT_VERSION, 2);
 }
 
 #[test]
@@ -289,40 +289,50 @@ fn payload_goldens_for_all_ops() {
         }),
     );
     assert_record(
-        &hex("13010000006b00"),
+        &hex("1300010000006b00"),
         Record::Op(Op::CreateNode {
+            key: None,
             kind: "k".to_string(),
             value: None,
         }),
     );
     assert_record(
-        &hex("13010000006b0100000000"),
+        &hex("1300010000006b0100000000"),
         Record::Op(Op::CreateNode {
+            key: None,
             kind: "k".to_string(),
             value: Some(String::new()),
         }),
     );
     assert_record(
-        &hex("13010000006b010100000076"),
+        &hex("1300010000006b010100000076"),
         Record::Op(Op::CreateNode {
+            key: None,
             kind: "k".to_string(),
             value: Some("v".to_string()),
         }),
     );
     assert_record(
         &hex("140300000000000000010000006b00"),
-        Record::Op(Op::LabelNode {
+        Record::Op(Op::SetNodeKind {
             node: 3,
             kind: "k".to_string(),
             value: None,
         }),
     );
     assert_record(
-        &hex("150300000000000000"),
+        &hex("150300000000000000010000006b"),
+        Record::Op(Op::UnsetNodeKind {
+            node: 3,
+            kind: "k".to_string(),
+        }),
+    );
+    assert_record(
+        &hex("160300000000000000"),
         Record::Op(Op::RetireNode { node: 3 }),
     );
     assert_record(
-        &hex("16030000000000000004000000000000000100000065"),
+        &hex("17030000000000000004000000000000000100000065"),
         Record::Op(Op::CreateEdge {
             src: 3,
             dst: 4,
@@ -330,18 +340,18 @@ fn payload_goldens_for_all_ops() {
         }),
     );
     assert_record(
-        &hex("1705000000000000000100000065"),
+        &hex("1805000000000000000100000065"),
         Record::Op(Op::LabelEdge {
             edge: 5,
             kind: "e".to_string(),
         }),
     );
     assert_record(
-        &hex("180500000000000000"),
+        &hex("190500000000000000"),
         Record::Op(Op::RetireEdge { edge: 5 }),
     );
     assert_record(
-        &hex("190300000000000000000000000a00000000000000"),
+        &hex("1a0300000000000000000000000a00000000000000"),
         Record::Op(Op::AcquireClaim {
             node: 3,
             holder: String::new(),
@@ -349,7 +359,7 @@ fn payload_goldens_for_all_ops() {
         }),
     );
     assert_record(
-        &hex("19030000000000000001000000680a00000000000000"),
+        &hex("1a030000000000000001000000680a00000000000000"),
         Record::Op(Op::AcquireClaim {
             node: 3,
             holder: "h".to_string(),
@@ -357,11 +367,11 @@ fn payload_goldens_for_all_ops() {
         }),
     );
     assert_record(
-        &hex("1a0700000000000000"),
+        &hex("1b0700000000000000"),
         Record::Op(Op::RetireClaim { claim: 7 }),
     );
     assert_record(
-        &hex("1b070000000000000001000000681400000000000000"),
+        &hex("1c070000000000000001000000681400000000000000"),
         Record::Op(Op::TransferClaim {
             old: 7,
             holder: "h".to_string(),
@@ -388,13 +398,13 @@ fn payload_refusals() {
     trailing.push(0);
     assert_eq!(decode_record(&trailing), None);
     assert_eq!(decode_record(&hex("1101000000ff")), None);
-    assert_eq!(decode_record(&hex("13010000006b02")), None);
-    assert_eq!(decode_record(&hex("13010000006b020100000076")), None);
+    assert_eq!(decode_record(&hex("1300010000006b02")), None);
+    assert_eq!(decode_record(&hex("1300010000006b020100000076")), None);
     assert_eq!(
         decode_record(&hex("140300000000000000010000006b020100000076")),
         None
     );
-    assert_eq!(decode_record(&hex("1503000000")), None);
+    assert_eq!(decode_record(&hex("1603000000")), None);
     let huge = vec![0x10; MAX_PAYLOAD + 1];
     assert_eq!(decode_record(&huge), None);
     let max_ok = {

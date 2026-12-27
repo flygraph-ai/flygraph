@@ -2,12 +2,13 @@ use crate::clock::{Clock, SystemClock};
 use crate::error::{CoreError, map_store};
 use crate::observe::{
     EdgeView, EntityType, NodeView, Observation, active_claims, active_edges, active_nodes, as_of,
-    claim_of, edge_view, entity_type, event_of, kinds_of, list_edges, list_nodes, node_view,
-    observe, ready, ready_filtered, unclaimed_filtered, unknown_kinds,
+    claim_of, claims_filtered, edge_view, edges_filtered, entity_type, event_of, kinds_of,
+    list_edges, list_nodes, node_by_key, node_view, nodes_by_value, nodes_filtered, observe, ready,
+    ready_filtered, unclaimed_filtered, unknown_kinds,
 };
 use crate::replay::{effective_time, genesis_event, replay, write_event};
 use crate::state::{ClaimRow, Event, State, genesis};
-use flygraph_spec::{ClaimId, EdgeId, EventId, NodeId, Op, Reject};
+use flygraph_spec::{ClaimId, EdgeId, EventId, LogEvent, NodeId, Op, Reject};
 use flygraph_store::Store;
 use std::path::Path;
 
@@ -27,6 +28,10 @@ impl Graph {
         Self::try_open_with_clock(dir, SystemClock)
     }
 
+    pub fn open_wait(dir: &Path, wait_ms: u64) -> Result<Self, CoreError> {
+        Self::open_wait_with_clock(dir, wait_ms, SystemClock)
+    }
+
     pub fn open_shared(dir: &Path) -> Result<Self, CoreError> {
         Self::open_shared_with_clock(dir, SystemClock)
     }
@@ -38,6 +43,15 @@ impl Graph {
 
     pub fn try_open_with_clock(dir: &Path, clock: impl Clock + 'static) -> Result<Self, CoreError> {
         let store = Store::try_open(dir).map_err(map_store)?;
+        Self::finish(store, Box::new(clock), true)
+    }
+
+    pub fn open_wait_with_clock(
+        dir: &Path,
+        wait_ms: u64,
+        clock: impl Clock + 'static,
+    ) -> Result<Self, CoreError> {
+        let store = Store::open_wait(dir, wait_ms).map_err(map_store)?;
         Self::finish(store, Box::new(clock), true)
     }
 
@@ -89,14 +103,30 @@ impl Graph {
     }
 
     pub fn write_at(&mut self, op: Op, now: i64) -> Result<EventId, CoreError> {
+        let ids = self.write_batch_at(std::slice::from_ref(&op), now)?;
+        match ids.first() {
+            Some(id) => Ok(*id),
+            None => Err(CoreError::InvalidInput { code: "write" }),
+        }
+    }
+
+    pub fn write_batch(&mut self, ops: &[Op]) -> Result<Vec<EventId>, CoreError> {
+        let now = self.clock.now_ms();
+        self.write_batch_at(ops, now)
+    }
+
+    pub fn write_batch_at(&mut self, ops: &[Op], now: i64) -> Result<Vec<EventId>, CoreError> {
         if !self.writable {
             return Err(CoreError::ReadOnly);
         }
         if self.store.poisoned() {
             return Err(CoreError::Poisoned);
         }
-        let state = match &self.state {
-            Some(state) => state,
+        if ops.is_empty() {
+            return Err(CoreError::InvalidInput { code: "batch" });
+        }
+        let mut state = match &self.state {
+            Some(state) => state.clone(),
             None => {
                 return Err(CoreError::Replay {
                     expected_seq: 1,
@@ -104,13 +134,17 @@ impl Graph {
                 });
             }
         };
-        let (event, next) = write_event(state, now, &op).map_err(CoreError::Rejected)?;
-        self.store
-            .append(std::slice::from_ref(&event))
-            .map_err(map_store)?;
-        let id = EventId::new(event.seq);
-        self.state = Some(next);
-        Ok(id)
+        let mut events = Vec::new();
+        let mut ids = Vec::new();
+        for op in ops {
+            let (event, next) = write_event(&state, now, op).map_err(CoreError::Rejected)?;
+            ids.push(EventId::new(event.seq));
+            events.push(event);
+            state = next;
+        }
+        self.store.append(&events).map_err(map_store)?;
+        self.state = Some(state);
+        Ok(ids)
     }
 
     pub fn state(&self) -> Option<&State> {
@@ -223,11 +257,20 @@ impl Graph {
         &self,
         ts: i64,
         depends_on: &[&str],
+        done_kinds: &[&str],
         include_kinds: &[&str],
         exclude_kinds: &[&str],
     ) -> Vec<NodeView> {
         match &self.state {
-            Some(state) => ready_filtered(state, ts, depends_on, include_kinds, exclude_kinds),
+            Some(state) => ready_filtered(
+                state,
+                ts,
+                depends_on,
+                done_kinds,
+                &[],
+                include_kinds,
+                exclude_kinds,
+            ),
             None => Vec::new(),
         }
     }
@@ -237,6 +280,33 @@ impl Graph {
             Some(state) => list_nodes(state, include_kinds, exclude_kinds),
             None => Vec::new(),
         }
+    }
+
+    pub fn nodes_filtered(
+        &self,
+        all_of: &[&str],
+        any_of: &[&str],
+        none_of: &[&str],
+        value_kind: Option<&str>,
+        value: Option<&str>,
+    ) -> Vec<NodeView> {
+        match &self.state {
+            Some(state) => nodes_filtered(state, all_of, any_of, none_of, value_kind, value),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn nodes_by_value(&self, kind: Option<&str>, value: &str) -> Vec<NodeView> {
+        match &self.state {
+            Some(state) => nodes_by_value(state, kind, value),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn node_by_key(&self, key: &str) -> Option<NodeView> {
+        self.state
+            .as_ref()
+            .and_then(|state| node_by_key(state, key))
     }
 
     pub fn unclaimed_filtered(
@@ -258,8 +328,30 @@ impl Graph {
         }
     }
 
+    pub fn edges_filtered(
+        &self,
+        kind: Option<&str>,
+        src: Option<NodeId>,
+        dst: Option<NodeId>,
+    ) -> Vec<EdgeView> {
+        match &self.state {
+            Some(state) => edges_filtered(state, kind, src, dst),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn claims_filtered(&self, ts: i64, node: Option<NodeId>) -> Vec<ClaimRow> {
+        match &self.state {
+            Some(state) => claims_filtered(state, ts, node),
+            None => Vec::new(),
+        }
+    }
+
     pub fn entity_type(&self, id: EventId) -> Option<EntityType> {
-        self.state.as_ref().and_then(|state| entity_type(state, id))
+        match self.state.as_ref().map(|state| entity_type(state, id)) {
+            Some(EntityType::Unknown) | None => None,
+            Some(found) => Some(found),
+        }
     }
 
     pub fn event(&self, id: EventId) -> Result<&Event, CoreError> {
@@ -270,6 +362,17 @@ impl Graph {
                 id: id.get(),
             }),
         }
+    }
+
+    pub fn events(&self) -> Vec<Event> {
+        match &self.state {
+            Some(state) => state.events.clone(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn log_events(&self) -> Vec<LogEvent> {
+        self.store.events().cloned().collect()
     }
 
     pub fn node(&self, id: NodeId) -> Result<NodeView, CoreError> {

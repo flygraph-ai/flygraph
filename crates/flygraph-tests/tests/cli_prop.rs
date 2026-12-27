@@ -222,9 +222,11 @@ proptest! {
         for node in &nodes {
             let id = format!("\"node\":{}", node.node);
             prop_assert!(listed.contains(&id));
-            prop_assert!(listed.contains(&node.kind));
-            if let Some(value) = &node.value {
-                prop_assert!(listed.contains(value));
+            for (kind, value) in &node.kinds {
+                prop_assert!(listed.contains(kind));
+                if let Some(text) = value {
+                    prop_assert!(listed.contains(text));
+                }
             }
         }
     }

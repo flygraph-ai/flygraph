@@ -68,6 +68,7 @@ fn seed() -> State {
     let state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "task".to_string(),
             value: None,
         },
@@ -75,6 +76,7 @@ fn seed() -> State {
     let state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "note".to_string(),
             value: None,
         },
@@ -127,7 +129,7 @@ fn shared_kind_predicate_filters_list_ready_and_unclaimed() {
     let state = seed();
     let listed = list_nodes(&state, &["task", "note"], &["note"]);
     assert_eq!(ids(&listed), vec![5]);
-    let ready_nodes = ready_filtered(&state, 2, &[], &["task", "note"], &["note"]);
+    let ready_nodes = ready_filtered(&state, 2, &[], &["note"], &[], &["task", "note"], &["note"]);
     assert_eq!(ids(&ready_nodes), vec![5]);
     let unclaimed = unclaimed_filtered(&state, 2, &["note"], &[]);
     assert_eq!(ids(&unclaimed), vec![6]);

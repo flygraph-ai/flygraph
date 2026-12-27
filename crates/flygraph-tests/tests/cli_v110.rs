@@ -233,7 +233,7 @@ fn equals_flag_syntax_works() {
     let text_status = run_raw(&[&dir_flag, "--format=text", "status"]);
     assert_eq!(exit_code(&text_status), 0);
     let text_status_out = stdout_text(&text_status);
-    if !text_status_out.contains("lastId 1") || !text_status_out.contains("formatVersion 1") {
+    if !text_status_out.contains("lastId 1") || !text_status_out.contains("formatVersion 2") {
         panic!("text status {text_status_out}");
     }
     assert_ok(&run(store.as_path(), &["vocab", "add", "task"]));
@@ -338,7 +338,7 @@ fn status_text_includes_dir() {
     let output = run(store.as_path(), &["--format", "text", "status"]);
     assert_eq!(exit_code(&output), 0);
     let text = stdout_text(&output);
-    if !text.contains("dir ") || !text.contains("lastId 1") || !text.contains("formatVersion 1") {
+    if !text.contains("dir ") || !text.contains("lastId 1") || !text.contains("formatVersion 2") {
         panic!("status text {text}");
     }
 }
@@ -363,7 +363,7 @@ fn status_and_store_text_include_format_version() {
         "lastTime 10",
         "now 10",
         "effectiveTime 10",
-        "formatVersion 1",
+        "formatVersion 2",
     ] {
         if !status_text.contains(line) {
             panic!("status text {status_text}");
@@ -455,9 +455,10 @@ fn edge_history_returns_rows() {
             "blocks",
         ],
     ));
+    assert_ok(&run(store.as_path(), &["vocab", "add", "links"]));
     assert_ok(&run(
         store.as_path(),
-        &["edge", "label", &edge.to_string(), "blocks"],
+        &["edge", "label", &edge.to_string(), "links"],
     ));
     let history = run(store.as_path(), &["edge", "history", &edge.to_string()]);
     assert_ok(&history);

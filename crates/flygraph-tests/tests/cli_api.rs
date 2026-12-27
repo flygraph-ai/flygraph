@@ -654,8 +654,9 @@ fn text_format_status() {
     init_store(&store);
     let output = run(&store, &["--format", "text", "status"]);
     assert_eq!(exit_code(&output), 0);
-    if !stdout_text(&output).contains("lastId 1") {
-        panic!("text {}", stdout_text(&output));
+    let text = stdout_text(&output);
+    if !text.contains("lastId 1") || !text.contains("formatVersion 1") {
+        panic!("text {text}");
     }
 }
 

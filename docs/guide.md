@@ -58,7 +58,7 @@ If `--dir` or `--format` is repeated, the exit code is 2.
 
 The code is `repeatedFlag`.
 
-`--depends-on`, `--kind`, and `--exclude-kind` can repeat.
+`--depends-on`, `--kind`, and `--exclude-kind` can repeat. Help marks those flags with `...`.
 
 If `--now`, `--as-of`, `--value`, or `--expires-at` is repeated, the program uses the last value.
 
@@ -106,6 +106,16 @@ Write commands refuse `--as-of`.
 
 Help writes required flags.
 
+Help marks a repeatable flag with `...`.
+
+`[--depends-on KIND]...`, `[--kind KIND]...`, and `[--exclude-kind KIND]...` can repeat.
+
+`--dir` and `--format` return `repeatedFlag` when they repeat.
+
+Help writes that `status` and `store` are aliases.
+
+Help writes that `--depends-on` follows the edge direction. The `src` node depends on the `dst` node.
+
 `claim acquire` and `claim transfer` need `--expires-at MS`.
 
 Help writes the exit-code summary.
@@ -125,9 +135,20 @@ flygraph clock
 
 `init` writes the genesis header only for a new log file.
 
-`status` and `store` write the store directory, the last event id, the last event time, the clock, and the format version.
+`status` and `store` are aliases. They write the same store metadata payload.
 
-`--format text` on `status` writes a `dir` line.
+The payload includes the store directory, the last event id, the last event time, the clock, the effective time, and the format version.
+
+`--format text` on `status` and `store` writes these lines:
+
+```
+dir PATH
+lastId N
+lastTime MS
+now MS
+effectiveTime MS
+formatVersion 1
+```
 
 `clock` writes the clock, the effective time, and the last event time.
 
@@ -146,8 +167,8 @@ flygraph node record KIND [--value TEXT]
 flygraph node label NODE KIND [--value TEXT]
 flygraph node retire NODE
 flygraph node get NODE
-flygraph node list [--kind KIND]
-flygraph node ready [--depends-on KIND] [--kind KIND] [--exclude-kind KIND]
+flygraph node list [--kind KIND]...
+flygraph node ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]...
 flygraph node unclaimed
 flygraph node history NODE
 ```
@@ -221,7 +242,7 @@ flygraph edge record SRC DST KIND
 flygraph edge label EDGE KIND
 flygraph edge retire EDGE
 flygraph edge get EDGE
-flygraph edge list [--kind KIND]
+flygraph edge list [--kind KIND]...
 flygraph edge history EDGE
 ```
 
@@ -350,7 +371,13 @@ An error object has this form:
 
 `category` is `invalidInput`, `notFound`, `conflict`, `invariant`, or `storage`.
 
-If an id lookup or write fails for an id, and that id is minted, the object also writes `actualType`.
+On exit code 3, a `notFound` object writes `kind` as the expected entity type.
+
+`kind` is `store`, `node`, `edge`, `claim`, or `event`.
+
+`kind` is not a user vocabulary kind.
+
+If an id lookup or write fails for an id, and that id is minted, the object also writes `actualType` beside `kind`.
 
 `actualType` is `genesis`, `vocab`, `retiredVocab`, `node`, `retiredNode`, `edge`, `retiredEdge`, `claim`, `retiredClaim`, or `event`.
 

@@ -86,7 +86,9 @@ Create the store:
 flygraph --now 1000 init
 ```
 
-The program writes a status object. The object includes `dir`, `lastId`, `lastTime`, `now`, `effectiveTime`, and `formatVersion`.
+The program writes a status object. The object includes `dir`, `lastId`, `lastTime`, `now`, `effectiveTime`, and `formatVersion`. `status` and `store` are aliases. They return the same store metadata payload.
+
+`--format text` on `status` and `store` writes `dir`, `lastId`, `lastTime`, `now`, `effectiveTime`, and `formatVersion 1`.
 
 Use `--dir PATH` when the store must live outside `$CWD/.flygraph/`:
 
@@ -176,7 +178,7 @@ List live nodes:
 flygraph --now 1000 node list
 ```
 
-Keep one kind:
+Keep one kind. Repeat `--kind` to keep more than one kind. Help marks that flag as `[--kind KIND]...`:
 
 ```
 flygraph --now 1000 node list --kind task
@@ -244,6 +246,8 @@ flygraph --now 1000 edge list
 flygraph --now 1000 edge list --kind depends
 ```
 
+Repeat `--kind` on `edge list` to keep more than one kind. Help marks that flag as `[--kind KIND]...`.
+
 `edge label` writes a new kind on the edge. The new kind replaces the prior kind:
 
 ```
@@ -258,7 +262,7 @@ flygraph --now 1000 edge history 9
 
 ## Ready work
 
-`node ready` returns live nodes that have no active claim. Bare `node ready` does not inspect edges. `--depends-on KIND` treats an edge of that kind as a blocker. The `src` node depends on the `dst` node. A node is blocked when an active edge of a `--depends-on` kind has that node as `src` and an active node as `dst`.
+`node ready` returns live nodes that have no active claim. Bare `node ready` does not inspect edges. `--depends-on KIND` treats an edge of that kind as a blocker. The `src` node depends on the `dst` node. `edge record SRC DST KIND` means `SRC` is blocked while `DST` is active. A node is blocked when an active edge of a `--depends-on` kind has that node as `src` and an active node as `dst`. Help marks `--depends-on`, `--kind`, and `--exclude-kind` with `...` because those flags can repeat.
 
 ```
 flygraph --now 1000 node ready --depends-on depends
@@ -266,7 +270,7 @@ flygraph --now 1000 node ready --depends-on depends --kind task
 flygraph --now 1000 node ready --depends-on depends --exclude-kind person
 ```
 
-Repeat `--depends-on`, `--kind`, or `--exclude-kind` to name more than one kind. `--kind` keeps ready nodes of that kind. `--exclude-kind` drops ready nodes of that kind.
+Repeat `--depends-on`, `--kind`, or `--exclude-kind` to name more than one kind. `--kind` keeps ready nodes of that kind. `--exclude-kind` drops ready nodes of that kind. If `--dir` or `--format` is repeated, the exit code is 2 and the code is `repeatedFlag`.
 
 `node unclaimed` returns live nodes that have no active claim. `node unclaimed` does not inspect edges.
 
@@ -333,7 +337,11 @@ Use `--now` in tests.
 ```
 flygraph --now 1000 --format text node list
 flygraph --now 1000 --format text edge list
+flygraph --now 1000 --format text status
+flygraph --now 1000 --format text store
 ```
+
+`status --format text` and `store --format text` write `formatVersion 1` with `dir`, `lastId`, `lastTime`, `now`, and `effectiveTime`.
 
 Read the command list:
 
@@ -363,7 +371,9 @@ flygraph claim --help --format text
 
 ## Typed id diagnostics
 
-If an id lookup or write fails for a minted id, the error object writes `actualType`. `actualType` is `genesis`, `vocab`, `retiredVocab`, `node`, `retiredNode`, `edge`, `retiredEdge`, `claim`, `retiredClaim`, or `event`.
+On exit code 3, a `notFound` error writes `kind` as the expected entity type. `kind` is `store`, `node`, `edge`, `claim`, or `event`. `kind` is not a user vocabulary kind such as `person` or `task`.
+
+If an id lookup or write fails for a minted id, the error object writes `actualType` beside `kind`. `actualType` is `genesis`, `vocab`, `retiredVocab`, `node`, `retiredNode`, `edge`, `retiredEdge`, `claim`, `retiredClaim`, or `event`.
 
 `node`, `edge`, and `claim` apply to the canonical entity id. The canonical `vocab add` event id is `vocab` or `retiredVocab`. A `node label`, `edge label`, `vocab retire`, or other retire event id is `event`.
 

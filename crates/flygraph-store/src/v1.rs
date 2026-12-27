@@ -406,7 +406,7 @@ fn emit_create_edge(
     reject_empty_kind(v1_seq, &kind)?;
     let v2_src = lookup(&state.nodes, src)?;
     let v2_dst = lookup(&state.nodes, dst)?;
-    reject_live_triple(state, v1_seq, None, v2_src, v2_dst, &kind)?;
+    reject_live_triple(state, v1_seq, v2_src, v2_dst, &kind)?;
     let v2_edge = state.next_id;
     push_op(
         state,
@@ -439,7 +439,7 @@ fn emit_label_edge(
     reject_empty_kind(v1_seq, &kind)?;
     let v2_edge = lookup(&state.edges, edge)?;
     let (src, dst) = live_ends(state, v2_edge)?;
-    reject_live_triple(state, v1_seq, Some(v2_edge), src, dst, &kind)?;
+    reject_live_triple(state, v1_seq, src, dst, &kind)?;
     push_op(
         state,
         ops,
@@ -456,7 +456,6 @@ fn emit_label_edge(
 fn reject_live_triple(
     state: &MapState,
     seq: u64,
-    skip: Option<u64>,
     src: u64,
     dst: u64,
     kind: &str,
@@ -464,7 +463,7 @@ fn reject_live_triple(
     let clash = state
         .live_edges
         .iter()
-        .any(|row| row.src == src && row.dst == dst && row.kind == kind && skip != Some(row.edge));
+        .any(|row| row.src == src && row.dst == dst && row.kind == kind);
     if clash {
         Err(StoreError::Incompatible {
             seq,

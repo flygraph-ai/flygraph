@@ -574,7 +574,7 @@ Each object needs `"op"` and the fields of that op.
 
 `time` is an integer in Unix milliseconds.
 
-If `time` is absent or not an integer, the exit code is 2.
+If `time` is absent or not an integer JSON number, the exit code is 2.
 
 The error object writes `opIndex` and `"field":"time"`.
 
@@ -694,6 +694,16 @@ flygraph export-v1 [DIR]
 The command does not change that log.
 
 `DIR` is optional. Without `DIR`, the command uses `--dir`.
+
+If `DIR` and `--dir` are both present, `DIR` selects the version 1 store.
+
+If a version 1 event has no lossless version 2 form, `export-v1` fails.
+
+An empty kind is `emptyKind`.
+
+A second live edge with the same source, destination, and kind is `edgeExists`.
+
+The error object writes `expectedSeq` as the version 1 event id.
 
 The success object writes `genesisTime` and `ops`.
 

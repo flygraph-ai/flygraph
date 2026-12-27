@@ -15,6 +15,7 @@ pub enum StoreError {
     Sequence { expected: u64, actual: u64 },
     SeqExhausted,
     Poisoned,
+    Incompatible { seq: u64, code: &'static str },
 }
 
 impl StoreError {
@@ -39,6 +40,7 @@ impl Display for StoreError {
             }
             Self::SeqExhausted => f.write_str("sequence exhausted"),
             Self::Poisoned => f.write_str("poisoned"),
+            Self::Incompatible { seq, code } => write!(f, "{code} at {seq}"),
         }
     }
 }
@@ -56,7 +58,8 @@ impl std::error::Error for StoreError {
             | Self::ReadOnly
             | Self::Sequence { .. }
             | Self::SeqExhausted
-            | Self::Poisoned => None,
+            | Self::Poisoned
+            | Self::Incompatible { .. } => None,
         }
     }
 }

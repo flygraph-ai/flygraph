@@ -90,6 +90,14 @@ struct MapState {
     edges: Vec<(u64, u64)>,
     claims: Vec<(u64, u64)>,
     kinds: Vec<(u64, String)>,
+    live_edges: Vec<LiveEdge>,
+}
+
+struct LiveEdge {
+    edge: u64,
+    src: u64,
+    dst: u64,
+    kind: String,
 }
 
 pub fn export_v1(dir: &Path) -> Result<V1Export, StoreError> {
@@ -211,6 +219,7 @@ fn map_v1_events(events: &[LogEvent]) -> Result<V1Export, StoreError> {
         edges: Vec::new(),
         claims: Vec::new(),
         kinds: Vec::new(),
+        live_edges: Vec::new(),
     };
     let mut ops = Vec::new();
     let mut prev_time = genesis.timestamp;
@@ -252,17 +261,17 @@ fn emit_v1_op(
     ops: &mut Vec<V1TimedOp>,
 ) -> Result<(), StoreError> {
     match op {
-        V1Op::AddKind { kind } => push_op(state, ops, time, Op::AddKind { kind }),
-        V1Op::RetireKind { kind } => push_op(state, ops, time, Op::RetireKind { kind }),
+        V1Op::AddKind { kind } => emit_kind(state, v1_seq, time, kind, true, ops),
+        V1Op::RetireKind { kind } => emit_kind(state, v1_seq, time, kind, false, ops),
         V1Op::CreateNode { kind, value } => emit_create_node(state, v1_seq, time, kind, value, ops),
         V1Op::LabelNode { node, kind, value } => {
-            emit_label_node(state, time, node, kind, value, ops)
+            emit_label_node(state, v1_seq, time, node, kind, value, ops)
         }
         V1Op::RetireNode { node } => emit_retire_node(state, time, node, ops),
         V1Op::CreateEdge { src, dst, kind } => {
             emit_create_edge(state, v1_seq, time, src, dst, kind, ops)
         }
-        V1Op::LabelEdge { edge, kind } => emit_label_edge(state, time, edge, kind, ops),
+        V1Op::LabelEdge { edge, kind } => emit_label_edge(state, v1_seq, time, edge, kind, ops),
         V1Op::RetireEdge { edge } => emit_retire_edge(state, time, edge, ops),
         V1Op::AcquireClaim {
             node,
@@ -278,6 +287,34 @@ fn emit_v1_op(
     }
 }
 
+fn emit_kind(
+    state: &mut MapState,
+    v1_seq: u64,
+    time: i64,
+    kind: String,
+    add: bool,
+    ops: &mut Vec<V1TimedOp>,
+) -> Result<(), StoreError> {
+    reject_empty_kind(v1_seq, &kind)?;
+    let op = if add {
+        Op::AddKind { kind }
+    } else {
+        Op::RetireKind { kind }
+    };
+    push_op(state, ops, time, op)
+}
+
+fn reject_empty_kind(seq: u64, kind: &str) -> Result<(), StoreError> {
+    if kind.is_empty() {
+        Err(StoreError::Incompatible {
+            seq,
+            code: "emptyKind",
+        })
+    } else {
+        Ok(())
+    }
+}
+
 fn emit_create_node(
     state: &mut MapState,
     v1_seq: u64,
@@ -286,6 +323,7 @@ fn emit_create_node(
     value: Option<String>,
     ops: &mut Vec<V1TimedOp>,
 ) -> Result<(), StoreError> {
+    reject_empty_kind(v1_seq, &kind)?;
     let v2_id = state.next_id;
     push_op(
         state,
@@ -304,12 +342,14 @@ fn emit_create_node(
 
 fn emit_label_node(
     state: &mut MapState,
+    v1_seq: u64,
     time: i64,
     node: u64,
     kind: String,
     value: Option<String>,
     ops: &mut Vec<V1TimedOp>,
 ) -> Result<(), StoreError> {
+    reject_empty_kind(v1_seq, &kind)?;
     let v2_node = lookup(&state.nodes, node)?;
     let current = current_kind(state, v2_node)?;
     if current != kind {
@@ -363,8 +403,10 @@ fn emit_create_edge(
     kind: String,
     ops: &mut Vec<V1TimedOp>,
 ) -> Result<(), StoreError> {
+    reject_empty_kind(v1_seq, &kind)?;
     let v2_src = lookup(&state.nodes, src)?;
     let v2_dst = lookup(&state.nodes, dst)?;
+    reject_live_triple(state, v1_seq, None, v2_src, v2_dst, &kind)?;
     let v2_edge = state.next_id;
     push_op(
         state,
@@ -373,30 +415,79 @@ fn emit_create_edge(
         Op::CreateEdge {
             src: NodeId::new(v2_src),
             dst: NodeId::new(v2_dst),
-            kind,
+            kind: kind.clone(),
         },
     )?;
     state.edges.push((v1_seq, v2_edge));
+    state.live_edges.push(LiveEdge {
+        edge: v2_edge,
+        src: v2_src,
+        dst: v2_dst,
+        kind,
+    });
     Ok(())
 }
 
 fn emit_label_edge(
     state: &mut MapState,
+    v1_seq: u64,
     time: i64,
     edge: u64,
     kind: String,
     ops: &mut Vec<V1TimedOp>,
 ) -> Result<(), StoreError> {
+    reject_empty_kind(v1_seq, &kind)?;
     let v2_edge = lookup(&state.edges, edge)?;
+    let (src, dst) = live_ends(state, v2_edge)?;
+    reject_live_triple(state, v1_seq, Some(v2_edge), src, dst, &kind)?;
     push_op(
         state,
         ops,
         time,
         Op::LabelEdge {
             edge: EdgeId::new(v2_edge),
-            kind,
+            kind: kind.clone(),
         },
-    )
+    )?;
+    set_live_kind(state, v2_edge, kind);
+    Ok(())
+}
+
+fn reject_live_triple(
+    state: &MapState,
+    seq: u64,
+    skip: Option<u64>,
+    src: u64,
+    dst: u64,
+    kind: &str,
+) -> Result<(), StoreError> {
+    let clash = state
+        .live_edges
+        .iter()
+        .any(|row| row.src == src && row.dst == dst && row.kind == kind && skip != Some(row.edge));
+    if clash {
+        Err(StoreError::Incompatible {
+            seq,
+            code: "edgeExists",
+        })
+    } else {
+        Ok(())
+    }
+}
+
+fn live_ends(state: &MapState, edge: u64) -> Result<(u64, u64), StoreError> {
+    state
+        .live_edges
+        .iter()
+        .find(|row| row.edge == edge)
+        .map(|row| (row.src, row.dst))
+        .ok_or(bad_body())
+}
+
+fn set_live_kind(state: &mut MapState, edge: u64, kind: String) {
+    if let Some(row) = state.live_edges.iter_mut().find(|row| row.edge == edge) {
+        row.kind = kind;
+    }
 }
 
 fn emit_retire_edge(
@@ -413,7 +504,9 @@ fn emit_retire_edge(
         Op::RetireEdge {
             edge: EdgeId::new(v2_edge),
         },
-    )
+    )?;
+    state.live_edges.retain(|row| row.edge != v2_edge);
+    Ok(())
 }
 
 fn emit_acquire(

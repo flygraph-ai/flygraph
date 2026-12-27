@@ -11,18 +11,10 @@ pub fn parse_batch(text: &str) -> CliResult<Vec<WriteOp>> {
 pub fn parse_batch_replay(text: &str) -> CliResult<Vec<(i64, WriteOp)>> {
     let parsed = parse_batch_ops(text, true)?;
     let mut ops = Vec::new();
-    for (time, op) in parsed {
+    for (index, (time, op)) in parsed.into_iter().enumerate() {
         match time {
             Some(value) => ops.push((value, op)),
-            None => {
-                return Err(Fail::batch_parse(
-                    None,
-                    Some("time"),
-                    "missingField",
-                    "time",
-                    false,
-                ));
-            }
+            None => return Err(batch_field(index, "time", "missingField")),
         }
     }
     Ok(ops)

@@ -1,9 +1,9 @@
 use crate::args::{
     Command, Format, Invocation, allows_after, allows_all_of, allows_claim_node, allows_depends_on,
     allows_done_kind, allows_dst_key, allows_exclude_kind, allows_expect_last_id, allows_key,
-    allows_kind, allows_node_key, allows_src_dst, allows_src_key, allows_strict, allows_ttl_ms,
-    allows_value, allows_value_file, allows_value_kind, allows_window, command_flags, help_for,
-    is_write, needs_expires, parse, require_command_args,
+    allows_kind, allows_node_key, allows_replay, allows_src_dst, allows_src_key, allows_strict,
+    allows_ttl_ms, allows_value, allows_value_file, allows_value_kind, allows_window,
+    command_flags, help_for, is_write, needs_expires, parse, require_command_args,
 };
 use crate::batch::{parse_batch, parse_batch_replay};
 use crate::clock::CliClock;
@@ -133,6 +133,9 @@ fn check_lookup_flags(invocation: &Invocation, command: &Command) -> CliResult<(
     }
     if invocation.expect_last_id.is_some() && !allows_expect_last_id(command) {
         return Err(unexpected(command, "--expect-last-id"));
+    }
+    if invocation.replay && !allows_replay(command) {
+        return Err(unexpected(command, "--replay"));
     }
     if invocation.after.is_some() && !allows_after(command) {
         return Err(unexpected(command, "--after"));
@@ -344,7 +347,7 @@ fn run_export_v1(invocation: &Invocation, dir: Option<&Path>) -> CliResult<()> {
 
 fn export_dir(invocation: &Invocation, dir: Option<&Path>) -> CliResult<std::path::PathBuf> {
     match dir {
-        Some(path) if path.as_os_str().is_empty() => Err(Fail::usage("emptyDir", "--dir")),
+        Some(path) if path.as_os_str().is_empty() => Err(Fail::usage("emptyDir", "DIR")),
         Some(path) => Ok(path.to_path_buf()),
         None => Ok(invocation.dir.clone()),
     }

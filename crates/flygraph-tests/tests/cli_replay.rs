@@ -652,3 +652,81 @@ fn export_v1_rejects_v2_store() {
     let exported = run(store.as_path(), "1000", &["export-v1"]);
     assert_fail(&exported, 6, "badVersion");
 }
+
+fn run_raw(args: &[&str]) -> Output {
+    let mut command = Command::new(flygraph_bin());
+    command.args(args);
+    match command.output() {
+        Ok(output) => output,
+        Err(_) => panic!("spawn"),
+    }
+}
+
+#[test]
+fn export_v1_dir_rejects_replay_flag() {
+    let temp = TempDir::new();
+    let source = temp.store();
+    write_v1_log(source.as_path(), &issue_61_events());
+    let dir = source.to_string_lossy();
+    let failed = run_raw(&["export-v1", dir.as_ref(), "--replay"]);
+    assert_fail(&failed, 2, "unexpectedFlag");
+    if !stderr_text(&failed).contains("\"validFlags\":") {
+        panic!("validFlags {}", stderr_text(&failed));
+    }
+}
+
+fn duplicate_edge_events() -> Vec<LogEvent> {
+    let mut events = vec![v1_event(1, 1000, vec![0x10])];
+    let mut add_task = vec![0x11];
+    add_task.extend(v1_string("task"));
+    events.push(v1_event(2, 1000, add_task));
+    let mut add_dep = vec![0x11];
+    add_dep.extend(v1_string("depends"));
+    events.push(v1_event(3, 1000, add_dep));
+    let mut create = vec![0x13];
+    create.extend(v1_string("task"));
+    create.extend(v1_opt(None));
+    events.push(v1_event(4, 1000, create.clone()));
+    events.push(v1_event(5, 1000, create));
+    let mut edge = vec![0x16];
+    edge.extend(4u64.to_le_bytes());
+    edge.extend(5u64.to_le_bytes());
+    edge.extend(v1_string("depends"));
+    events.push(v1_event(6, 1000, edge.clone()));
+    events.push(v1_event(7, 1000, edge));
+    events
+}
+
+fn empty_kind_events() -> Vec<LogEvent> {
+    let mut events = vec![v1_event(1, 1000, vec![0x10])];
+    let mut add_empty = vec![0x11];
+    add_empty.extend(v1_string(""));
+    events.push(v1_event(2, 1000, add_empty));
+    events
+}
+
+#[test]
+fn export_v1_rejects_duplicate_live_edge() {
+    let temp = TempDir::new();
+    let source = temp.store();
+    write_v1_log(source.as_path(), &duplicate_edge_events());
+    let exported = run(source.as_path(), "1000", &["export-v1"]);
+    assert_fail(&exported, 4, "edgeExists");
+    let err = stderr_text(&exported);
+    if !err.contains("\"expectedSeq\":7") {
+        panic!("seq {err}");
+    }
+}
+
+#[test]
+fn export_v1_rejects_empty_kind() {
+    let temp = TempDir::new();
+    let source = temp.store();
+    write_v1_log(source.as_path(), &empty_kind_events());
+    let exported = run(source.as_path(), "1000", &["export-v1"]);
+    assert_fail(&exported, 5, "emptyKind");
+    let err = stderr_text(&exported);
+    if !err.contains("\"expectedSeq\":2") {
+        panic!("seq {err}");
+    }
+}

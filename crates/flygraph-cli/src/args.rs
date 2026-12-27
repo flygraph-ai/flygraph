@@ -929,6 +929,8 @@ fn scanned_command_known(positionals: &[String]) -> bool {
         positionals.first().map(String::as_str),
         positionals.get(1).map(String::as_str),
     ) {
+        (Some("export-v1"), None) => true,
+        (Some("export-v1"), Some(_)) => positionals.len() == 2,
         (Some(head), None) => known_leaf(head),
         (Some(head), Some(sub)) => known_subcommand(head, sub),
         _ => false,

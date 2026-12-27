@@ -95,6 +95,10 @@ pub enum CoreError {
     Io {
         op: &'static str,
     },
+    ExportV1 {
+        seq: u64,
+        code: &'static str,
+    },
 }
 
 impl CoreError {
@@ -106,7 +110,11 @@ impl CoreError {
             }
             Self::Locked | Self::LastIdMismatch { .. } => Category::Conflict,
             Self::Rejected(reject) | Self::BatchRejected { reject, .. } => reject_category(*reject),
-            Self::Replay { .. } | Self::Sequence { .. } | Self::SeqExhausted => Category::Invariant,
+            Self::ExportV1 { code, .. } if *code == "edgeExists" => Category::Conflict,
+            Self::Replay { .. }
+            | Self::Sequence { .. }
+            | Self::SeqExhausted
+            | Self::ExportV1 { .. } => Category::Invariant,
             Self::BadVersion
             | Self::CorruptHeader
             | Self::Corrupt { .. }
@@ -137,6 +145,7 @@ impl CoreError {
             Self::SeqExhausted => "idsExhausted",
             Self::Frame(error) => error.as_str(),
             Self::Io { .. } => "io",
+            Self::ExportV1 { code, .. } => code,
         }
     }
 
@@ -144,6 +153,7 @@ impl CoreError {
         match self {
             Self::Replay { expected_seq, .. } => Some(*expected_seq),
             Self::Sequence { expected, .. } => Some(*expected),
+            Self::ExportV1 { seq, .. } => Some(*seq),
             _ => None,
         }
     }
@@ -220,6 +230,7 @@ impl Display for CoreError {
             Self::SeqExhausted => f.write_str("sequence exhausted"),
             Self::Frame(error) => write!(f, "{error}"),
             Self::Io { op } => write!(f, "io {op}"),
+            Self::ExportV1 { seq, code } => write!(f, "{code} at {seq}"),
         }
     }
 }
@@ -245,7 +256,8 @@ impl std::error::Error for CoreError {
             | Self::Torn
             | Self::Sequence { .. }
             | Self::SeqExhausted
-            | Self::Io { .. } => None,
+            | Self::Io { .. }
+            | Self::ExportV1 { .. } => None,
         }
     }
 }
@@ -295,5 +307,6 @@ pub fn map_store(error: StoreError) -> CoreError {
         StoreError::Sequence { expected, actual } => CoreError::Sequence { expected, actual },
         StoreError::SeqExhausted => CoreError::SeqExhausted,
         StoreError::Poisoned => CoreError::Poisoned,
+        StoreError::Incompatible { seq, code } => CoreError::ExportV1 { seq, code },
     }
 }

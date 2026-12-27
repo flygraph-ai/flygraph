@@ -1,0 +1,16 @@
+{
+  "name": "flygraph",
+  "owner": {
+    "name": "flygraph-ai",
+    "url": "https://github.com/flygraph-ai"
+  },
+  "description": "Claude Code marketplace for the flygraph plugin.",
+  "plugins": [
+    {
+      "name": "flygraph",
+      "source": ".",
+      "version": "1.1.0",
+      "description": "Agent skill for the flygraph 1.x append-only graph CLI."
+    }
+  ]
+}

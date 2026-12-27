@@ -552,6 +552,76 @@ theorem nodeByKey_unique (s : Store) (h : Inv s) (key : String) (n1 n2 : NodeId)
   · exact absurd ha2 (pw key ha1)
   · exact absurd ha1 (pw key ha2)
 
+theorem reachable_create_named (s : Store) (h : Reachable s) (r : NodeRow) (hr : r ∈ s.nodes)
+    (live : r.action.isRetired = false) : r.eventId = r.node := by
+  induction h generalizing r with
+  | genesis t0 => simp [genesis] at hr
+  | step s s' ts op before accepted ih =>
+    obtain ⟨hv, rfl⟩ := (step_ok_iff _ _ _ _).mp accepted
+    cases hv.rule with
+    | createNode key k v _ _ _ =>
+      simp [apply, applyNodes] at hr
+      rcases hr with rfl | hr
+      · rfl
+      · exact ih r hr live
+    | retireNode n _ =>
+      simp [apply, applyNodes] at hr
+      rcases hr with rfl | hr
+      · simp [NodeAction.isRetired] at live
+      · exact ih r hr live
+    | _ =>
+      simp [apply, applyNodes] at hr
+      exact ih r hr live
+
+theorem node_create_unique (s : Store) (h : Reachable s) (r1 r2 : NodeRow)
+    (h1 : r1 ∈ s.nodes) (h2 : r2 ∈ s.nodes) (n : NodeId)
+    (n1 : r1.node = n) (n2 : r2.node = n)
+    (c1 : r1.action.isRetired = false) (c2 : r2.action.isRetired = false) : r1 = r2 := by
+  have e1 := reachable_create_named s h r1 h1 c1
+  have e2 := reachable_create_named s h r2 h2 c2
+  have sorted := (reachable_inv s h).nodeRowsSorted
+  rcases pairwise_split sorted h1 h2 with eq | pw | pw
+  · exact eq
+  · have : r2.eventId.toNat < r1.eventId.toNat := pw
+    rw [e1, e2, n1, n2] at this
+    exact absurd this (Nat.lt_irrefl _)
+  · have : r1.eventId.toNat < r2.eventId.toNat := pw
+    rw [e1, e2, n1, n2] at this
+    exact absurd this (Nat.lt_irrefl _)
+
+theorem nodeBirthKey_eq_create (s : Store) (h : Reachable s) (r : NodeRow) (hr : r ∈ s.nodes)
+    (key : Option String) (ha : r.action = .create key) :
+    nodeBirthKey s r.node = key := by
+  have hc : r.action.isRetired = false := by simp [ha, NodeAction.isRetired]
+  unfold nodeBirthKey
+  cases hf : s.nodes.find? (fun q => q.node == r.node &&
+      match q.action with | .create _ => true | .retire => false) with
+  | none =>
+    have := List.find?_eq_none.mp hf r hr
+    simp [ha] at this
+  | some q =>
+    have hq := List.mem_of_find?_eq_some hf
+    have hp := List.find?_some hf
+    simp only [Bool.and_eq_true, beq_iff_eq] at hp
+    have qc : q.action.isRetired = false := by
+      cases hqA : q.action with
+      | create _ => simp [NodeAction.isRetired]
+      | retire => simp [hqA] at hp
+    have := node_create_unique s h q r hq hr r.node hp.1 rfl qc hc
+    subst this
+    simp [ha, NodeAction.key]
+
+theorem keyKnown_step (s s' : Store) (ts : Timestamp) (op : Op KindName)
+    (hs : step s ts op = .ok s') (key : String) (hk : keyKnown s.nodes key = true) :
+    keyKnown s'.nodes key = true := by
+  obtain ⟨hv, rfl⟩ := (step_ok_iff s s' ts op).mp hs
+  obtain ⟨r, hr, ha⟩ := (keyKnown_iff s.nodes key).mp hk
+  refine (keyKnown_iff _ _).mpr ⟨r, ?_, ha⟩
+  cases hv.rule with
+  | createNode _ _ _ _ _ _ => simp [apply, applyNodes, hr]
+  | retireNode _ _ => simp [apply, applyNodes, hr]
+  | _ => simp [apply, applyNodes, hr]
+
 theorem readyFiltered_subset_ready (s : Store) (ts : Timestamp)
     (dependsOn doneKinds allOf anyOf noneOf : List KindName) :
     ∀ v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf, v ∈ ready s ts := by
@@ -610,6 +680,74 @@ theorem readyFiltered_empty_filters (s : Store) (ts : Timestamp) :
       (ready s ts).filter fun view => !blockedBy s view.node [] [] := by
   simp [readyFiltered, hasAll, hasAny, hasNone]
 
+theorem readyFiltered_iff (s : Store) (ts : Timestamp)
+    (dependsOn doneKinds allOf anyOf noneOf : List KindName) (v : NodeView) :
+    v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf ↔
+      v ∈ ready s ts ∧ hasAll v allOf = true ∧ hasAny v anyOf = true ∧
+        hasNone v noneOf = true ∧
+          ¬ ∃ e ∈ activeEdges s,
+            e.src = v.node ∧ (dependsOn = [] ∨ e.kind ∈ dependsOn) ∧
+              nodeLive s e.dst = true ∧ ∀ k ∈ doneKinds, s.nodeHasKind e.dst k = false := by
+  simp only [readyFiltered, List.mem_filter, Bool.and_eq_true]
+  constructor
+  · rintro ⟨hr, ⟨⟨⟨ha, hy⟩, hn⟩, hb⟩⟩
+    refine ⟨hr, ha, hy, hn, ?_⟩
+    intro hex
+    have := (blockedBy_iff s v.node dependsOn doneKinds).mpr hex
+    simp [this] at hb
+  · rintro ⟨hr, ha, hy, hn, hnb⟩
+    refine ⟨hr, ⟨⟨⟨ha, hy⟩, hn⟩, ?_⟩⟩
+    cases hb : blockedBy s v.node dependsOn doneKinds
+    · rfl
+    · exact absurd ((blockedBy_iff s v.node dependsOn doneKinds).mp hb) hnb
+
+theorem blockedBy_mono_doneKinds (s : Store) (n : NodeId) (dependsOn doneKinds doneKinds' : List KindName)
+    (sub : ∀ k ∈ doneKinds, k ∈ doneKinds')
+    (hb : blockedBy s n dependsOn doneKinds' = true) :
+    blockedBy s n dependsOn doneKinds = true := by
+  obtain ⟨e, he, hs, hd, hl, hdone⟩ := (blockedBy_iff s n dependsOn doneKinds').mp hb
+  exact (blockedBy_iff s n dependsOn doneKinds).mpr
+    ⟨e, he, hs, hd, hl, fun k hk => hdone k (sub k hk)⟩
+
+theorem blockedBy_mono_dependsOn (s : Store) (n : NodeId) (dependsOn dependsOn' doneKinds : List KindName)
+    (hne : dependsOn ≠ []) (sub : ∀ k ∈ dependsOn, k ∈ dependsOn')
+    (hb : blockedBy s n dependsOn doneKinds = true) :
+    blockedBy s n dependsOn' doneKinds = true := by
+  obtain ⟨e, he, hs, hd, hl, hdone⟩ := (blockedBy_iff s n dependsOn doneKinds).mp hb
+  refine (blockedBy_iff s n dependsOn' doneKinds).mpr ⟨e, he, hs, ?_, hl, hdone⟩
+  cases hd with
+  | inl hempty => exact absurd hempty hne
+  | inr hmem => exact Or.inr (sub e.kind hmem)
+
+theorem readyFiltered_mono (s : Store) (ts : Timestamp)
+    (dependsOn dependsOn' doneKinds doneKinds' allOf anyOf noneOf : List KindName)
+    (hne : dependsOn ≠ [])
+    (depSub : ∀ k ∈ dependsOn, k ∈ dependsOn')
+    (doneSub : ∀ k ∈ doneKinds, k ∈ doneKinds') :
+    (∀ v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf,
+      v ∈ readyFiltered s ts dependsOn doneKinds' allOf anyOf noneOf) ∧
+    (∀ v ∈ readyFiltered s ts dependsOn' doneKinds allOf anyOf noneOf,
+      v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf) := by
+  constructor
+  · intro v hv
+    obtain ⟨hr, ha, hy, hn, hnb⟩ :=
+      (readyFiltered_iff s ts dependsOn doneKinds allOf anyOf noneOf v).mp hv
+    refine (readyFiltered_iff s ts dependsOn doneKinds' allOf anyOf noneOf v).mpr
+      ⟨hr, ha, hy, hn, ?_⟩
+    intro hex
+    exact hnb ((blockedBy_iff s v.node dependsOn doneKinds).mp
+      (blockedBy_mono_doneKinds s v.node dependsOn doneKinds doneKinds' doneSub
+        ((blockedBy_iff s v.node dependsOn doneKinds').mpr hex)))
+  · intro v hv
+    obtain ⟨hr, ha, hy, hn, hnb⟩ :=
+      (readyFiltered_iff s ts dependsOn' doneKinds allOf anyOf noneOf v).mp hv
+    refine (readyFiltered_iff s ts dependsOn doneKinds allOf anyOf noneOf v).mpr
+      ⟨hr, ha, hy, hn, ?_⟩
+    intro hex
+    exact hnb ((blockedBy_iff s v.node dependsOn' doneKinds).mp
+      (blockedBy_mono_dependsOn s v.node dependsOn dependsOn' doneKinds hne depSub
+        ((blockedBy_iff s v.node dependsOn doneKinds).mpr hex)))
+
 theorem unclaimedFiltered_empty (s : Store) (ts : Timestamp) :
     unclaimedFiltered s ts [] [] [] = ready s ts := by
   simp [unclaimedFiltered, hasAll, hasAny, hasNone]
@@ -617,6 +755,24 @@ theorem unclaimedFiltered_empty (s : Store) (ts : Timestamp) :
 theorem entityType_unknown_of_missing (s : Store) (id : EventId)
     (h : (s.events.any fun e => e.id == id) = false) : entityType s id = .unknown := by
   simp [entityType, h]
+
+theorem event_present_of_range (s : Store) (h : Inv s) (id : EventId)
+    (lo : 1 ≤ id.toNat) (hi : id.toNat ≤ s.lastId.toNat) :
+    (s.events.any fun e => e.id == id) = true := by
+  have hlen := lastId_length s h.dense
+  have hmem : id.toNat ∈ List.range' 1 s.events.length := by
+    rw [List.mem_range'_1]
+    constructor
+    · exact lo
+    · omega
+  have hrev : id.toNat ∈ (s.events.map fun e => e.id.toNat) := by
+    have hd := h.dense
+    unfold EventsDense at hd
+    rw [hd, List.mem_reverse]
+    exact hmem
+  obtain ⟨e, he, hid⟩ := List.mem_map.mp hrev
+  have : e.id = id := UInt64.toNat_inj.mp hid
+  exact List.any_eq_true.mpr ⟨e, he, by simp [this]⟩
 
 theorem entityType_unknown_iff (s : Store) (id : EventId) :
     entityType s id = .unknown ↔ (s.events.any fun e => e.id == id) = false := by
@@ -646,6 +802,795 @@ theorem entityType_unknown_iff (s : Store) (id : EventId) :
             · intro hh; cases hh
       exact absurd h hne
   · exact entityType_unknown_of_missing s id
+
+theorem entityType_in_range (s : Store) (h : Inv s) (id : EventId)
+    (lo : 1 ≤ id.toNat) (hi : id.toNat ≤ s.lastId.toNat) :
+    entityType s id ≠ .unknown := by
+  intro hu
+  have := (entityType_unknown_iff s id).mp hu
+  have hp := event_present_of_range s h id lo hi
+  simp [hp] at this
+
+theorem entityType_node_live (s : Store) (id : EventId) (h : entityType s id = .node) :
+    s.nodeKnown id = true ∧ s.nodeRetired id = false := by
+  unfold entityType at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases hf : s.kinds.find? (fun r => r.eventId == id) with
+      | some r =>
+        simp [hf] at h
+        split at h
+        · split at h <;> cases h
+        · cases h
+      | none =>
+        simp [hf] at h
+        split at h
+        · split at h
+          · cases h
+          · rename_i hlisted hret
+            have hn : s.nodeKnown id = true := by
+              obtain ⟨row, hrow, hnode⟩ := hlisted
+              exact List.any_eq_true.mpr ⟨row, hrow, by simp [hnode]⟩
+            exact ⟨hn, Bool.eq_false_iff.mpr hret⟩
+        · split at h
+          · split at h <;> cases h
+          · split at h
+            · split at h <;> cases h
+            · cases h
+
+theorem entityType_retired_node (s : Store) (id : EventId) (h : entityType s id = .retiredNode) :
+    s.nodeRetired id = true := by
+  unfold entityType at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases hf : s.kinds.find? (fun r => r.eventId == id) with
+      | some r =>
+        simp [hf] at h
+        split at h
+        · split at h <;> cases h
+        · cases h
+      | none =>
+        simp [hf] at h
+        split at h
+        · split at h
+          · rename_i hr
+            simpa using hr
+          · cases h
+        · split at h
+          · split at h <;> cases h
+          · split at h
+            · split at h <;> cases h
+            · cases h
+
+theorem entityType_edge_live (s : Store) (id : EventId) (h : entityType s id = .edge) :
+    s.edgeKnown id = true ∧ s.edgeRetired id = false := by
+  unfold entityType at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases hf : s.kinds.find? (fun r => r.eventId == id) with
+      | some r =>
+        simp [hf] at h
+        split at h
+        · split at h <;> cases h
+        · cases h
+      | none =>
+        simp [hf] at h
+        split at h
+        · split at h <;> cases h
+        · split at h
+          · split at h
+            · cases h
+            · rename_i hlisted hret
+              have hk : s.edgeKnown id = true := by
+                obtain ⟨row, hrow, hedge⟩ := hlisted
+                exact List.any_eq_true.mpr ⟨row, hrow, by simp [hedge]⟩
+              exact ⟨hk, Bool.eq_false_iff.mpr hret⟩
+          · split at h
+            · split at h <;> cases h
+            · cases h
+
+theorem entityType_claim_live (s : Store) (id : EventId) (h : entityType s id = .claim) :
+    s.claimKnown id = true ∧ s.claimRetired id = false := by
+  unfold entityType at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases hf : s.kinds.find? (fun r => r.eventId == id) with
+      | some r =>
+        simp [hf] at h
+        split at h
+        · split at h <;> cases h
+        · cases h
+      | none =>
+        simp [hf] at h
+        split at h
+        · split at h <;> cases h
+        · split at h
+          · split at h <;> cases h
+          · split at h
+            · split at h
+              · cases h
+              · rename_i hlisted hret
+                have hk : s.claimKnown id = true := by
+                  obtain ⟨row, hrow, hclaim⟩ := hlisted
+                  exact List.any_eq_true.mpr ⟨row, hrow, by simp [hclaim]⟩
+                exact ⟨hk, Bool.eq_false_iff.mpr hret⟩
+            · cases h
+
+theorem event_range_of_present (s : Store) (h : Inv s) (id : EventId)
+    (hp : (s.events.any fun e => e.id == id) = true) :
+    1 ≤ id.toNat ∧ id.toNat ≤ s.lastId.toNat := by
+  obtain ⟨e, he, hid⟩ := List.any_eq_true.mp hp
+  have : e.id = id := by simpa using hid
+  simpa [this] using event_id_bound s h e he
+
+theorem entityType_known_iff_range (s : Store) (h : Inv s) (id : EventId) :
+    entityType s id ≠ .unknown ↔ 1 ≤ id.toNat ∧ id.toNat ≤ s.lastId.toNat := by
+  constructor
+  · intro hne
+    have hp : (s.events.any fun e => e.id == id) = true := by
+      cases he : s.events.any fun e => e.id == id
+      · exact absurd ((entityType_unknown_iff s id).mpr he) hne
+      · rfl
+    exact event_range_of_present s h id hp
+  · rintro ⟨lo, hi⟩
+    exact entityType_in_range s h id lo hi
+
+theorem kinds_apart (s : Store) (h : Reachable s) :
+    (∀ a ∈ s.kinds, ∀ b ∈ s.nodes, a.eventId ≠ b.eventId) ∧
+      (∀ a ∈ s.kinds, ∀ b ∈ s.edges, a.eventId ≠ b.eventId) ∧
+        (∀ a ∈ s.kinds, ∀ b ∈ s.claims, a.eventId ≠ b.eventId) := by
+  induction h with
+  | genesis t0 => simp [genesis]
+  | step s s' ts op before accepted ih =>
+    have inv := reachable_inv s before
+    have room := ((step_ok_iff s s' ts op).mp accepted).1.idFree
+    have next := nextId_toNat s room
+    have old : ∀ id : EventId, id.toNat ≤ s.lastId.toNat → s.lastId + 1 ≠ id := by
+      rintro id low rfl
+      omega
+    have kI := fun r hr => old _ (inv.kindIds r hr).2
+    have nI := fun r hr => old _ (inv.nodeIds r hr).2
+    have eI := fun r hr => old _ (inv.edgeIds r hr).2
+    have cI := fun r hr => old _ (inv.claimIds r hr).2
+    obtain ⟨hv, rfl⟩ := (step_ok_iff s s' ts op).mp accepted
+    cases hv.rule with
+    | addKind k _ _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        rcases ha with rfl | ha
+        · exact nI b hb
+        · exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges] at hb
+        rcases ha with rfl | ha
+        · exact eI b hb
+        · exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims] at hb
+        rcases ha with rfl | ha
+        · exact cI b hb
+        · exact ih.2.2 a ha b hb
+    | retireKind k _ _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        rcases ha with rfl | ha
+        · exact nI b hb
+        · exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges] at hb
+        rcases ha with rfl | ha
+        · exact eI b hb
+        · exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims] at hb
+        rcases ha with rfl | ha
+        · exact cI b hb
+        · exact ih.2.2 a ha b hb
+    | createNode _ _ _ _ _ _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        rcases hb with rfl | hb
+        · exact (kI a ha).symm
+        · exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges] at hb
+        exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims] at hb
+        exact ih.2.2 a ha b hb
+    | setNodeKind _ _ _ _ _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges] at hb
+        exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims] at hb
+        exact ih.2.2 a ha b hb
+    | unsetNodeKind _ _ _ _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges] at hb
+        exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims] at hb
+        exact ih.2.2 a ha b hb
+    | retireNode _ _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        rcases hb with rfl | hb
+        · exact (kI a ha).symm
+        · exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges] at hb
+        exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims] at hb
+        exact ih.2.2 a ha b hb
+    | createEdge _ _ _ _ _ _ _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges] at hb
+        rcases hb with rfl | hb
+        · exact (kI a ha).symm
+        · exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims] at hb
+        exact ih.2.2 a ha b hb
+    | labelEdge e k _ _ _ ends _ _ _ _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges, ends] at hb
+        rcases hb with rfl | hb
+        · exact (kI a ha).symm
+        · exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims] at hb
+        exact ih.2.2 a ha b hb
+    | retireEdge e listed _ =>
+      obtain ⟨_, _, ends⟩ := edgeEndpoints_of_listed listed
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges, ends] at hb
+        rcases hb with rfl | hb
+        · exact (kI a ha).symm
+        · exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims] at hb
+        exact ih.2.2 a ha b hb
+    | acquireClaim _ _ _ _ _ _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges] at hb
+        exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims] at hb
+        rcases hb with rfl | hb
+        · exact (kI a ha).symm
+        · exact ih.2.2 a ha b hb
+    | retireClaim c old lease _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges] at hb
+        exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims, lease] at hb
+        rcases hb with rfl | hb
+        · exact (kI a ha).symm
+        · exact ih.2.2 a ha b hb
+    | transferClaim o holder x old lease _ _ _ _ =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyNodes] at hb
+        exact ih.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyEdges] at hb
+        exact ih.2.1 a ha b hb
+      · intro a ha b hb
+        simp [apply, applyKinds] at ha
+        simp [apply, applyClaims, lease] at hb
+        rcases hb with rfl | hb
+        · exact (kI a ha).symm
+        · rcases hb with rfl | hb
+          · exact (kI a ha).symm
+          · exact ih.2.2 a ha b hb
+
+theorem entityType_genesis_iff (s : Store) (id : EventId) :
+    entityType s id = .genesis ↔
+      (s.events.any fun e => e.id == id) = true ∧ id = 1 := by
+  constructor
+  · intro h
+    cases hp : s.events.any fun e => e.id == id
+    · simp [entityType, hp] at h
+    · refine ⟨rfl, ?_⟩
+      by_cases hid : id = 1
+      · exact hid
+      · have hne : (id == 1) = false := beq_eq_false_iff_ne.mpr hid
+        simp [entityType, hp, hne] at h
+        cases hf : s.kinds.find? (fun r => r.eventId == id) with
+        | some r =>
+          simp [hf] at h
+          cases ha : r.action
+          · cases hr : kindRetired s.kinds r.kind <;> simp [ha, hr] at h <;> cases h
+          · simp [ha] at h
+        | none =>
+          simp [hf] at h
+          split at h
+          · split at h <;> cases h
+          · split at h
+            · split at h <;> cases h
+            · split at h
+              · split at h <;> cases h
+              · cases h
+  · rintro ⟨hp, hid⟩
+    subst hid
+    simp [entityType, hp]
+
+theorem entityType_vocab_iff (s : Store) (id : EventId) :
+    entityType s id = .vocab ↔
+      (s.events.any fun e => e.id == id) = true ∧ (id == 1) = false ∧
+        ∃ r, s.kinds.find? (fun q => q.eventId == id) = some r ∧
+          r.action = .add ∧ kindRetired s.kinds r.kind = false := by
+  constructor
+  · intro h
+    cases hp : s.events.any fun e => e.id == id
+    · simp [entityType, hp] at h
+    · refine ⟨rfl, ?_⟩
+      by_cases hid : (id == 1) = true
+      · simp [entityType, hp, hid] at h
+      · have hne : (id == 1) = false := Bool.eq_false_iff.mpr hid
+        refine ⟨hne, ?_⟩
+        cases hf : s.kinds.find? (fun r => r.eventId == id) with
+        | none =>
+          simp [entityType, hp, hne, hf] at h
+          split at h
+          · split at h <;> cases h
+          · split at h
+            · split at h <;> cases h
+            · split at h
+              · split at h <;> cases h
+              · cases h
+        | some r =>
+          simp [entityType, hp, hne, hf] at h
+          cases ha : r.action
+          · cases hr : kindRetired s.kinds r.kind
+            · exact ⟨r, rfl, ha, hr⟩
+            · simp [ha, hr] at h
+          · simp [ha] at h
+  · rintro ⟨hp, hne, r, hf, ha, hr⟩
+    simp [entityType, hp, hne, hf, ha, hr]
+
+theorem entityType_retired_vocab_iff (s : Store) (id : EventId) :
+    entityType s id = .retiredVocab ↔
+      (s.events.any fun e => e.id == id) = true ∧ (id == 1) = false ∧
+        ∃ r, s.kinds.find? (fun q => q.eventId == id) = some r ∧
+          r.action = .add ∧ kindRetired s.kinds r.kind = true := by
+  constructor
+  · intro h
+    cases hp : s.events.any fun e => e.id == id
+    · simp [entityType, hp] at h
+    · refine ⟨rfl, ?_⟩
+      by_cases hid : (id == 1) = true
+      · simp [entityType, hp, hid] at h
+      · have hne : (id == 1) = false := Bool.eq_false_iff.mpr hid
+        refine ⟨hne, ?_⟩
+        cases hf : s.kinds.find? (fun r => r.eventId == id) with
+        | none =>
+          simp [entityType, hp, hne, hf] at h
+          split at h
+          · split at h <;> cases h
+          · split at h
+            · split at h <;> cases h
+            · split at h
+              · split at h <;> cases h
+              · cases h
+        | some r =>
+          simp [entityType, hp, hne, hf] at h
+          cases ha : r.action
+          · cases hr : kindRetired s.kinds r.kind
+            · simp [ha, hr] at h
+            · exact ⟨r, rfl, ha, hr⟩
+          · simp [ha] at h
+  · rintro ⟨hp, hne, r, hf, ha, hr⟩
+    simp [entityType, hp, hne, hf, ha, hr]
+
+theorem entityType_node_iff (s : Store) (id : EventId) :
+    entityType s id = .node ↔
+      (s.events.any fun e => e.id == id) = true ∧ (id == 1) = false ∧
+        s.kinds.find? (fun r => r.eventId == id) = none ∧
+          s.nodeKnown id = true ∧ s.nodeRetired id = false := by
+  constructor
+  · intro h
+    cases hp : s.events.any fun e => e.id == id
+    · simp [entityType, hp] at h
+    · refine ⟨rfl, ?_⟩
+      by_cases hid : (id == 1) = true
+      · simp [entityType, hp, hid] at h
+      · have hne : (id == 1) = false := Bool.eq_false_iff.mpr hid
+        refine ⟨hne, ?_⟩
+        cases hf : s.kinds.find? (fun r => r.eventId == id) with
+        | some r =>
+          simp [entityType, hp, hne, hf] at h
+          cases ha : r.action
+          · cases hr : kindRetired s.kinds r.kind <;> simp [ha, hr] at h <;> cases h
+          · simp [ha] at h
+        | none =>
+          refine ⟨rfl, ?_⟩
+          simp [entityType, hp, hne, hf] at h
+          split at h
+          · rename_i hlisted
+            split at h
+            · cases h
+            · rename_i hret
+              have hn : s.nodeKnown id = true := by
+                obtain ⟨row, hrow, hnode⟩ := hlisted
+                exact List.any_eq_true.mpr ⟨row, hrow, by simp [hnode]⟩
+              exact ⟨hn, Bool.eq_false_iff.mpr hret⟩
+          · split at h
+            · split at h <;> cases h
+            · split at h
+              · split at h <;> cases h
+              · cases h
+  · rintro ⟨hp, hne, hf, hn, hr⟩
+    have hlisted : (s.nodes.any fun r => r.node == id) = true := hn
+    simp [entityType, hp, hne, hf, hlisted, hr]
+
+theorem entityType_retired_node_iff (s : Store) (id : EventId) :
+    entityType s id = .retiredNode ↔
+      (s.events.any fun e => e.id == id) = true ∧ (id == 1) = false ∧
+        s.kinds.find? (fun r => r.eventId == id) = none ∧ s.nodeRetired id = true := by
+  constructor
+  · intro h
+    cases hp : s.events.any fun e => e.id == id
+    · simp [entityType, hp] at h
+    · refine ⟨rfl, ?_⟩
+      by_cases hid : (id == 1) = true
+      · simp [entityType, hp, hid] at h
+      · have hne : (id == 1) = false := Bool.eq_false_iff.mpr hid
+        refine ⟨hne, ?_⟩
+        cases hf : s.kinds.find? (fun r => r.eventId == id) with
+        | some r =>
+          simp [entityType, hp, hne, hf] at h
+          cases ha : r.action
+          · cases hr : kindRetired s.kinds r.kind <;> simp [ha, hr] at h <;> cases h
+          · simp [ha] at h
+        | none =>
+          refine ⟨rfl, ?_⟩
+          simp [entityType, hp, hne, hf] at h
+          split at h
+          · split at h
+            · assumption
+            · cases h
+          · split at h
+            · split at h <;> cases h
+            · split at h
+              · split at h <;> cases h
+              · cases h
+  · rintro ⟨hp, hne, hf, hr⟩
+    have hlisted : (s.nodes.any fun r => r.node == id) = true := by
+      obtain ⟨row, hrow, hnode, _⟩ := (nodeRetired_iff s id).mp hr
+      exact List.any_eq_true.mpr ⟨row, hrow, by simp [hnode]⟩
+    simp [entityType, hp, hne, hf, hlisted, hr]
+
+theorem entityType_edge_iff (s : Store) (id : EventId) :
+    entityType s id = .edge ↔
+      (s.events.any fun e => e.id == id) = true ∧ (id == 1) = false ∧
+        s.kinds.find? (fun r => r.eventId == id) = none ∧
+          (s.nodes.any fun r => r.node == id) = false ∧
+            s.edgeKnown id = true ∧ s.edgeRetired id = false := by
+  constructor
+  · intro h
+    cases hp : s.events.any fun e => e.id == id
+    · simp [entityType, hp] at h
+    · refine ⟨rfl, ?_⟩
+      by_cases hid : (id == 1) = true
+      · simp [entityType, hp, hid] at h
+      · have hne : (id == 1) = false := Bool.eq_false_iff.mpr hid
+        refine ⟨hne, ?_⟩
+        cases hf : s.kinds.find? (fun r => r.eventId == id) with
+        | some r =>
+          simp [entityType, hp, hne, hf] at h
+          cases ha : r.action
+          · cases hr : kindRetired s.kinds r.kind <;> simp [ha, hr] at h <;> cases h
+          · simp [ha] at h
+        | none =>
+          refine ⟨rfl, ?_⟩
+          simp [entityType, hp, hne, hf] at h
+          split at h
+          · split at h <;> cases h
+          · rename_i hnodes
+            have hnf : (s.nodes.any fun r => r.node == id) = false := by
+              cases hany : s.nodes.any fun r => r.node == id
+              · rfl
+              · obtain ⟨row, hrow, hnode⟩ := List.any_eq_true.mp hany
+                exact absurd ⟨row, hrow, by simpa using hnode⟩ hnodes
+            refine ⟨hnf, ?_⟩
+            split at h
+            · rename_i hlisted
+              split at h
+              · cases h
+              · rename_i hret
+                have hk : s.edgeKnown id = true := by
+                  obtain ⟨row, hrow, hedge⟩ := hlisted
+                  exact List.any_eq_true.mpr ⟨row, hrow, by simp [hedge]⟩
+                exact ⟨hk, Bool.eq_false_iff.mpr hret⟩
+            · split at h
+              · split at h <;> cases h
+              · cases h
+  · rintro ⟨hp, hne, hf, hnodes, hk, hr⟩
+    have hlisted : (s.edges.any fun r => r.edge == id) = true := hk
+    simp [entityType, hp, hne, hf, hnodes, hlisted, hr]
+
+theorem entityType_retired_edge_iff (s : Store) (id : EventId) :
+    entityType s id = .retiredEdge ↔
+      (s.events.any fun e => e.id == id) = true ∧ (id == 1) = false ∧
+        s.kinds.find? (fun r => r.eventId == id) = none ∧
+          (s.nodes.any fun r => r.node == id) = false ∧ s.edgeRetired id = true := by
+  constructor
+  · intro h
+    cases hp : s.events.any fun e => e.id == id
+    · simp [entityType, hp] at h
+    · refine ⟨rfl, ?_⟩
+      by_cases hid : (id == 1) = true
+      · simp [entityType, hp, hid] at h
+      · have hne : (id == 1) = false := Bool.eq_false_iff.mpr hid
+        refine ⟨hne, ?_⟩
+        cases hf : s.kinds.find? (fun r => r.eventId == id) with
+        | some r =>
+          simp [entityType, hp, hne, hf] at h
+          cases ha : r.action
+          · cases hr : kindRetired s.kinds r.kind <;> simp [ha, hr] at h <;> cases h
+          · simp [ha] at h
+        | none =>
+          refine ⟨rfl, ?_⟩
+          simp [entityType, hp, hne, hf] at h
+          split at h
+          · split at h <;> cases h
+          · rename_i hnodes
+            have hnf : (s.nodes.any fun r => r.node == id) = false := by
+              cases hany : s.nodes.any fun r => r.node == id
+              · rfl
+              · obtain ⟨row, hrow, hnode⟩ := List.any_eq_true.mp hany
+                exact absurd ⟨row, hrow, by simpa using hnode⟩ hnodes
+            refine ⟨hnf, ?_⟩
+            split at h
+            · split at h
+              · assumption
+              · cases h
+            · split at h
+              · split at h <;> cases h
+              · cases h
+  · rintro ⟨hp, hne, hf, hnodes, hr⟩
+    have hlisted : (s.edges.any fun r => r.edge == id) = true := by
+      obtain ⟨row, hrow, hedge, _⟩ := (edgeRetired_iff s id).mp hr
+      exact List.any_eq_true.mpr ⟨row, hrow, by simp [hedge]⟩
+    simp [entityType, hp, hne, hf, hnodes, hlisted, hr]
+
+theorem entityType_claim_iff (s : Store) (id : EventId) :
+    entityType s id = .claim ↔
+      (s.events.any fun e => e.id == id) = true ∧ (id == 1) = false ∧
+        s.kinds.find? (fun r => r.eventId == id) = none ∧
+          (s.nodes.any fun r => r.node == id) = false ∧
+            (s.edges.any fun r => r.edge == id) = false ∧
+              s.claimKnown id = true ∧ s.claimRetired id = false := by
+  constructor
+  · intro h
+    cases hp : s.events.any fun e => e.id == id
+    · simp [entityType, hp] at h
+    · refine ⟨rfl, ?_⟩
+      by_cases hid : (id == 1) = true
+      · simp [entityType, hp, hid] at h
+      · have hne : (id == 1) = false := Bool.eq_false_iff.mpr hid
+        refine ⟨hne, ?_⟩
+        cases hf : s.kinds.find? (fun r => r.eventId == id) with
+        | some r =>
+          simp [entityType, hp, hne, hf] at h
+          cases ha : r.action
+          · cases hr : kindRetired s.kinds r.kind <;> simp [ha, hr] at h <;> cases h
+          · simp [ha] at h
+        | none =>
+          refine ⟨rfl, ?_⟩
+          simp [entityType, hp, hne, hf] at h
+          split at h
+          · split at h <;> cases h
+          · rename_i hnodes
+            have hnf : (s.nodes.any fun r => r.node == id) = false := by
+              cases hany : s.nodes.any fun r => r.node == id
+              · rfl
+              · obtain ⟨row, hrow, hnode⟩ := List.any_eq_true.mp hany
+                exact absurd ⟨row, hrow, by simpa using hnode⟩ hnodes
+            refine ⟨hnf, ?_⟩
+            split at h
+            · split at h <;> cases h
+            · rename_i hedges
+              have hef : (s.edges.any fun r => r.edge == id) = false := by
+                cases hany : s.edges.any fun r => r.edge == id
+                · rfl
+                · obtain ⟨row, hrow, hedge⟩ := List.any_eq_true.mp hany
+                  exact absurd ⟨row, hrow, by simpa using hedge⟩ hedges
+              refine ⟨hef, ?_⟩
+              split at h
+              · rename_i hlisted
+                split at h
+                · cases h
+                · rename_i hret
+                  have hk : s.claimKnown id = true := by
+                    obtain ⟨row, hrow, hclaim⟩ := hlisted
+                    exact List.any_eq_true.mpr ⟨row, hrow, by simp [hclaim]⟩
+                  exact ⟨hk, Bool.eq_false_iff.mpr hret⟩
+              · cases h
+  · rintro ⟨hp, hne, hf, hnodes, hedges, hk, hr⟩
+    have hlisted : (s.claims.any fun r => r.claim == id) = true := hk
+    simp [entityType, hp, hne, hf, hnodes, hedges, hlisted, hr]
+
+theorem entityType_retired_claim_iff (s : Store) (id : EventId) :
+    entityType s id = .retiredClaim ↔
+      (s.events.any fun e => e.id == id) = true ∧ (id == 1) = false ∧
+        s.kinds.find? (fun r => r.eventId == id) = none ∧
+          (s.nodes.any fun r => r.node == id) = false ∧
+            (s.edges.any fun r => r.edge == id) = false ∧ s.claimRetired id = true := by
+  constructor
+  · intro h
+    cases hp : s.events.any fun e => e.id == id
+    · simp [entityType, hp] at h
+    · refine ⟨rfl, ?_⟩
+      by_cases hid : (id == 1) = true
+      · simp [entityType, hp, hid] at h
+      · have hne : (id == 1) = false := Bool.eq_false_iff.mpr hid
+        refine ⟨hne, ?_⟩
+        cases hf : s.kinds.find? (fun r => r.eventId == id) with
+        | some r =>
+          simp [entityType, hp, hne, hf] at h
+          cases ha : r.action
+          · cases hr : kindRetired s.kinds r.kind <;> simp [ha, hr] at h <;> cases h
+          · simp [ha] at h
+        | none =>
+          refine ⟨rfl, ?_⟩
+          simp [entityType, hp, hne, hf] at h
+          split at h
+          · split at h <;> cases h
+          · rename_i hnodes
+            have hnf : (s.nodes.any fun r => r.node == id) = false := by
+              cases hany : s.nodes.any fun r => r.node == id
+              · rfl
+              · obtain ⟨row, hrow, hnode⟩ := List.any_eq_true.mp hany
+                exact absurd ⟨row, hrow, by simpa using hnode⟩ hnodes
+            refine ⟨hnf, ?_⟩
+            split at h
+            · split at h <;> cases h
+            · rename_i hedges
+              have hef : (s.edges.any fun r => r.edge == id) = false := by
+                cases hany : s.edges.any fun r => r.edge == id
+                · rfl
+                · obtain ⟨row, hrow, hedge⟩ := List.any_eq_true.mp hany
+                  exact absurd ⟨row, hrow, by simpa using hedge⟩ hedges
+              refine ⟨hef, ?_⟩
+              split at h
+              · split at h
+                · assumption
+                · cases h
+              · cases h
+  · rintro ⟨hp, hne, hf, hnodes, hedges, hr⟩
+    have hlisted : (s.claims.any fun r => r.claim == id) = true := by
+      obtain ⟨row, hrow, hclaim, _⟩ := (claimRetired_iff s id).mp hr
+      exact List.any_eq_true.mpr ⟨row, hrow, by simp [hclaim]⟩
+    simp [entityType, hp, hne, hf, hnodes, hedges, hlisted, hr]
+
+theorem entityType_event_iff (s : Store) (id : EventId) :
+    entityType s id = .event ↔
+      (s.events.any fun e => e.id == id) = true ∧ (id == 1) = false ∧
+        ((∃ r, s.kinds.find? (fun q => q.eventId == id) = some r ∧ r.action ≠ .add) ∨
+          (s.kinds.find? (fun q => q.eventId == id) = none ∧
+            (s.nodes.any fun r => r.node == id) = false ∧
+              (s.edges.any fun r => r.edge == id) = false ∧
+                (s.claims.any fun r => r.claim == id) = false)) := by
+  constructor
+  · intro h
+    cases hp : s.events.any fun e => e.id == id
+    · simp [entityType, hp] at h
+    · refine ⟨rfl, ?_⟩
+      by_cases hid : (id == 1) = true
+      · simp [entityType, hp, hid] at h
+      · have hne : (id == 1) = false := Bool.eq_false_iff.mpr hid
+        refine ⟨hne, ?_⟩
+        cases hf : s.kinds.find? (fun r => r.eventId == id) with
+        | some r =>
+          simp [entityType, hp, hne, hf] at h
+          cases ha : r.action
+          · simp [ha] at h
+            split at h <;> cases h
+          · exact Or.inl ⟨r, rfl, by simp [ha]⟩
+        | none =>
+          refine Or.inr ⟨rfl, ?_⟩
+          cases hn : s.nodes.any fun r => r.node == id
+          · refine ⟨rfl, ?_⟩
+            cases hedg : s.edges.any fun r => r.edge == id
+            · refine ⟨rfl, ?_⟩
+              cases hc : s.claims.any fun r => r.claim == id
+              · rfl
+              · simp [entityType, hp, hne, hf, hn, hedg, hc] at h
+                split at h <;> cases h
+            · simp [entityType, hp, hne, hf, hn, hedg] at h
+              split at h <;> cases h
+          · simp [entityType, hp, hne, hf, hn] at h
+            split at h <;> cases h
+  · rintro ⟨hp, hne, hrest⟩
+    cases hrest with
+    | inl hex =>
+      obtain ⟨r, hf, ha⟩ := hex
+      cases hact : r.action
+      · exact absurd hact ha
+      · simp [entityType, hp, hne, hf, hact]
+    | inr hnone =>
+      obtain ⟨hf, hnodes, hedges, hclaims⟩ := hnone
+      simp [entityType, hp, hne, hf, hnodes, hedges, hclaims]
 
 theorem unknownKinds_sorted (s : Store) (names : List KindName) :
     (unknownKinds s names).Pairwise (· ≤ ·) := by
@@ -823,6 +1768,125 @@ theorem activeNodes_complete (s : Store) (h : Inv s) (n : NodeId) :
     refine ⟨⟨n, nodeBirthKey s n, currentNodeKinds s n⟩, ?_, rfl⟩
     exact (activeNodes_iff s h _).mpr ⟨live, rfl, rfl⟩
 
+theorem nodeByKey_iff (s : Store) (h : Reachable s) (key : String) (v : NodeView) :
+    nodeByKey s key = some v ↔ v ∈ activeNodes s ∧ v.key = some key := by
+  have inv := reachable_inv s h
+  constructor
+  · intro hb
+    unfold nodeByKey at hb
+    cases hf : s.nodes.find? (fun r => r.action == .create (some key)) with
+    | none => simp [hf] at hb
+    | some r =>
+      by_cases hlive : s.nodeLive r.node = true
+      · simp [hf, hlive] at hb
+        have hv := (nodeView_some s r.node v).mp hb
+        have hr := List.mem_of_find?_eq_some hf
+        have ha : r.action = .create (some key) := by
+          simpa using List.find?_some hf
+        have hkey : nodeBirthKey s r.node = some key :=
+          nodeBirthKey_eq_create s h r hr (some key) ha
+        refine ⟨(activeNodes_iff s inv v).mpr ⟨?_, ?_, ?_⟩, ?_⟩
+        · simpa [hv.1] using hlive
+        · simpa [hv.1] using hv.2.2.1
+        · simpa [hv.1] using hv.2.2.2
+        · exact (hv.2.2.1.trans (by simp [hv.1])).trans hkey
+      · simp [hf, hlive] at hb
+  · rintro ⟨hv, hk⟩
+    obtain ⟨hlive, hbirth, hkinds⟩ := (activeNodes_iff s inv v).mp hv
+    have hknown : s.nodeKnown v.node = true := by
+      simp [State.nodeLive, Bool.and_eq_true] at hlive
+      exact hlive.1
+    obtain ⟨r, hr, hn, _, hne⟩ :=
+      node_id_is_event_id s inv v.node ((nodeKnown_iff s v.node).mp hknown)
+    have ha : ∃ k, r.action = .create k := by
+      cases hact : r.action with
+      | create k => exact ⟨k, rfl⟩
+      | retire => exact absurd hact hne
+    obtain ⟨k, hact⟩ := ha
+    have hbk : nodeBirthKey s r.node = k := nodeBirthKey_eq_create s h r hr k hact
+    have : k = some key := by
+      rw [hn] at hbk
+      exact hbk.symm.trans (hbirth.symm.trans hk)
+    subst this
+    unfold nodeByKey
+    cases hf : s.nodes.find? (fun q => q.action == .create (some key)) with
+    | none =>
+      have := List.find?_eq_none.mp hf r hr
+      simp [hact] at this
+    | some q =>
+      have hq := List.mem_of_find?_eq_some hf
+      have hqa : q.action = .create (some key) := by simpa using List.find?_some hf
+      have qn : q.node = v.node :=
+        nodeByKey_unique s inv key q.node v.node
+          ⟨q, hq, hqa, rfl⟩ ⟨r, hr, by simp [hact], hn⟩
+      have hqlive : s.nodeLive q.node = true := by simpa [qn] using hlive
+      simp [hf, hqlive]
+      exact (nodeView_some s q.node v).mpr ⟨qn.symm, by simpa [qn] using hlive,
+        by simp [qn, hbirth], by simpa [qn] using hkinds⟩
+
+theorem key_permanent (s s' : Store) (h : Reachable s) (ts : Timestamp) (op : Op KindName)
+    (hs : step s ts op = .ok s') (key : String) (v : NodeView)
+    (hb : nodeByKey s key = some v) :
+    keyKnown s.nodes key = true ∧ keyKnown s'.nodes key = true ∧
+      (∀ w, nodeByKey s' key = some w → w.node = v.node) := by
+  have inv := reachable_inv s h
+  have hv := (nodeByKey_iff s h key v).mp hb
+  have hknown : s.nodeKnown v.node = true := by
+    have := ((activeNodes_iff s inv v).mp hv.1).1
+    simp [State.nodeLive, Bool.and_eq_true] at this
+    exact this.1
+  obtain ⟨r, hr, hn, _, hne⟩ :=
+    node_id_is_event_id s inv v.node ((nodeKnown_iff s v.node).mp hknown)
+  have ha : r.action = .create (some key) := by
+    cases hact : r.action with
+    | create k =>
+      have hbk := nodeBirthKey_eq_create s h r hr k hact
+      have hvk := ((activeNodes_iff s inv v).mp hv.1).2.1
+      have : k = some key := by
+        rw [hn] at hbk
+        exact hbk.symm.trans (hvk.symm.trans hv.2)
+      simp [this]
+    | retire => exact absurd hact hne
+  have hk : keyKnown s.nodes key = true := (keyKnown_iff _ _).mpr ⟨r, hr, ha⟩
+  refine ⟨hk, keyKnown_step s s' ts op hs key hk, ?_⟩
+  intro w hw
+  have hs' : Reachable s' := Reachable.step s s' ts op h hs
+  have hw' := (nodeByKey_iff s' hs' key w).mp hw
+  have inv' := reachable_inv s' hs'
+  have hwk : s'.nodeKnown w.node = true := by
+    have := ((activeNodes_iff s' inv' w).mp hw'.1).1
+    simp [State.nodeLive, Bool.and_eq_true] at this
+    exact this.1
+  obtain ⟨q, hq, qn, _, qne⟩ :=
+    node_id_is_event_id s' inv' w.node ((nodeKnown_iff s' w.node).mp hwk)
+  have qa : q.action = .create (some key) := by
+    cases hact : q.action with
+    | create k =>
+      have hbk := nodeBirthKey_eq_create s' hs' q hq k hact
+      have hwkkey := ((activeNodes_iff s' inv' w).mp hw'.1).2.1
+      have : k = some key := by
+        rw [qn] at hbk
+        exact hbk.symm.trans (hwkkey.symm.trans hw'.2)
+      simp [this]
+    | retire => exact absurd hact qne
+  obtain ⟨hvld, rfl⟩ := (step_ok_iff s s' ts op).mp hs
+  cases hvld.rule with
+  | createNode optKey k val _ keyFresh _ =>
+    simp [apply, applyNodes] at hq
+    rcases hq with rfl | hq
+    · have : optKey = some key := by
+        simpa using qa
+      exact absurd ((keyKnown_iff s.nodes key).mp hk) (keyFresh key this)
+    · exact nodeByKey_unique s inv key w.node v.node ⟨q, hq, qa, qn⟩ ⟨r, hr, ha, hn⟩
+  | retireNode n _ =>
+    simp [apply, applyNodes] at hq
+    rcases hq with rfl | hq
+    · cases qa
+    · exact nodeByKey_unique s inv key w.node v.node ⟨q, hq, qa, qn⟩ ⟨r, hr, ha, hn⟩
+  | _ =>
+    simp [apply, applyNodes] at hq
+    exact nodeByKey_unique s inv key w.node v.node ⟨q, hq, qa, qn⟩ ⟨r, hr, ha, hn⟩
+
 theorem activeNodes_facts (s : Store) (h : Inv s) (n : NodeId) :
     (∃ v ∈ activeNodes s, v.node = n) ↔ (facts s).node n = some .live := by
   rw [activeNodes_complete s h]
@@ -915,6 +1979,70 @@ theorem activeEdges_iff (s : Store) (h : Inv s) (v : EdgeView) :
     · simp [hbid, hbe]
     · rw [hbe]
       exact (edgeView_some s v.edge v).mpr ⟨rfl, hs, hd, hg, r, hr, hsrc, hdst, hkind⟩
+
+theorem edge_latest_linked_of_live (s : Store) (e : EdgeId)
+    (listed : EdgeListed s e) (open_ : s.edgeRetired e = false) :
+    ∃ r, s.edges.find? (fun q => q.edge == e) = some r ∧
+      r.edge = e ∧ ∃ k, r.entry = .linked k := by
+  cases hf : s.edges.find? (fun q => q.edge == e) with
+  | none =>
+    obtain ⟨r, hr, he⟩ := listed
+    have := List.find?_eq_none.mp hf r hr
+    simp [he] at this
+  | some r =>
+    have hr := List.mem_of_find?_eq_some hf
+    have he : r.edge = e := by simpa using List.find?_some hf
+    cases hentry : r.entry with
+    | retired =>
+      have : s.edgeRetired e = true :=
+        List.any_eq_true.mpr ⟨r, hr, by simp [he, hentry, EdgeEntry.isRetired]⟩
+      simp [open_] at this
+    | linked k =>
+      exact ⟨r, rfl, he, k, hentry⟩
+
+theorem activeEdges_complete (s : Store) (h : Inv s) (row : EdgeRow KindName)
+    (hr : row ∈ s.edges) :
+    (∃ v ∈ activeEdges s, v.edge = row.edge ∧ v.src = row.src ∧ v.dst = row.dst) ↔
+      s.edgeRetired row.edge = false ∧ nodeLive s row.src = true ∧
+        nodeLive s row.dst = true := by
+  constructor
+  · rintro ⟨v, hv, h1, h2, h3⟩
+    have := (activeEdges_iff s h v).mp hv
+    rw [h1, h2, h3] at this
+    exact ⟨this.1, this.2.1, this.2.2.1⟩
+  · rintro ⟨hg, ha, hb⟩
+    have listed : EdgeListed s row.edge := ⟨row, hr, rfl⟩
+    obtain ⟨r, hf, he, k, hk⟩ := edge_latest_linked_of_live s row.edge listed hg
+    have ends := edge_endpoints_fixed s h r row (List.mem_of_find?_eq_some hf) hr he
+    refine ⟨⟨row.edge, row.src, row.dst, k⟩, ?_, rfl, rfl, rfl⟩
+    exact (activeEdges_iff s h _).mpr
+      ⟨hg, ha, hb, r, hf, ends.1, ends.2, hk⟩
+
+theorem activeEdges_facts (s : Store) (h : Inv s) (e : EdgeId) (a b : NodeId) :
+    (∃ v ∈ activeEdges s, v.edge = e ∧ v.src = a ∧ v.dst = b) ↔
+      (∃ k, (facts s).edge e = some ⟨a, b, k, .live⟩) ∧
+        (facts s).node a = some .live ∧ (facts s).node b = some .live := by
+  have node (n : NodeId) : (facts s).node n = some .live ↔ nodeLive s n = true := by
+    rw [← activeNodes_facts s h, activeNodes_complete s h]
+    simp [nodeLive]
+  have life : lifeOf (s.edgeRetired e) = .live ↔ s.edgeRetired e = false := by
+    cases s.edgeRetired e <;> simp [lifeOf]
+  rw [node, node]
+  constructor
+  · rintro ⟨v, hv, rfl, rfl, rfl⟩
+    obtain ⟨hg, ha, hb, r, hf, hs, hd, hk⟩ := (activeEdges_iff s h v).mp hv
+    refine ⟨⟨v.kind, ?_⟩, ha, hb⟩
+    have hkind : edgeKindOf s v.edge = v.kind := by
+      unfold edgeKindOf State.currentEdgeKind
+      simp [hf, hk, hg]
+    simp [facts, hf, hs, hd, hkind, life.mpr hg]
+  · rintro ⟨⟨k, hf⟩, ha, hb⟩
+    simp only [facts, Option.map_eq_some_iff, EdgeFact.mk.injEq] at hf
+    obtain ⟨r, hr, rfl, rfl, _, hl⟩ := hf
+    have he : r.edge = e := by simpa using List.find?_some hr
+    have hm := List.mem_of_find?_eq_some hr
+    subst he
+    exact (activeEdges_complete s h r hm).mpr ⟨life.mp hl, ha, hb⟩
 
 theorem retired_node_hides_edges (s : Store) (n : NodeId) (gone : s.nodeRetired n = true) :
     ∀ v ∈ activeEdges s, v.src ≠ n ∧ v.dst ≠ n := by

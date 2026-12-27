@@ -253,7 +253,8 @@ theorem write_then_read (s s' : Store) (now : Timestamp) (op : Op KindName) (e :
 
 theorem create_node_id_is_seq (s s' : Store) (now : Timestamp) (key : Option String) (k : KindName) (v : Option String)
     (e : LogEvent) (accepted : write s now (.createNode key k v) = .ok (e, s')) :
-    e.seq = s.lastId + 1 ∧ s'.nodes = ⟨e.seq, e.seq, .create key⟩ :: s.nodes := by
+    e.seq = s.lastId + 1 ∧ s'.nodes = ⟨e.seq, e.seq, .create key⟩ :: s.nodes ∧
+      s'.nodeKinds = ⟨e.seq, e.seq, k, .set v⟩ :: s.nodeKinds := by
   unfold write at accepted
   simp only at accepted
   split at accepted
@@ -262,7 +263,7 @@ theorem create_node_id_is_seq (s s' : Store) (now : Timestamp) (key : Option Str
     simp only [Except.ok.injEq, Prod.mk.injEq] at accepted
     obtain ⟨rfl, rfl⟩ := accepted
     obtain ⟨_, rfl⟩ := (step_ok_iff _ _ _ _).mp hs
-    exact ⟨rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl⟩
 
 theorem create_edge_id_is_seq (s s' : Store) (now : Timestamp) (a b : NodeId) (k : KindName)
     (e : LogEvent) (accepted : write s now (.createEdge a b k) = .ok (e, s')) :

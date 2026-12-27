@@ -141,7 +141,8 @@ theorem step_appends (s s' : State KindName) (ts : Timestamp) (op : Op KindName)
 
 theorem retired_node_frozen (s s' : State KindName) (inv : Inv s) (ts : Timestamp)
     (op : Op KindName) (hs : step s ts op = .ok s') (n : NodeId) (gone : NodeGone s n) :
-    s'.nodes.filter (·.node == n) = s.nodes.filter (·.node == n) := by
+    s'.nodes.filter (·.node == n) = s.nodes.filter (·.node == n) ∧
+      s'.nodeKinds.filter (·.node == n) = s.nodeKinds.filter (·.node == n) := by
   obtain ⟨hv, rfl⟩ := (step_ok_iff s s' ts op).mp hs
   cases hv.rule with
   | createNode key k v _ _ _ =>
@@ -149,22 +150,23 @@ theorem retired_node_frozen (s s' : State KindName) (inv : Inv s) (ts : Timestam
       rintro rfl
       obtain ⟨r, hr, hn, _⟩ := gone
       exact (next_id_fresh s inv hv.idFree).1 ⟨r, hr, hn⟩
-    simp [apply, applyNodes, this]
+    simp [apply, applyNodes, applyNodeKinds, this]
   | setNodeKind m k v _ live =>
     have : m ≠ n := by rintro rfl; exact live.2 gone
-    simp [apply, applyNodes]
-  | unsetNodeKind m k _ _ =>
-    simp [apply, applyNodes]
+    simp [apply, applyNodes, applyNodeKinds, this]
+  | unsetNodeKind m k live _ =>
+    have : m ≠ n := by rintro rfl; exact live.2 gone
+    simp [apply, applyNodes, applyNodeKinds, this]
   | retireNode m live =>
     have : m ≠ n := by rintro rfl; exact live.2 gone
-    simp [apply, applyNodes, this]
-  | labelEdge e k a b _ ends _ _ _ _ => simp [apply, applyNodes]
+    simp [apply, applyNodes, applyNodeKinds, this]
+  | labelEdge e k a b _ ends _ _ _ _ => simp [apply, applyNodes, applyNodeKinds]
   | retireEdge e listed _ =>
     obtain ⟨a, b, ends⟩ := edgeEndpoints_of_listed listed
-    simp [apply, applyNodes]
-  | retireClaim c old lease _ => simp [apply, applyNodes]
-  | transferClaim o h x old lease _ _ _ _ => simp [apply, applyNodes]
-  | _ => rfl
+    simp [apply, applyNodes, applyNodeKinds]
+  | retireClaim c old lease _ => simp [apply, applyNodes, applyNodeKinds]
+  | transferClaim o h x old lease _ _ _ _ => simp [apply, applyNodes, applyNodeKinds]
+  | _ => simp [apply, applyNodes, applyNodeKinds]
 
 theorem retired_edge_frozen (s s' : State KindName) (inv : Inv s) (ts : Timestamp)
     (op : Op KindName) (hs : step s ts op = .ok s') (e : EdgeId) (gone : EdgeGone s e) :
@@ -227,25 +229,25 @@ structure TablesApart (s : State KindName) : Prop where
 theorem step_one_table (s s' : State KindName) (ts : Timestamp) (op : Op KindName)
     (hs : step s ts op = .ok s') :
     (s'.edges = s.edges ∧ s'.claims = s.claims) ∨
-      (s'.nodes = s.nodes ∧ s'.claims = s.claims) ∨
-      (s'.nodes = s.nodes ∧ s'.edges = s.edges) := by
+      (s'.nodes = s.nodes ∧ s'.nodeKinds = s.nodeKinds ∧ s'.claims = s.claims) ∨
+      (s'.nodes = s.nodes ∧ s'.nodeKinds = s.nodeKinds ∧ s'.edges = s.edges) := by
   obtain ⟨hv, rfl⟩ := (step_ok_iff s s' ts op).mp hs
   cases hv.rule with
   | createNode _ _ _ _ _ _ => exact .inl ⟨rfl, rfl⟩
   | setNodeKind _ _ _ _ _ => exact .inl ⟨rfl, rfl⟩
   | unsetNodeKind _ _ _ _ => exact .inl ⟨rfl, rfl⟩
   | retireNode _ _ => exact .inl ⟨rfl, rfl⟩
-  | createEdge _ _ _ _ _ _ _ => exact .inr (.inl ⟨rfl, rfl⟩)
+  | createEdge _ _ _ _ _ _ _ => exact .inr (.inl ⟨rfl, rfl, rfl⟩)
   | labelEdge _ _ _ _ _ ends _ _ _ _ =>
-    exact .inr (.inl (by simp [apply, applyNodes, applyEdges, applyClaims, ends]))
+    exact .inr (.inl (by simp [apply, applyNodes, applyNodeKinds, applyEdges, applyClaims, ends]))
   | retireEdge _ listed _ =>
     obtain ⟨_, _, ends⟩ := edgeEndpoints_of_listed listed
-    exact .inr (.inl (by simp [apply, applyNodes, applyEdges, applyClaims, ends]))
-  | acquireClaim _ _ _ _ _ _ => exact .inr (.inr ⟨rfl, rfl⟩)
+    exact .inr (.inl (by simp [apply, applyNodes, applyNodeKinds, applyEdges, applyClaims, ends]))
+  | acquireClaim _ _ _ _ _ _ => exact .inr (.inr ⟨rfl, rfl, rfl⟩)
   | retireClaim _ _ lease _ =>
-    exact .inr (.inr (by simp [apply, applyNodes, applyEdges, applyClaims, lease]))
+    exact .inr (.inr (by simp [apply, applyNodes, applyNodeKinds, applyEdges, applyClaims, lease]))
   | transferClaim _ _ _ _ lease _ _ _ _ =>
-    exact .inr (.inr (by simp [apply, applyNodes, applyEdges, applyClaims, lease]))
+    exact .inr (.inr (by simp [apply, applyNodes, applyNodeKinds, applyEdges, applyClaims, lease]))
   | addKind _ _ _ => exact .inl ⟨rfl, rfl⟩
   | retireKind _ _ _ => exact .inl ⟨rfl, rfl⟩
 
@@ -267,7 +269,7 @@ theorem step_apart (s s' : State KindName) (inv : Inv s) (apart : TablesApart s)
     rw [he]; exact fun r hr => (List.mem_append.mp hr).imp (hes r) id
   have cN : ∀ r ∈ s'.claims, r.eventId = s.lastId + 1 ∨ r ∈ s.claims := by
     rw [hc]; exact fun r hr => (List.mem_append.mp hr).imp (hcs r) id
-  rcases step_one_table s s' ts op hs with ⟨h1, h2⟩ | ⟨h1, h2⟩ | ⟨h1, h2⟩
+  rcases step_one_table s s' ts op hs with ⟨h1, h2⟩ | ⟨h1, _, h2⟩ | ⟨h1, _, h2⟩
   · refine ⟨?_, ?_, fun a ha b hb => apart.edgeClaim a (h1 ▸ ha) b (h2 ▸ hb)⟩
     · intro a ha b hb
       rw [h1] at hb
@@ -330,48 +332,71 @@ theorem step_changes_only_target (s s' : State KindName) (ts : Timestamp) (op : 
     (∀ k, op.kindTarget ≠ some k →
       s'.kinds.filter (·.kind == k) = s.kinds.filter (·.kind == k)) ∧
     (∀ n, op.nodeTarget (s.lastId + 1) ≠ some n →
-      s'.nodes.filter (·.node == n) = s.nodes.filter (·.node == n)) ∧
+      s'.nodes.filter (·.node == n) = s.nodes.filter (·.node == n) ∧
+        s'.nodeKinds.filter (·.node == n) = s.nodeKinds.filter (·.node == n)) ∧
     (∀ e, op.edgeTarget (s.lastId + 1) ≠ some e →
       s'.edges.filter (·.edge == e) = s.edges.filter (·.edge == e)) ∧
     (∀ c, c ∉ op.claimTargets (s.lastId + 1) →
       s'.claims.filter (·.claim == c) = s.claims.filter (·.claim == c)) := by
   obtain ⟨hv, rfl⟩ := (step_ok_iff s s' ts op).mp hs
   cases hv.rule with
+  | createNode key k v _ _ _ =>
+    refine ⟨fun _ _ => rfl, fun n hn => ?_, fun _ _ => rfl, fun _ _ => rfl⟩
+    have : s.lastId + 1 ≠ n := fun h => hn (congrArg some h)
+    simp [apply, applyNodes, applyNodeKinds, this]
+  | setNodeKind m k v _ _ =>
+    refine ⟨fun _ _ => rfl, fun n hn => ?_, fun _ _ => rfl, fun _ _ => rfl⟩
+    have : m ≠ n := fun h => hn (congrArg some h)
+    simp [apply, applyNodes, applyNodeKinds, this]
+  | unsetNodeKind m k _ _ =>
+    refine ⟨fun _ _ => rfl, fun n hn => ?_, fun _ _ => rfl, fun _ _ => rfl⟩
+    have : m ≠ n := fun h => hn (congrArg some h)
+    simp [apply, applyNodes, applyNodeKinds, this]
+  | retireNode m _ =>
+    refine ⟨fun _ _ => rfl, fun n hn => ?_, fun _ _ => rfl, fun _ _ => rfl⟩
+    have : m ≠ n := fun h => hn (congrArg some h)
+    simp [apply, applyNodes, applyNodeKinds, this]
   | labelEdge e k a b _ ends _ _ _ _ =>
-    refine ⟨fun _ _ => rfl, fun _ _ => by simp [apply, applyNodes], fun d hd => ?_,
-      fun _ _ => by simp [apply, applyClaims]⟩
+    refine ⟨fun _ _ => rfl, fun _ _ => ⟨by simp [apply, applyNodes], by simp [apply, applyNodeKinds]⟩,
+      fun d hd => ?_, fun _ _ => by simp [apply, applyClaims]⟩
     have : ¬ e = d := fun h => hd (congrArg some h)
     simp [apply, applyEdges, ends, this]
   | retireEdge e listed _ =>
     obtain ⟨a, b, ends⟩ := edgeEndpoints_of_listed listed
-    refine ⟨fun _ _ => rfl, fun _ _ => by simp [apply, applyNodes], fun d hd => ?_,
-      fun _ _ => by simp [apply, applyClaims]⟩
+    refine ⟨fun _ _ => rfl, fun _ _ => ⟨by simp [apply, applyNodes], by simp [apply, applyNodeKinds]⟩,
+      fun d hd => ?_, fun _ _ => by simp [apply, applyClaims]⟩
     have : ¬ e = d := fun h => hd (congrArg some h)
     simp [apply, applyEdges, ends, this]
   | retireClaim c old lease _ =>
     have h2 := (leaseOf_some lease).2.1
-    refine ⟨fun _ _ => rfl, fun _ _ => by simp [apply, applyNodes],
+    refine ⟨fun _ _ => rfl, fun _ _ => ⟨by simp [apply, applyNodes], by simp [apply, applyNodeKinds]⟩,
       fun _ _ => by simp [apply, applyEdges], fun d hd => ?_⟩
     have : c ≠ d := by rintro rfl; simp [Op.claimTargets] at hd
     simp [apply, applyClaims, lease, retiredRow, h2, this]
   | transferClaim o h x old lease _ _ _ _ =>
     have h2 := (leaseOf_some lease).2.1
-    refine ⟨fun _ _ => rfl, fun _ _ => by simp [apply, applyNodes],
+    refine ⟨fun _ _ => rfl, fun _ _ => ⟨by simp [apply, applyNodes], by simp [apply, applyNodeKinds]⟩,
       fun _ _ => by simp [apply, applyEdges], fun d hd => ?_⟩
     simp only [Op.claimTargets, List.mem_cons, List.not_mem_nil, or_false, not_or] at hd
     have a := Ne.symm hd.1
     have b := Ne.symm hd.2
     simp [apply, applyClaims, lease, retiredRow, h2, a, b]
   | acquireClaim n h x _ _ _ =>
-    refine ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun d hd => ?_⟩
+    refine ⟨fun _ _ => rfl, fun _ _ => ⟨rfl, rfl⟩, fun _ _ => rfl, fun d hd => ?_⟩
     have : s.lastId + 1 ≠ d := by rintro rfl; simp [Op.claimTargets] at hd
     simp [apply, applyClaims, this]
-  | _ =>
-    refine ⟨fun _ h => ?_, fun _ h => ?_, fun _ h => ?_, fun _ _ => rfl⟩ <;>
-      first
-        | rfl
-        | (simp only [Op.kindTarget, Op.nodeTarget, Op.edgeTarget, ne_eq, Option.some.injEq] at h
-           simp [apply, applyKinds, applyNodes, applyEdges, h])
+  | createEdge _ _ _ _ _ _ _ =>
+    refine ⟨fun _ _ => rfl, fun _ _ => ⟨rfl, rfl⟩, fun _ h => ?_, fun _ _ => rfl⟩
+    simp only [Op.edgeTarget, ne_eq, Option.some.injEq] at h
+    simp [apply, applyEdges, h]
+  | addKind k _ _ =>
+    refine ⟨fun j hj => ?_, fun _ _ => ⟨rfl, rfl⟩, fun _ _ => rfl, fun _ _ => rfl⟩
+    simp only [Op.kindTarget, ne_eq, Option.some.injEq] at hj
+    simp [apply, applyKinds, hj]
+  | retireKind k _ _ =>
+    refine ⟨fun j hj => ?_, fun _ _ => ⟨rfl, rfl⟩, fun _ _ => rfl, fun _ _ => rfl⟩
+    simp only [Op.kindTarget, ne_eq, Option.some.injEq] at hj
+    simp [apply, applyKinds, hj]
 
 inductive Life where
   | live

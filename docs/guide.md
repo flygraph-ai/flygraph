@@ -14,11 +14,21 @@ The default store directory is `.flygraph` in the current working directory.
 
 `--dir PATH` sets the store directory.
 
+`--dir=PATH` is the same as `--dir PATH`.
+
 If `--dir` is empty, the exit code is 2.
 
 The code is `emptyDir`.
 
 The command does not create files.
+
+If a path component is not a directory, a read command and `vocab add` return exit code 3.
+
+The code is `notFound`.
+
+If a path component is not a directory, `init` returns exit code 6.
+
+The code is `io`.
 
 `flygraph init` creates the store.
 
@@ -34,13 +44,27 @@ The code is `io`.
 
 | Flag | Function |
 |---|---|
-| `--dir PATH` | Set the store directory. An empty path is a usage error. |
-| `--format json` | Write JSON on stdout. This is the default. |
-| `--format text` | Write text on stdout. |
-| `--now MS` | Set the clock to Unix milliseconds. |
-| `--as-of ID` | Read the state after event `ID`. |
-| `--help` or `-h` | Write the command list. |
+| `--dir PATH` or `--dir=PATH` | Set the store directory. An empty path is a usage error. |
+| `--format json` or `--format=json` | Write JSON on stdout. This is the default. |
+| `--format text` or `--format=text` | Write text on stdout. |
+| `--now MS` or `--now=MS` | Set the clock to Unix milliseconds. |
+| `--as-of ID` or `--as-of=ID` | Read the state after event `ID`. |
+| `--help` or `-h` | Write help. |
 | `--version` or `-V` | Write the program version. |
+
+A flag can use `--flag VALUE` or `--flag=VALUE`.
+
+If `--dir` or `--format` is repeated, the exit code is 2.
+
+The code is `repeatedFlag`.
+
+`--depends-on`, `--kind`, and `--exclude-kind` can repeat.
+
+If `--now`, `--as-of`, `--value`, or `--expires-at` is repeated, the program uses the last value.
+
+`--help`, `-h`, `help`, `--version`, and `-V` return at once.
+
+These commands do not read the current working directory.
 
 `--now` has priority over the `FLYGRAPH_NOW` environment variable.
 
@@ -56,6 +80,10 @@ The program keeps that clock value.
 
 If `FLYGRAPH_NOW` is not an integer, the exit code is 2.
 
+If `FLYGRAPH_NOW` is not valid UTF-8, the exit code is 2.
+
+The code is `now`.
+
 `--as-of` needs an event id of 1 or more.
 
 `--as-of 0` is a usage error.
@@ -63,6 +91,24 @@ If `FLYGRAPH_NOW` is not an integer, the exit code is 2.
 If the event id is after the last event, the result is the current state.
 
 Write commands refuse `--as-of`.
+
+## Help
+
+`flygraph help` writes the command list.
+
+`flygraph help GROUP` writes the commands in that group.
+
+`flygraph help GROUP SUBCOMMAND` writes that subcommand.
+
+`flygraph GROUP --help` and `flygraph GROUP SUBCOMMAND --help` write the same help.
+
+`-h` is the same as `--help`.
+
+Help writes required flags.
+
+`claim acquire` and `claim transfer` need `--expires-at MS`.
+
+Help writes the exit-code summary.
 
 ## Commands
 
@@ -79,7 +125,9 @@ flygraph clock
 
 `init` writes the genesis header only for a new log file.
 
-`status` and `store` write the last event id, the last event time, the clock, and the format version.
+`status` and `store` write the store directory, the last event id, the last event time, the clock, and the format version.
+
+`--format text` on `status` writes a `dir` line.
 
 `clock` writes the clock, the effective time, and the last event time.
 
@@ -148,9 +196,23 @@ The exit code is 2.
 
 `node history` returns the stored rows for one node.
 
-To change node metadata, use `node label`.
+If the kind is unknown or retired, `node record` returns exit code 5.
+
+The code is `kindInactive`.
+
+`node label` writes a new kind on the node.
+
+The new kind replaces the prior kind.
+
+If `--value` is absent, `node label` sets `value` to `null`.
 
 The log keeps each prior label.
+
+To keep a prior value, pass `--value` again.
+
+To keep a prior state as a separate node, record a new node and link it with an edge.
+
+Use `node label` to change an existing node.
 
 ### Edges
 
@@ -160,6 +222,7 @@ flygraph edge label EDGE KIND
 flygraph edge retire EDGE
 flygraph edge get EDGE
 flygraph edge list [--kind KIND]
+flygraph edge history EDGE
 ```
 
 A new edge id is the event id of the record command.
@@ -176,6 +239,12 @@ An empty `--kind` value is a usage error.
 
 The exit code is 2.
 
+`edge history` returns the stored rows for one edge.
+
+`edge label` writes a new kind on the edge.
+
+The new kind replaces the prior kind.
+
 ### Claims
 
 ```
@@ -191,9 +260,27 @@ flygraph claim history CLAIM
 
 `claim list` returns leases that are not retired and that satisfy `effectiveTime < expiresAt`.
 
+`claim get` returns the stored claim row.
+
+If the lease is expired and not retired, `claim get` still writes `"status":"leased"`.
+
+`claim list` omits that expired lease.
+
+`claim transfer` retires the old claim and writes a new claim.
+
+The new claim id is the transfer event id.
+
+The command writes that id in the stdout `id` field.
+
+`claim history` on the old claim id writes `leased`, then `retired`.
+
+`claim history` on the old claim id does not write the new holder.
+
 A lease on a retired node stays in `claim list` until the lease expires or the claim retires.
 
-To complete leased work, retire the claim, then retire the node if the node must leave the live set.
+To complete leased work, run `claim list`, then `claim retire CLAIM`, then `node retire NODE` if the node must leave the live set.
+
+An active lease stays in `claim list` until expiry or claim retirement.
 
 ### Events
 
@@ -269,7 +356,13 @@ If an id lookup or write fails for an id, and that id is minted, the object also
 
 `node`, `edge`, and `claim` apply only to the canonical entity id.
 
-A `node label`, `edge label`, or retire event id is `event`.
+The canonical `vocab add` event id is `vocab` or `retiredVocab`.
+
+A `node label`, `edge label`, `vocab retire`, or other retire event id is `event`.
+
+If a usage error is `unknownFlag` or `missingFlag`, the object also writes `validFlags`.
+
+If a usage error is `unknownCommand`, the object also writes `hint`.
 
 If the id was never minted, the object omits `actualType`.
 
@@ -370,9 +463,11 @@ If the header bytes are damaged, the result is the same.
 4. Record relations with `edge record`.
 5. Read work with `node ready`. Use `--depends-on` when an edge kind marks a blocker.
 6. Acquire a claim with `claim acquire`.
-7. Change node metadata with `node label`.
-8. Retire the claim with `claim retire`.
-9. Use `--as-of` to read a prior event.
+7. Change node metadata with `node label`. Pass `--value` to keep a value.
+8. Read the claim id with `claim list`.
+9. Retire the claim with `claim retire`.
+10. Retire the node with `node retire` if the node must leave the live set.
+11. Use `--as-of` to read a prior event.
 
 Use `--now` in tests.
 

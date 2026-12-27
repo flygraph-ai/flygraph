@@ -1,4 +1,4 @@
-use crate::json::{escape, object, u64_text};
+use crate::json::{escape, object, string_list, u64_text};
 use flygraph_core::{Category, CoreError, Reason};
 
 pub type CliResult<T> = Result<T, Box<Fail>>;
@@ -16,11 +16,25 @@ pub struct Fail {
     pub kind: Option<String>,
     pub id: Option<u64>,
     pub actual_type: Option<&'static str>,
+    pub valid_flags: Option<Vec<&'static str>>,
+    pub hint: Option<String>,
 }
 
 impl Fail {
     pub fn usage(code: &'static str, message: &str) -> Box<Self> {
         Box::new(Self::usage_inner(code, message))
+    }
+
+    pub fn usage_flags(code: &'static str, message: &str, flags: &[&'static str]) -> Box<Self> {
+        let mut fail = Self::usage_inner(code, message);
+        fail.valid_flags = Some(flags.to_vec());
+        Box::new(fail)
+    }
+
+    pub fn usage_hint(code: &'static str, message: &str, hint: &str) -> Box<Self> {
+        let mut fail = Self::usage_inner(code, message);
+        fail.hint = Some(String::from(hint));
+        Box::new(fail)
     }
 
     fn usage_inner(code: &'static str, message: &str) -> Self {
@@ -37,6 +51,8 @@ impl Fail {
             kind: None,
             id: None,
             actual_type: None,
+            valid_flags: None,
+            hint: None,
         }
     }
 
@@ -66,6 +82,8 @@ impl Fail {
             kind: None,
             id: None,
             actual_type: None,
+            valid_flags: None,
+            hint: None,
         };
         fill_core_fields(&mut fail, &error);
         fail
@@ -92,6 +110,11 @@ impl Fail {
         push_opt_str(&mut fields, "kind", self.kind.as_deref());
         push_opt_u64(&mut fields, "id", self.id);
         push_opt_str(&mut fields, "actualType", self.actual_type);
+        if let Some(flags) = &self.valid_flags {
+            let items: Vec<String> = flags.iter().map(|flag| String::from(*flag)).collect();
+            fields.push(("validFlags", string_list(&items)));
+        }
+        push_opt_str(&mut fields, "hint", self.hint.as_deref());
         object(&fields)
     }
 }

@@ -91,6 +91,10 @@ impl State {
             None => 0,
         }
     }
+
+    pub fn entity_type(&self, id: EventId) -> Option<crate::observe::EntityType> {
+        crate::observe::entity_type(self, id)
+    }
 }
 
 pub fn genesis(t0: i64) -> State {

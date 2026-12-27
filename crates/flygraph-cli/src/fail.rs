@@ -15,6 +15,7 @@ pub struct Fail {
     pub damage: Option<String>,
     pub kind: Option<String>,
     pub id: Option<u64>,
+    pub actual_type: Option<&'static str>,
 }
 
 impl Fail {
@@ -35,6 +36,7 @@ impl Fail {
             damage: None,
             kind: None,
             id: None,
+            actual_type: None,
         }
     }
 
@@ -63,9 +65,15 @@ impl Fail {
             damage: None,
             kind: None,
             id: None,
+            actual_type: None,
         };
         fill_core_fields(&mut fail, &error);
         fail
+    }
+
+    pub fn set_actual_type(&mut self, actual: &'static str) {
+        self.actual_type = Some(actual);
+        self.message = format!("{} actualType {actual}", self.message);
     }
 
     pub fn json(&self) -> String {
@@ -83,6 +91,7 @@ impl Fail {
         push_opt_str(&mut fields, "damage", self.damage.as_deref());
         push_opt_str(&mut fields, "kind", self.kind.as_deref());
         push_opt_u64(&mut fields, "id", self.id);
+        push_opt_str(&mut fields, "actualType", self.actual_type);
         object(&fields)
     }
 }

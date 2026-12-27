@@ -1,7 +1,8 @@
 use crate::args::Format;
 use crate::json::{array, bool_text, escape, i64_text, object, opt_string, string_list, u64_text};
 use flygraph_core::{
-    ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, EdgeView, Event, NodeAction, NodeRow, NodeView,
+    ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, EdgeView, LogEvent, NodeAction, NodeKindAction,
+    NodeKindRow, NodeRow, NodeView, Op, Record, decode_record,
 };
 
 pub fn ok_id(id: u64) -> String {
@@ -162,16 +163,113 @@ fn claim_status(status: ClaimStatus) -> &'static str {
     }
 }
 
-pub fn events_json(events: &[Event]) -> String {
+pub fn events_json(events: &[LogEvent]) -> String {
     let items: Vec<String> = events.iter().map(event_json).collect();
     object(&[("ok", bool_text(true)), ("events", array(&items))])
 }
 
-fn event_json(event: &Event) -> String {
-    object(&[
-        ("id", u64_text(event.id.get())),
-        ("time", i64_text(event.time)),
+fn event_json(event: &LogEvent) -> String {
+    let mut fields = vec![
+        ("id", u64_text(event.seq)),
+        ("time", i64_text(event.timestamp)),
         ("payload", escape(&payload_hex(&event.payload))),
+    ];
+    if let Ok(record) = decode_record(&event.payload) {
+        push_record_fields(&mut fields, &record);
+    }
+    object(&fields)
+}
+
+fn push_record_fields(fields: &mut Vec<(&'static str, String)>, record: &Record) {
+    match record {
+        Record::Genesis => fields.push(("op", escape("genesis"))),
+        Record::Op(op) => push_op_fields(fields, op),
+    }
+}
+
+fn push_op_fields(fields: &mut Vec<(&'static str, String)>, op: &Op) {
+    match op {
+        Op::AddKind { kind } => {
+            fields.push(("op", escape("addKind")));
+            fields.push(("kind", escape(kind)));
+        }
+        Op::RetireKind { kind } => {
+            fields.push(("op", escape("retireKind")));
+            fields.push(("kind", escape(kind)));
+        }
+        Op::CreateNode { key, kind, value } => {
+            fields.push(("op", escape("createNode")));
+            fields.push(("key", opt_string(key)));
+            fields.push(("kind", escape(kind)));
+            fields.push(("value", opt_string(value)));
+        }
+        Op::SetNodeKind { node, kind, value } => {
+            fields.push(("op", escape("setNodeKind")));
+            fields.push(("node", u64_text(node.get())));
+            fields.push(("kind", escape(kind)));
+            fields.push(("value", opt_string(value)));
+        }
+        Op::UnsetNodeKind { node, kind } => {
+            fields.push(("op", escape("unsetNodeKind")));
+            fields.push(("node", u64_text(node.get())));
+            fields.push(("kind", escape(kind)));
+        }
+        Op::RetireNode { node } => {
+            fields.push(("op", escape("retireNode")));
+            fields.push(("node", u64_text(node.get())));
+        }
+        Op::CreateEdge { src, dst, kind } => {
+            fields.push(("op", escape("createEdge")));
+            fields.push(("src", u64_text(src.get())));
+            fields.push(("dst", u64_text(dst.get())));
+            fields.push(("kind", escape(kind)));
+        }
+        Op::LabelEdge { edge, kind } => {
+            fields.push(("op", escape("labelEdge")));
+            fields.push(("edge", u64_text(edge.get())));
+            fields.push(("kind", escape(kind)));
+        }
+        Op::RetireEdge { edge } => {
+            fields.push(("op", escape("retireEdge")));
+            fields.push(("edge", u64_text(edge.get())));
+        }
+        Op::AcquireClaim {
+            node,
+            holder,
+            expires_at,
+        } => {
+            fields.push(("op", escape("acquireClaim")));
+            fields.push(("node", u64_text(node.get())));
+            fields.push(("holder", escape(holder)));
+            fields.push(("expiresAt", i64_text(*expires_at)));
+        }
+        Op::RetireClaim { claim } => {
+            fields.push(("op", escape("retireClaim")));
+            fields.push(("claim", u64_text(claim.get())));
+        }
+        Op::TransferClaim {
+            old,
+            holder,
+            expires_at,
+        } => {
+            fields.push(("op", escape("transferClaim")));
+            fields.push(("claim", u64_text(old.get())));
+            fields.push(("holder", escape(holder)));
+            fields.push(("expiresAt", i64_text(*expires_at)));
+        }
+    }
+}
+
+pub fn batch_json(ids: &[u64]) -> String {
+    let items: Vec<String> = ids.iter().map(|id| u64_text(*id)).collect();
+    object(&[("ok", bool_text(true)), ("ids", array(&items))])
+}
+
+pub fn entity_json(id: u64, kind: &str) -> String {
+    object(&[
+        ("ok", bool_text(true)),
+        ("id", u64_text(id)),
+        ("type", escape(kind)),
     ])
 }
 
@@ -192,9 +290,35 @@ fn hex_digit(n: u8) -> char {
     }
 }
 
-pub fn node_history_json(rows: &[NodeRow]) -> String {
-    let items: Vec<String> = rows.iter().map(node_row_json).collect();
-    object(&[("ok", bool_text(true)), ("history", array(&items))])
+pub fn node_history_json(rows: &[NodeRow], kinds: &[NodeKindRow]) -> String {
+    let mut items: Vec<(u64, String)> = rows
+        .iter()
+        .map(|row| (row.event_id.get(), node_row_json(row)))
+        .collect();
+    for row in kinds {
+        items.push((row.event_id.get(), node_kind_row_json(row)));
+    }
+    items.sort_by_key(|item| item.0);
+    let encoded: Vec<String> = items.into_iter().map(|item| item.1).collect();
+    object(&[("ok", bool_text(true)), ("history", array(&encoded))])
+}
+
+fn node_kind_row_json(row: &NodeKindRow) -> String {
+    match &row.action {
+        NodeKindAction::Set { value } => object(&[
+            ("eventId", u64_text(row.event_id.get())),
+            ("node", u64_text(row.node.get())),
+            ("entry", escape("set")),
+            ("kind", escape(&row.kind)),
+            ("value", opt_string(value)),
+        ]),
+        NodeKindAction::Unset => object(&[
+            ("eventId", u64_text(row.event_id.get())),
+            ("node", u64_text(row.node.get())),
+            ("entry", escape("unset")),
+            ("kind", escape(&row.kind)),
+        ]),
+    }
 }
 
 fn node_row_json(row: &NodeRow) -> String {
@@ -213,21 +337,57 @@ fn node_row_json(row: &NodeRow) -> String {
     }
 }
 
-pub fn text_node_history(rows: &[NodeRow]) -> String {
-    rows.iter()
-        .map(|row| match &row.action {
-            NodeAction::Create { key: Some(key) } => {
-                format!("{} {} create {}", row.event_id.get(), row.node.get(), key)
-            }
-            NodeAction::Create { key: None } => {
-                format!("{} {} create", row.event_id.get(), row.node.get())
-            }
-            NodeAction::Retire => {
-                format!("{} {} retire", row.event_id.get(), row.node.get())
-            }
-        })
+pub fn text_node_history(rows: &[NodeRow], kinds: &[NodeKindRow]) -> String {
+    let mut lines: Vec<(u64, String)> = rows
+        .iter()
+        .map(|row| (row.event_id.get(), text_node_row(row)))
+        .collect();
+    for row in kinds {
+        lines.push((row.event_id.get(), text_node_kind_row(row)));
+    }
+    lines.sort_by_key(|item| item.0);
+    lines
+        .into_iter()
+        .map(|item| item.1)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn text_node_row(row: &NodeRow) -> String {
+    match &row.action {
+        NodeAction::Create { key: Some(key) } => {
+            format!("{} {} create {}", row.event_id.get(), row.node.get(), key)
+        }
+        NodeAction::Create { key: None } => {
+            format!("{} {} create", row.event_id.get(), row.node.get())
+        }
+        NodeAction::Retire => {
+            format!("{} {} retire", row.event_id.get(), row.node.get())
+        }
+    }
+}
+
+fn text_node_kind_row(row: &NodeKindRow) -> String {
+    match &row.action {
+        NodeKindAction::Set { value: Some(value) } => format!(
+            "{} {} set {} {}",
+            row.event_id.get(),
+            row.node.get(),
+            row.kind,
+            value
+        ),
+        NodeKindAction::Set { value: None } => {
+            format!("{} {} set {}", row.event_id.get(), row.node.get(), row.kind)
+        }
+        NodeKindAction::Unset => {
+            format!(
+                "{} {} unset {}",
+                row.event_id.get(),
+                row.node.get(),
+                row.kind
+            )
+        }
+    }
 }
 
 pub fn claim_history_json(rows: &[ClaimRow]) -> String {
@@ -400,17 +560,28 @@ pub fn text_claim(row: &ClaimRow) -> String {
     )
 }
 
-pub fn text_events(events: &[Event]) -> String {
+pub fn text_events(events: &[LogEvent]) -> String {
     events
         .iter()
         .map(|event| {
             format!(
                 "{} {} {}",
-                event.id.get(),
-                event.time,
+                event.seq,
+                event.timestamp,
                 payload_hex(&event.payload)
             )
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub fn text_ids_line(ids: &[u64]) -> String {
+    ids.iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn text_entity(id: u64, kind: &str) -> String {
+    format!("{id} {kind}")
 }

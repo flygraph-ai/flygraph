@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod batch;
 mod clock;
 mod emit;
 mod fail;

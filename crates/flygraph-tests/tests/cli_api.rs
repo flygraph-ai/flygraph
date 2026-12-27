@@ -274,7 +274,7 @@ fn init_store(dir: &Path) {
 fn seed_person(dir: &Path) -> u64 {
     init_store(dir);
     assert_ok(&run(dir, &["vocab", "add", "person"]));
-    let output = run(dir, &["node", "record", "person", "--value", "a"]);
+    let output = run(dir, &["node", "create", "--kind", "person", "--value", "a"]);
     assert_ok(&output);
     json_id(&output)
 }
@@ -366,8 +366,11 @@ fn vocab_node_edge_claim_ready_workflow() {
     init_store(&store);
     assert_ok(&run(&store, &["vocab", "add", "person"]));
     assert_ok(&run(&store, &["vocab", "add", "knows"]));
-    let left = json_id(&run(&store, &["node", "record", "person", "--value", "a"]));
-    let right = json_id(&run(&store, &["node", "record", "person"]));
+    let left = json_id(&run(
+        &store,
+        &["node", "create", "--kind", "person", "--value", "a"],
+    ));
+    let right = json_id(&run(&store, &["node", "create", "--kind", "person"]));
     let edge = json_id(&run(
         &store,
         &[
@@ -380,7 +383,15 @@ fn vocab_node_edge_claim_ready_workflow() {
     ));
     assert_ok(&run(
         &store,
-        &["node", "label", &left.to_string(), "person", "--value", "b"],
+        &[
+            "node",
+            "set-kind",
+            &left.to_string(),
+            "--kind",
+            "person",
+            "--value",
+            "b",
+        ],
     ));
     assert_ok(&run(&store, &["vocab", "add", "related"]));
     assert_ok(&run(
@@ -1053,7 +1064,10 @@ fn json_escaping_covers_special_characters() {
     let kind = "k\"\\\n\t";
     assert_ok(&run(&store, &["vocab", "add", kind]));
     let value = "q\"w\\e\n\t\u{0001}";
-    assert_ok(&run(&store, &["node", "record", kind, "--value", value]));
+    assert_ok(&run(
+        &store,
+        &["node", "create", "--kind", kind, "--value", value],
+    ));
     let listed = run(&store, &["vocab", "list"]);
     assert_ok(&listed);
     let kinds = stdout_text(&listed);
@@ -1078,7 +1092,10 @@ fn text_format_covers_help_and_lists() {
     let store = temp.store();
     init_store(&store);
     assert_ok(&run(&store, &["vocab", "add", "person"]));
-    let node = json_id(&run(&store, &["node", "record", "person", "--value", "a"]));
+    let node = json_id(&run(
+        &store,
+        &["node", "create", "--kind", "person", "--value", "a"],
+    ));
     let help = run(&store, &["--format", "text", "-h"]);
     assert_eq!(exit_code(&help), 0);
     if stdout_text(&help).starts_with('{') {

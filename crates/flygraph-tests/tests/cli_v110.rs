@@ -162,14 +162,17 @@ fn init_store(dir: &Path) {
 fn seed_task(dir: &Path) -> u64 {
     init_store(dir);
     assert_ok(&run(dir, &["vocab", "add", "task"]));
-    json_id(&run(dir, &["node", "record", "task", "--value", "a"]))
+    json_id(&run(
+        dir,
+        &["node", "create", "--kind", "task", "--value", "a"],
+    ))
 }
 
 #[test]
-fn version_is_1_2_0() {
+fn version_is_2_0_0() {
     let output = run_raw(&["--version"]);
     assert_ok(&output);
-    if !stdout_text(&output).contains("\"version\":\"1.2.0\"") {
+    if !stdout_text(&output).contains("\"version\":\"2.0.0\"") {
         panic!("version {}", stdout_text(&output));
     }
 }
@@ -241,9 +244,9 @@ fn equals_flag_syntax_works() {
     assert_ok(&run(store.as_path(), &["vocab", "add", "blocks"]));
     let node = json_id(&run(
         store.as_path(),
-        &["node", "record", "task", "--value=planned"],
+        &["node", "create", "--kind", "task", "--value=planned"],
     ));
-    let other = json_id(&run(store.as_path(), &["node", "record", "note"]));
+    let other = json_id(&run(store.as_path(), &["node", "create", "--kind", "note"]));
     assert_ok(&run(
         store.as_path(),
         &[
@@ -398,10 +401,10 @@ fn help_marks_repeatable_ready_flags() {
             "[--tail N]",
             "[--ids-only]",
             "[--strict]",
-            "repeatable flags: --depends-on --kind --exclude-kind",
+            "repeatable flags: --depends-on --done-kind --all-of --kind --exclude-kind",
             "repeatedFlag: --dir --format",
             "src depends on dst",
-            "edge record SRC DST KIND blocks SRC while DST is active",
+            "edge record SRC DST KIND blocks SRC while DST is live and DST has no --done-kind",
         ],
     );
 }
@@ -417,7 +420,7 @@ fn help_marks_repeatable_kind_list_flags() {
             "[--limit N]",
             "[--ids-only]",
             "[--strict]",
-            "repeatable flags: --kind --exclude-kind",
+            "repeatable flags: --all-of --kind --exclude-kind",
             "repeatedFlag: --dir --format",
         ],
     );
@@ -443,8 +446,8 @@ fn edge_history_returns_rows() {
     init_store(store.as_path());
     assert_ok(&run(store.as_path(), &["vocab", "add", "task"]));
     assert_ok(&run(store.as_path(), &["vocab", "add", "blocks"]));
-    let src = json_id(&run(store.as_path(), &["node", "record", "task"]));
-    let dst = json_id(&run(store.as_path(), &["node", "record", "task"]));
+    let src = json_id(&run(store.as_path(), &["node", "create", "--kind", "task"]));
+    let dst = json_id(&run(store.as_path(), &["node", "create", "--kind", "task"]));
     let edge = json_id(&run(
         store.as_path(),
         &[
@@ -497,7 +500,7 @@ fn label_clears_value_and_replaces_kind() {
     assert_ok(&run(store.as_path(), &["vocab", "add", "note"]));
     assert_ok(&run(
         store.as_path(),
-        &["node", "label", &node.to_string(), "note"],
+        &["node", "set-kind", &node.to_string(), "--kind", "note"],
     ));
     let got = run(store.as_path(), &["node", "get", &node.to_string()]);
     assert_ok(&got);
@@ -581,7 +584,7 @@ fn unknown_kind_is_kind_inactive() {
     let temp = TempDir::new();
     let store = temp.store();
     init_store(store.as_path());
-    let output = run(store.as_path(), &["node", "record", "missing"]);
+    let output = run(store.as_path(), &["node", "create", "--kind", "missing"]);
     assert_fail(&output, 5, "kindInactive");
 }
 

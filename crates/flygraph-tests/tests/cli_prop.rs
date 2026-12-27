@@ -211,7 +211,7 @@ proptest! {
         let mut index = 0usize;
         while index < count {
             let value = format!("v{index}");
-            let recorded = run(&store, &["node", "record", "person", "--value", &value]);
+            let recorded = run(&store, &["node", "create", "--kind", "person", "--value", &value]);
             prop_assert_eq!(recorded.status.code(), Some(0));
             index += 1;
         }
@@ -238,8 +238,8 @@ proptest! {
         prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
         prop_assert_eq!(run(&store, &["vocab", "add", "person"]).status.code(), Some(0));
         prop_assert_eq!(run(&store, &["vocab", "add", "knows"]).status.code(), Some(0));
-        let left = json_id(&ok(&store, &["node", "record", "person"]));
-        let right = json_id(&ok(&store, &["node", "record", "person"]));
+        let left = json_id(&ok(&store, &["node", "create", "--kind", "person"]));
+        let right = json_id(&ok(&store, &["node", "create", "--kind", "person"]));
         let edge = json_id(&ok(
             &store,
             &[
@@ -286,5 +286,146 @@ proptest! {
         prop_assert!(claims.contains(&claim_needle));
         let holder = format!("h{}", holders - 1);
         prop_assert!(claims.contains(&holder));
+    }
+
+    #[test]
+    fn multi_kind_and_filters_match_oracle(extra in 0usize..3) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "done"]).status.code(), Some(0));
+        let node = json_id(&ok(
+            &store,
+            &["node", "create", "--kind", "task", "--value", "v0"],
+        ));
+        let mut index = 0usize;
+        while index < extra {
+            let kind_ok = run(
+                &store,
+                &[
+                    "node",
+                    "set-kind",
+                    &node.to_string(),
+                    "--kind",
+                    "done",
+                ],
+            );
+            if index == 0 {
+                prop_assert_eq!(kind_ok.status.code(), Some(0));
+            }
+            index += 1;
+        }
+        let listed = ok(&store, &["node", "list", "--all-of", "task"]);
+        let state = oracle_state(&store);
+        let nodes = oracle::nodes_filtered(
+            &state,
+            &["task".to_string()],
+            &[],
+            &[],
+            None,
+            None,
+        );
+        prop_assert_eq!(nodes.len(), 1);
+        let needle = format!("\"node\":{node}");
+        prop_assert!(listed.contains(&needle));
+        let got = ok(&store, &["node", "get", &node.to_string()]);
+        prop_assert!(got.contains("\"kind\":\"task\""));
+        if extra > 0 {
+            prop_assert!(got.contains("\"kind\":\"done\""));
+        }
+    }
+
+    #[test]
+    fn ready_done_kind_matches_oracle(done in 0usize..2) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "done"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "depends"]).status.code(), Some(0));
+        let src = json_id(&ok(&store, &["node", "create", "--kind", "task"]));
+        let dst = json_id(&ok(&store, &["node", "create", "--kind", "task"]));
+        prop_assert_eq!(
+            run(
+                &store,
+                &[
+                    "edge",
+                    "record",
+                    &src.to_string(),
+                    &dst.to_string(),
+                    "depends",
+                ],
+            )
+            .status
+            .code(),
+            Some(0)
+        );
+        if done == 1 {
+            prop_assert_eq!(
+                run(
+                    &store,
+                    &["node", "set-kind", &dst.to_string(), "--kind", "done"],
+                )
+                .status
+                .code(),
+                Some(0)
+            );
+        }
+        let ready = ok(
+            &store,
+            &[
+                "node",
+                "ready",
+                "--depends-on",
+                "depends",
+                "--done-kind",
+                "done",
+            ],
+        );
+        let state = oracle_state(&store);
+        let oracle_ready = oracle::ready_filtered(
+            &state,
+            10,
+            &["depends".to_string()],
+            &["done".to_string()],
+            &[],
+            &[],
+            &[],
+        );
+        for view in &oracle_ready {
+            let needle = format!("\"node\":{}", view.node);
+            prop_assert!(ready.contains(&needle));
+        }
+        let src_needle = format!("\"node\":{src}");
+        prop_assert_eq!(ready.contains(&src_needle), done == 1);
+    }
+
+    #[test]
+    fn usage_errors_and_wait_exit_codes(extra in 0usize..2) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
+        let surplus = run(&store, &["vocab", "add", "task", "extra"]);
+        prop_assert_eq!(surplus.status.code(), Some(2));
+        let surplus_err = match String::from_utf8(surplus.stderr) {
+            Ok(text) => text,
+            Err(_) => panic!("stderr"),
+        };
+        prop_assert!(surplus_err.contains("unexpectedArg"));
+        let unexpected = run(&store, &["vocab", "list", "--kind", "task"]);
+        prop_assert_eq!(unexpected.status.code(), Some(2));
+        let unexpected_err = match String::from_utf8(unexpected.stderr) {
+            Ok(text) => text,
+            Err(_) => panic!("stderr"),
+        };
+        prop_assert!(unexpected_err.contains("unexpectedFlag"));
+        prop_assert!(unexpected_err.contains("validFlags"));
+        let waited = run(&store, &["--wait", "5", "status"]);
+        prop_assert_eq!(waited.status.code(), Some(0));
+        if extra == 1 {
+            let empty = run(&store, &["vocab", "add", ""]);
+            prop_assert_eq!(empty.status.code(), Some(5));
+        }
     }
 }

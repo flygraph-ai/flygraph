@@ -1,19 +1,25 @@
 use crate::args::{
-    Command, Format, Invocation, allows_depends_on, allows_exclude_kind, allows_kind,
-    allows_strict, allows_ttl_ms, allows_value, allows_window, help_for, is_write, needs_expires,
-    parse,
+    Command, Format, Invocation, allows_after, allows_all_of, allows_claim_node, allows_depends_on,
+    allows_done_kind, allows_exclude_kind, allows_key, allows_kind, allows_src_dst, allows_strict,
+    allows_ttl_ms, allows_value, allows_value_file, allows_value_kind, allows_window,
+    command_flags, help_for, is_write, needs_expires, parse,
 };
+use crate::batch::parse_batch;
 use crate::clock::CliClock;
 use crate::emit::{self, ListMeta};
 use crate::fail::{CliResult, Fail, io_fail};
 use flygraph_core::{
     ClaimId, CoreError, EdgeId, EntityType, EventId, Graph, NodeId, NodeView, Op, State,
-    active_claims, effective_time, entity_type, kinds_of, list_edges, list_nodes, node_view,
-    ready_filtered, unclaimed_filtered, unknown_kinds,
+    claims_filtered, edges_filtered, effective_time, entity_type, kinds_of, node_by_key, node_view,
+    nodes_filtered, ready_filtered, unclaimed_filtered, unknown_kinds,
 };
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
+
+const LEGACY_DB: &str = "flygraph.db";
+const HINT_LEGACY: &str = "legacy flygraph.db store; v2 uses log";
+const HINT_V1: &str = "format version 1 is not supported; use a v2 store";
 
 pub fn main_exit() -> u8 {
     match utf8_args() {
@@ -79,20 +85,59 @@ fn check_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
     if invocation.as_of.is_some() && is_write(command) {
         return Err(Fail::usage("asOfWrite", "--as-of"));
     }
-    if invocation.value.is_some() && !allows_value(command) {
-        return Err(Fail::usage("unexpectedFlag", "--value"));
-    }
+    check_value_flags(invocation, command)?;
+    check_lookup_flags(invocation, command)?;
     check_expiry_flags(invocation, command)?;
     check_filter_flags(invocation, command)?;
     check_window_flags(invocation, command)
 }
 
+fn unexpected(command: &Command, flag: &str) -> Box<Fail> {
+    let flags = command_flags(command);
+    Fail::usage_flags("unexpectedFlag", flag, &flags)
+}
+
+fn check_value_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
+    if invocation.value.is_some() && !allows_value(command) {
+        return Err(unexpected(command, "--value"));
+    }
+    if invocation.value_file.is_some() && !allows_value_file(command) {
+        return Err(unexpected(command, "--value-file"));
+    }
+    if invocation.value.is_some() && invocation.value_file.is_some() {
+        return Err(Fail::usage("exclusiveFlag", "--value --value-file"));
+    }
+    if invocation.key.is_some() && !allows_key(command) {
+        return Err(unexpected(command, "--key"));
+    }
+    Ok(())
+}
+
+fn check_lookup_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
+    if invocation.src.is_some() && !allows_src_dst(command) {
+        return Err(unexpected(command, "--src"));
+    }
+    if invocation.dst.is_some() && !allows_src_dst(command) {
+        return Err(unexpected(command, "--dst"));
+    }
+    if invocation.node.is_some() && !allows_claim_node(command) {
+        return Err(unexpected(command, "--node"));
+    }
+    if invocation.after.is_some() && !allows_after(command) {
+        return Err(unexpected(command, "--after"));
+    }
+    if invocation.value_kind.is_some() && !allows_value_kind(command) {
+        return Err(unexpected(command, "--value-kind"));
+    }
+    Ok(())
+}
+
 fn check_expiry_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
     if invocation.expires_at.is_some() && !needs_expires(command) {
-        return Err(Fail::usage("unexpectedFlag", "--expires-at"));
+        return Err(unexpected(command, "--expires-at"));
     }
     if invocation.ttl_ms.is_some() && !allows_ttl_ms(command) {
-        return Err(Fail::usage("unexpectedFlag", "--ttl-ms"));
+        return Err(unexpected(command, "--ttl-ms"));
     }
     if !needs_expires(command) {
         return Ok(());
@@ -110,16 +155,22 @@ fn check_expiry_flags(invocation: &Invocation, command: &Command) -> CliResult<(
 
 fn check_filter_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
     if !invocation.depends_on.is_empty() && !allows_depends_on(command) {
-        return Err(Fail::usage("unexpectedFlag", "--depends-on"));
+        return Err(unexpected(command, "--depends-on"));
+    }
+    if !invocation.done_kinds.is_empty() && !allows_done_kind(command) {
+        return Err(unexpected(command, "--done-kind"));
     }
     if !invocation.kinds.is_empty() && !allows_kind(command) {
-        return Err(Fail::usage("unexpectedFlag", "--kind"));
+        return Err(unexpected(command, "--kind"));
+    }
+    if !invocation.all_of.is_empty() && !allows_all_of(command) {
+        return Err(unexpected(command, "--all-of"));
     }
     if !invocation.exclude_kinds.is_empty() && !allows_exclude_kind(command) {
-        return Err(Fail::usage("unexpectedFlag", "--exclude-kind"));
+        return Err(unexpected(command, "--exclude-kind"));
     }
     if invocation.strict && !allows_strict(command) {
-        return Err(Fail::usage("unexpectedFlag", "--strict"));
+        return Err(unexpected(command, "--strict"));
     }
     Ok(())
 }
@@ -129,13 +180,19 @@ fn check_window_flags(invocation: &Invocation, command: &Command) -> CliResult<(
         return Err(Fail::usage("exclusiveFlag", "--limit --tail"));
     }
     if invocation.limit.is_some() && !allows_window(command) {
-        return Err(Fail::usage("unexpectedFlag", "--limit"));
+        return Err(unexpected(command, "--limit"));
     }
     if invocation.tail.is_some() && !allows_window(command) {
-        return Err(Fail::usage("unexpectedFlag", "--tail"));
+        return Err(unexpected(command, "--tail"));
+    }
+    if invocation.tail.is_some() && matches!(command, Command::EventList) {
+        return Err(unexpected(command, "--tail"));
     }
     if invocation.ids_only && !allows_window(command) {
-        return Err(Fail::usage("unexpectedFlag", "--ids-only"));
+        return Err(unexpected(command, "--ids-only"));
+    }
+    if invocation.ids_only && matches!(command, Command::EventList) {
+        return Err(unexpected(command, "--ids-only"));
     }
     Ok(())
 }
@@ -143,10 +200,18 @@ fn check_window_flags(invocation: &Invocation, command: &Command) -> CliResult<(
 fn require_store(dir: &Path) -> CliResult<()> {
     match fs::metadata(dir.join("log")) {
         Ok(meta) if meta.is_file() => Ok(()),
-        Ok(_) => Err(Fail::missing_store()),
-        Err(error) if missing_log(&error) => Err(Fail::missing_store()),
+        Ok(_) => Err(missing_store(dir)),
+        Err(error) if missing_log(&error) => Err(missing_store(dir)),
         Err(_) => Err(Fail::from_core(CoreError::Io { op: "open log" })),
     }
+}
+
+fn missing_store(dir: &Path) -> Box<Fail> {
+    let mut fail = Fail::missing_store();
+    if dir.join(LEGACY_DB).is_file() {
+        fail.set_hint(HINT_LEGACY);
+    }
+    fail
 }
 
 fn missing_log(error: &io::Error) -> bool {
@@ -154,21 +219,71 @@ fn missing_log(error: &io::Error) -> bool {
 }
 
 fn run_init(invocation: &Invocation, clock: CliClock) -> CliResult<()> {
-    let graph = Graph::try_open_with_clock(&invocation.dir, clock).map_err(Fail::from_core)?;
+    if invocation.dir.join(LEGACY_DB).is_file() && !invocation.dir.join("log").is_file() {
+        let mut fail = Fail::usage("legacyStore", LEGACY_DB);
+        fail.set_hint(HINT_LEGACY);
+        return Err(fail);
+    }
+    let graph = open_write(invocation, clock)?;
     write_status(invocation, &graph)
 }
 
+fn open_write(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
+    let opened = match invocation.wait_ms {
+        Some(wait_ms) => Graph::try_open_wait_with_clock(&invocation.dir, wait_ms, clock),
+        None => Graph::try_open_with_clock(&invocation.dir, clock),
+    };
+    opened.map_err(|error| open_fail(&invocation.dir, error))
+}
+
+fn open_read(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
+    let opened = match invocation.wait_ms {
+        Some(wait_ms) => Graph::open_shared_wait_with_clock(&invocation.dir, wait_ms, clock),
+        None => Graph::open_shared_with_clock(&invocation.dir, clock),
+    };
+    opened.map_err(|error| open_fail(&invocation.dir, error))
+}
+
+fn open_fail(dir: &Path, error: CoreError) -> Box<Fail> {
+    let mut fail = Fail::from_core(error);
+    if fail.code == "badVersion" {
+        fail.set_hint(HINT_V1);
+    }
+    if fail.code == "notFound" && dir.join(LEGACY_DB).is_file() {
+        fail.set_hint(HINT_LEGACY);
+    }
+    fail
+}
+
 fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> CliResult<()> {
-    let mut graph = Graph::try_open_with_clock(&invocation.dir, clock).map_err(Fail::from_core)?;
-    let op = write_op(command, invocation, &graph)?;
-    let id = match graph.write(op) {
-        Ok(id) => id,
+    let mut graph = open_write(invocation, clock)?;
+    if matches!(command, Command::Batch) {
+        return run_batch(invocation, &mut graph);
+    }
+    let ops = write_ops(command, invocation, &graph)?;
+    let ids = match graph.write_batch(&ops) {
+        Ok(ids) => ids,
         Err(error) => return Err(write_fail(&graph, command, error)),
     };
+    let id = match ids.first() {
+        Some(id) => id.get(),
+        None => return Err(Fail::usage("write", "id")),
+    };
+    write_ok(invocation.format, &emit::ok_id(id), &emit::text_ok_id(id))
+}
+
+fn run_batch(invocation: &Invocation, graph: &mut Graph) -> CliResult<()> {
+    let text = read_stdin()?;
+    let ops = parse_batch(&text)?;
+    let ids = match graph.write_batch(&ops) {
+        Ok(ids) => ids,
+        Err(error) => return Err(Fail::from_core(error)),
+    };
+    let raw: Vec<u64> = ids.iter().map(|id| id.get()).collect();
     write_ok(
         invocation.format,
-        &emit::ok_id(id.get()),
-        &emit::text_ok_id(id.get()),
+        &emit::batch_json(&raw),
+        &emit::text_ids_line(&raw),
     )
 }
 
@@ -185,7 +300,8 @@ fn write_lookup_id(state: Option<&State>, command: &Command, fail: &Fail) -> Opt
         return None;
     }
     match command {
-        Command::NodeLabel { node, .. }
+        Command::NodeSetKind { node }
+        | Command::NodeUnsetKind { node }
         | Command::NodeRetire { node }
         | Command::ClaimAcquire { node, .. } => Some(*node),
         Command::EdgeLabel { edge, .. } => Some(edge_label_id(state, *edge, &fail.code)),
@@ -201,6 +317,7 @@ fn id_reject(code: &str) -> bool {
         code,
         "nodeUnknown"
             | "nodeRetired"
+            | "nodeKindNotPresent"
             | "edgeUnknown"
             | "edgeRetired"
             | "endpointUnknown"
@@ -269,44 +386,136 @@ fn read_fail(state: &State, kind: &'static str, id: u64) -> Box<Fail> {
     fail
 }
 
-fn write_op(command: &Command, invocation: &Invocation, graph: &Graph) -> CliResult<Op> {
+fn write_ops(command: &Command, invocation: &Invocation, graph: &Graph) -> CliResult<Vec<Op>> {
     match command {
-        Command::VocabAdd { kind } => Ok(Op::AddKind { kind: kind.clone() }),
-        Command::VocabRetire { kind } => Ok(Op::RetireKind { kind: kind.clone() }),
-        Command::NodeRecord { kind } => Ok(Op::CreateNode {
-            key: None,
-            kind: kind.clone(),
-            value: invocation.value.clone(),
-        }),
-        Command::NodeLabel { node, kind } => Ok(Op::SetNodeKind {
+        Command::VocabAdd { kind } => Ok(vec![Op::AddKind { kind: kind.clone() }]),
+        Command::VocabRetire { kind } => Ok(vec![Op::RetireKind { kind: kind.clone() }]),
+        Command::NodeCreate => create_ops(invocation, graph),
+        Command::NodeSetKind { node } => Ok(vec![Op::SetNodeKind {
             node: NodeId::new(*node),
-            kind: kind.clone(),
-            value: invocation.value.clone(),
-        }),
-        Command::NodeRetire { node } => Ok(Op::RetireNode {
+            kind: one_kind(invocation)?,
+            value: read_value(invocation)?,
+        }]),
+        Command::NodeUnsetKind { node } => Ok(vec![Op::UnsetNodeKind {
             node: NodeId::new(*node),
-        }),
-        Command::EdgeRecord { src, dst, kind } => Ok(Op::CreateEdge {
+            kind: one_kind(invocation)?,
+        }]),
+        Command::NodeRetire { node } => Ok(vec![Op::RetireNode {
+            node: NodeId::new(*node),
+        }]),
+        Command::EdgeRecord { src, dst, kind } => Ok(vec![Op::CreateEdge {
             src: NodeId::new(*src),
             dst: NodeId::new(*dst),
             kind: kind.clone(),
-        }),
-        Command::EdgeLabel { edge, kind } => Ok(Op::LabelEdge {
+        }]),
+        Command::EdgeLabel { edge, kind } => Ok(vec![Op::LabelEdge {
             edge: EdgeId::new(*edge),
             kind: kind.clone(),
-        }),
-        Command::EdgeRetire { edge } => Ok(Op::RetireEdge {
+        }]),
+        Command::EdgeRetire { edge } => Ok(vec![Op::RetireEdge {
             edge: EdgeId::new(*edge),
-        }),
-        Command::ClaimAcquire { node, holder } => claim_acquire(*node, holder, invocation, graph),
-        Command::ClaimTransfer { claim, holder } => {
-            claim_transfer(*claim, holder, invocation, graph)
+        }]),
+        Command::ClaimAcquire { node, holder } => {
+            Ok(vec![claim_acquire(*node, holder, invocation, graph)?])
         }
-        Command::ClaimRetire { claim } => Ok(Op::RetireClaim {
+        Command::ClaimTransfer { claim, holder } => {
+            Ok(vec![claim_transfer(*claim, holder, invocation, graph)?])
+        }
+        Command::ClaimRetire { claim } => Ok(vec![Op::RetireClaim {
             claim: ClaimId::new(*claim),
-        }),
+        }]),
         _ => Err(Fail::usage("unknownCommand", "write")),
     }
+}
+
+fn create_ops(invocation: &Invocation, graph: &Graph) -> CliResult<Vec<Op>> {
+    let kinds = create_kinds(invocation)?;
+    let first = match kinds.first() {
+        Some(pair) => pair,
+        None => {
+            return Err(Fail::usage_flags("missingFlag", "--kind", &["--kind"]));
+        }
+    };
+    let node = NodeId::new(graph.last_id().saturating_add(1));
+    let mut ops = vec![Op::CreateNode {
+        key: invocation.key.clone(),
+        kind: first.0.clone(),
+        value: first.1.clone(),
+    }];
+    for pair in kinds.iter().skip(1) {
+        ops.push(Op::SetNodeKind {
+            node,
+            kind: pair.0.clone(),
+            value: pair.1.clone(),
+        });
+    }
+    Ok(ops)
+}
+
+fn create_kinds(invocation: &Invocation) -> CliResult<Vec<(String, Option<String>)>> {
+    let shared = read_value(invocation)?;
+    let mut kinds = Vec::new();
+    let mut used_shared = false;
+    for raw in &invocation.kinds {
+        let (kind, value) = split_kind(raw);
+        if kind.is_empty() {
+            return Err(Fail::usage("emptyKind", "--kind"));
+        }
+        let value = match value {
+            Some(text) => Some(text),
+            None if !used_shared && shared.is_some() => {
+                used_shared = true;
+                shared.clone()
+            }
+            None => None,
+        };
+        kinds.push((kind, value));
+    }
+    Ok(kinds)
+}
+
+fn split_kind(raw: &str) -> (String, Option<String>) {
+    match raw.split_once('=') {
+        Some((kind, value)) => (kind.to_string(), Some(value.to_string())),
+        None => (raw.to_string(), None),
+    }
+}
+
+fn one_kind(invocation: &Invocation) -> CliResult<String> {
+    match invocation.kinds.as_slice() {
+        [kind] => {
+            let (name, _) = split_kind(kind);
+            if name.is_empty() {
+                Err(Fail::usage("emptyKind", "--kind"))
+            } else {
+                Ok(name)
+            }
+        }
+        [] => Err(Fail::usage_flags("missingFlag", "--kind", &["--kind"])),
+        _ => Err(Fail::usage("repeatedFlag", "--kind")),
+    }
+}
+
+fn read_value(invocation: &Invocation) -> CliResult<Option<String>> {
+    if let Some(path) = &invocation.value_file {
+        return Ok(Some(read_value_file(path)?));
+    }
+    Ok(invocation.value.clone())
+}
+
+fn read_value_file(path: &str) -> CliResult<String> {
+    if path == "-" {
+        return read_stdin();
+    }
+    fs::read_to_string(path).map_err(|_| Fail::from_core(CoreError::Io { op: "value-file" }))
+}
+
+fn read_stdin() -> CliResult<String> {
+    let mut text = String::new();
+    io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|_| Fail::from_core(CoreError::Io { op: "stdin" }))?;
+    Ok(text)
 }
 
 fn claim_acquire(node: u64, holder: &str, invocation: &Invocation, graph: &Graph) -> CliResult<Op> {
@@ -354,7 +563,7 @@ fn add_ttl(effective: i64, ttl_ms: u64) -> CliResult<i64> {
 }
 
 fn run_read(invocation: &Invocation, command: &Command, clock: CliClock) -> CliResult<()> {
-    let graph = Graph::open_shared_with_clock(&invocation.dir, clock).map_err(Fail::from_core)?;
+    let graph = open_read(invocation, clock)?;
     match command {
         Command::Status | Command::Store => write_status(invocation, &graph),
         Command::Clock => write_clock(invocation, &graph),
@@ -371,6 +580,8 @@ fn run_read(invocation: &Invocation, command: &Command, clock: CliClock) -> CliR
         Command::ClaimList => read_claims(invocation, &graph),
         Command::ClaimHistory { claim } => read_claim_history(invocation, &graph, *claim),
         Command::EventList => read_events(invocation, &graph),
+        Command::Entity { id } => read_entity(invocation, &graph, *id),
+        Command::UnknownKinds => read_unknown_cmd(invocation, &graph),
         _ => Err(Fail::usage("unknownCommand", "read")),
     }
 }
@@ -435,8 +646,13 @@ fn kind_refs(kinds: &[String]) -> Vec<&str> {
 
 fn filter_names(invocation: &Invocation) -> Vec<&str> {
     let mut names = kind_refs(&invocation.depends_on);
+    names.extend(kind_refs(&invocation.done_kinds));
     names.extend(kind_refs(&invocation.kinds));
+    names.extend(kind_refs(&invocation.all_of));
     names.extend(kind_refs(&invocation.exclude_kinds));
+    if let Some(kind) = &invocation.value_kind {
+        names.push(kind.as_str());
+    }
     names
 }
 
@@ -501,14 +717,29 @@ fn write_nodes(
     )
 }
 
+fn list_filter_kinds(invocation: &Invocation) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
+    (
+        kind_refs(&invocation.all_of),
+        kind_refs(&invocation.kinds),
+        kind_refs(&invocation.exclude_kinds),
+    )
+}
+
 fn read_node_list(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let unknown = read_unknown(invocation, &state)?;
-    let nodes = list_nodes(
+    let (all_of, any_of, none_of) = list_filter_kinds(invocation);
+    let mut nodes = nodes_filtered(
         &state,
-        &kind_refs(&invocation.kinds),
-        &kind_refs(&invocation.exclude_kinds),
+        &all_of,
+        &any_of,
+        &none_of,
+        invocation.value_kind.as_deref(),
+        invocation.value.as_deref(),
     );
+    if let Some(key) = &invocation.key {
+        nodes.retain(|view| view.key.as_deref() == Some(key.as_str()));
+    }
     let (nodes, total, truncated) = window_nodes(nodes, invocation.limit, invocation.tail);
     write_nodes(invocation, &nodes, &unknown, total, truncated)
 }
@@ -516,12 +747,15 @@ fn read_node_list(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
 fn read_unclaimed(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let unknown = read_unknown(invocation, &state)?;
-    let nodes = unclaimed_filtered(
-        &state,
-        view_ts(&state, graph),
-        &kind_refs(&invocation.kinds),
-        &kind_refs(&invocation.exclude_kinds),
-    );
+    let (all_of, any_of, none_of) = list_filter_kinds(invocation);
+    let mut nodes = unclaimed_filtered(&state, view_ts(&state, graph), &any_of, &none_of);
+    if !all_of.is_empty() {
+        nodes.retain(|view| {
+            all_of
+                .iter()
+                .all(|kind| view.kinds.iter().any(|pair| pair.0 == *kind))
+        });
+    }
     let (nodes, total, truncated) = window_nodes(nodes, invocation.limit, invocation.tail);
     write_nodes(invocation, &nodes, &unknown, total, truncated)
 }
@@ -529,37 +763,43 @@ fn read_unclaimed(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
 fn read_ready(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let unknown = read_unknown(invocation, &state)?;
-    let nodes = if invocation.depends_on.is_empty() {
-        unclaimed_filtered(
-            &state,
-            view_ts(&state, graph),
-            &kind_refs(&invocation.kinds),
-            &kind_refs(&invocation.exclude_kinds),
-        )
-    } else {
-        ready_filtered(
-            &state,
-            view_ts(&state, graph),
-            &kind_refs(&invocation.depends_on),
-            &[],
-            &[],
-            &kind_refs(&invocation.kinds),
-            &kind_refs(&invocation.exclude_kinds),
-        )
-    };
+    let (all_of, any_of, none_of) = list_filter_kinds(invocation);
+    let nodes = ready_filtered(
+        &state,
+        view_ts(&state, graph),
+        &kind_refs(&invocation.depends_on),
+        &kind_refs(&invocation.done_kinds),
+        &all_of,
+        &any_of,
+        &none_of,
+    );
     let (nodes, total, truncated) = window_nodes(nodes, invocation.limit, invocation.tail);
     write_nodes(invocation, &nodes, &unknown, total, truncated)
 }
 
-fn read_node(invocation: &Invocation, graph: &Graph, node: u64) -> CliResult<()> {
+fn read_node(invocation: &Invocation, graph: &Graph, node: Option<u64>) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
-    match node_view(&state, NodeId::new(node)) {
+    let view = match (node, invocation.key.as_deref()) {
+        (Some(_), Some(_)) => {
+            return Err(Fail::usage("exclusiveFlag", "id --key"));
+        }
+        (Some(id), None) => node_view(&state, NodeId::new(id)),
+        (None, Some(key)) => node_by_key(&state, key),
+        (None, None) => return Err(Fail::usage("missingArg", "id")),
+    };
+    match view {
         Some(view) => write_ok(
             invocation.format,
             &emit::node_get_json(&view),
             &emit::text_node(&view),
         ),
-        None => Err(read_fail(&state, "node", node)),
+        None => match node {
+            Some(id) => Err(read_fail(&state, "node", id)),
+            None => Err(Fail::from_core(CoreError::NotFound {
+                kind: "node",
+                id: 0,
+            })),
+        },
     }
 }
 
@@ -574,17 +814,32 @@ fn read_node_history(invocation: &Invocation, graph: &Graph, node: u64) -> CliRe
     if rows.is_empty() {
         return Err(read_fail(&state, "node", node));
     }
+    let kinds: Vec<_> = state
+        .node_kinds
+        .iter()
+        .filter(|row| row.node.get() == node)
+        .cloned()
+        .collect();
     write_ok(
         invocation.format,
-        &emit::node_history_json(&rows),
-        &emit::text_node_history(&rows),
+        &emit::node_history_json(&rows, &kinds),
+        &emit::text_node_history(&rows, &kinds),
     )
 }
 
 fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let unknown = read_unknown(invocation, &state)?;
-    let edges = list_edges(&state, &kind_refs(&invocation.kinds));
+    let src = invocation.src.map(NodeId::new);
+    let dst = invocation.dst.map(NodeId::new);
+    let mut edges = if invocation.kinds.len() == 1 {
+        edges_filtered(&state, Some(invocation.kinds[0].as_str()), src, dst)
+    } else {
+        edges_filtered(&state, None, src, dst)
+    };
+    if invocation.kinds.len() > 1 {
+        edges.retain(|edge| invocation.kinds.iter().any(|kind| kind == &edge.kind));
+    }
     let meta = ListMeta {
         total: None,
         truncated: None,
@@ -629,12 +884,27 @@ fn read_edge(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()>
 
 fn read_claims(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
-    let claims = active_claims(&state, view_ts(&state, graph));
+    let unknown = read_unknown(invocation, &state)?;
+    let node = invocation.node.map(NodeId::new);
+    let mut claims = claims_filtered(&state, view_ts(&state, graph), node);
+    if !invocation.kinds.is_empty() {
+        claims.retain(|row| claim_has_kind(&state, row.node, &invocation.kinds));
+    }
+    let _ = unknown;
     write_ok(
         invocation.format,
         &emit::claims_json(&claims),
         &emit::text_claims(&claims),
     )
+}
+
+fn claim_has_kind(state: &State, node: NodeId, kinds: &[String]) -> bool {
+    match node_view(state, node) {
+        Some(view) => kinds
+            .iter()
+            .any(|kind| view.kinds.iter().any(|pair| pair.0 == *kind)),
+        None => false,
+    }
 }
 
 fn read_claim(invocation: &Invocation, graph: &Graph, claim: u64) -> CliResult<()> {
@@ -668,11 +938,43 @@ fn read_claim_history(invocation: &Invocation, graph: &Graph, claim: u64) -> Cli
 }
 
 fn read_events(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
-    let state = view_state(graph, invocation.as_of)?;
+    let mut events = graph.log_events();
+    if let Some(as_of) = invocation.as_of {
+        events.retain(|event| event.seq <= as_of);
+    }
+    if let Some(after) = invocation.after {
+        events.retain(|event| event.seq > after);
+    }
+    if let Some(limit) = invocation.limit {
+        events.truncate(limit);
+    }
     write_ok(
         invocation.format,
-        &emit::events_json(&state.events),
-        &emit::text_events(&state.events),
+        &emit::events_json(&events),
+        &emit::text_events(&events),
+    )
+}
+
+fn read_entity(invocation: &Invocation, graph: &Graph, id: u64) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let kind = entity_type(&state, EventId::new(id));
+    write_ok(
+        invocation.format,
+        &emit::entity_json(id, kind.as_str()),
+        &emit::text_entity(id, kind.as_str()),
+    )
+}
+
+fn read_unknown_cmd(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let unknown = unknown_kinds(&state, &kind_refs(&invocation.kinds));
+    if invocation.strict && !unknown.is_empty() {
+        return Err(Fail::unknown_kinds(unknown));
+    }
+    write_ok(
+        invocation.format,
+        &emit::kinds_json(&unknown),
+        &emit::text_kinds(&unknown),
     )
 }
 

@@ -2031,3 +2031,151 @@ fn assert_observed_claim_boundary(graph: &Graph) {
         oracle_ready_len(state, 10)
     );
 }
+
+#[test]
+fn parallel_edge_retire_then_edge_exists() {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    write_op(&mut graph, person_kind());
+    write_op(&mut graph, knows_kind());
+    write_op(&mut graph, person_node());
+    write_op(&mut graph, person_node());
+    let first = write_op(
+        &mut graph,
+        Op::CreateEdge {
+            src: NodeId::new(4),
+            dst: NodeId::new(5),
+            kind: "knows".to_string(),
+        },
+    );
+    write_op(
+        &mut graph,
+        Op::RetireEdge {
+            edge: EdgeId::new(first.get()),
+        },
+    );
+    let second = write_op(
+        &mut graph,
+        Op::CreateEdge {
+            src: NodeId::new(4),
+            dst: NodeId::new(5),
+            kind: "knows".to_string(),
+        },
+    );
+    assert_ne!(first, second);
+    match graph.write(Op::CreateEdge {
+        src: NodeId::new(4),
+        dst: NodeId::new(5),
+        kind: "knows".to_string(),
+    }) {
+        Err(CoreError::Rejected(Reject::EdgeExists)) => {}
+        other => panic!("edge exists {other:?}"),
+    }
+    let state = match graph.state() {
+        Some(state) => state,
+        None => panic!("state"),
+    };
+    let oracle_state = to_oracle_store(state);
+    assert_eq!(
+        graph.edges_filtered(Some("knows"), Some(NodeId::new(4)), Some(NodeId::new(5))),
+        flygraph_core::edges_filtered(
+            state,
+            Some("knows"),
+            Some(NodeId::new(4)),
+            Some(NodeId::new(5))
+        )
+    );
+    assert_eq!(
+        oracle::edges_filtered(&oracle_state, Some("knows".to_string()), Some(4), Some(5)).len(),
+        1
+    );
+}
+
+#[test]
+fn graph_nodes_filtered_rejects_non_matching_value() {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    write_op(&mut graph, person_kind());
+    write_op(
+        &mut graph,
+        Op::CreateNode {
+            key: None,
+            kind: "person".to_string(),
+            value: Some("ada".to_string()),
+        },
+    );
+    write_op(
+        &mut graph,
+        Op::CreateNode {
+            key: None,
+            kind: "person".to_string(),
+            value: Some("bob".to_string()),
+        },
+    );
+    let matched = graph.nodes_filtered(&[], &[], &[], Some("person"), Some("ada"));
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].node.get(), 3);
+    let missed = graph.nodes_filtered(&[], &[], &[], Some("person"), Some("cara"));
+    assert!(missed.is_empty());
+    let state = match graph.state() {
+        Some(state) => state,
+        None => panic!("state"),
+    };
+    let oracle_state = to_oracle_store(state);
+    assert_eq!(
+        missed.len(),
+        oracle::nodes_filtered(
+            &oracle_state,
+            &[],
+            &[],
+            &[],
+            Some("person".to_string()),
+            Some("cara".to_string())
+        )
+        .len()
+    );
+}
+
+#[test]
+fn graph_ready_filtered_honors_all_of() {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    write_op(&mut graph, person_kind());
+    write_op(
+        &mut graph,
+        Op::AddKind {
+            kind: "ready".to_string(),
+        },
+    );
+    write_op(&mut graph, person_node());
+    write_op(&mut graph, person_node());
+    write_op(
+        &mut graph,
+        Op::SetNodeKind {
+            node: NodeId::new(4),
+            kind: "ready".to_string(),
+            value: None,
+        },
+    );
+    let both = graph.ready_filtered(10, &[], &[], &["person", "ready"], &[], &[]);
+    assert_eq!(both.len(), 1);
+    assert_eq!(both[0].node.get(), 4);
+    let person_only = graph.ready_filtered(10, &[], &[], &["person"], &[], &[]);
+    assert_eq!(person_only.len(), 2);
+    let state = match graph.state() {
+        Some(state) => state,
+        None => panic!("state"),
+    };
+    let oracle_state = to_oracle_store(state);
+    let oracle_both = oracle::ready_filtered(
+        &oracle_state,
+        10,
+        &[],
+        &[],
+        &["person".to_string(), "ready".to_string()],
+        &[],
+        &[],
+    );
+    assert_eq!(both.len(), oracle_both.len());
+    assert_eq!(both[0].node.get(), oracle_both[0].node);
+}

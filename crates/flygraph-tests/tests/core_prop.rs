@@ -1828,3 +1828,161 @@ fn as_of_claim_observers_use_checkpoint_time() {
     assert_checkpoint_slice(&graph, claim);
     assert_live_expiry(&graph);
 }
+
+fn seed_claimed_task(graph: &mut Graph) -> EventId {
+    write_ok(
+        graph,
+        Op::AddKind {
+            kind: "task".to_string(),
+        },
+    );
+    write_ok(
+        graph,
+        Op::CreateNode {
+            key: Some(String::from("t")),
+            kind: "task".to_string(),
+            value: None,
+        },
+    );
+    match graph.write_at(
+        Op::AcquireClaim {
+            node: NodeId::new(3),
+            holder: "h".to_string(),
+            expires_at: 50,
+        },
+        5,
+    ) {
+        Ok(id) => id,
+        Err(_) => panic!("claim"),
+    }
+}
+
+fn graph_state(graph: &Graph) -> &State {
+    match graph.state() {
+        Some(state) => state,
+        None => panic!("state"),
+    }
+}
+
+fn assert_retired_claim_row(graph: &Graph, claim: EventId) {
+    match flygraph_core::claim_of(graph_state(graph), ClaimId::new(claim.get())) {
+        Some(row) => {
+            assert_eq!(row.node.get(), 3);
+            assert_eq!(
+                flygraph_core::observed_claim_status(row, 5),
+                flygraph_core::ObservedClaimStatus::Leased
+            );
+        }
+        None => panic!("claim row"),
+    }
+}
+
+#[test]
+fn retiring_node_drops_active_claims_and_keeps_as_of() {
+    let dir = TempDir::new();
+    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("open"),
+    };
+    let claim = seed_claimed_task(&mut graph);
+    assert_eq!(graph.active_claims(5).len(), 1);
+    write_ok(
+        &mut graph,
+        Op::RetireNode {
+            node: NodeId::new(3),
+        },
+    );
+    assert!(graph.active_claims(5).is_empty());
+    assert!(graph.claims_filtered(5, None).is_empty());
+    assert!(graph.claims_filtered(5, Some(NodeId::new(3))).is_empty());
+    let slice = match graph.as_of(claim) {
+        Ok(slice) => slice,
+        Err(_) => panic!("as_of"),
+    };
+    assert_eq!(flygraph_core::active_claims(&slice, 5).len(), 1);
+    assert_retired_claim_row(&graph, claim);
+    let oracle_state = replay_oracle_from_graph(graph_state(&graph));
+    assert!(oracle::active_claims(&oracle_state, 5).is_empty());
+}
+
+fn replay_oracle_from_graph(state: &State) -> OracleStore {
+    let genesis_time = match state.events().first() {
+        Some(event) => event.time,
+        None => 5,
+    };
+    let mut store = oracle::genesis(genesis_time);
+    for event in state.events().iter().skip(1) {
+        match flygraph_core::decode_record(&event.payload) {
+            Ok(flygraph_core::Record::Op(op)) => {
+                store = oracle::apply(&store, event.time, &to_oracle_op(&op));
+            }
+            _ => panic!("payload"),
+        }
+    }
+    store
+}
+
+#[test]
+fn done_kind_excludes_finished_ready_nodes() {
+    let dir = TempDir::new();
+    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("open"),
+    };
+    write_ok(
+        &mut graph,
+        Op::AddKind {
+            kind: "task".to_string(),
+        },
+    );
+    write_ok(
+        &mut graph,
+        Op::AddKind {
+            kind: "done".to_string(),
+        },
+    );
+    write_ok(
+        &mut graph,
+        Op::AddKind {
+            kind: "depends".to_string(),
+        },
+    );
+    write_ok(
+        &mut graph,
+        Op::CreateNode {
+            key: None,
+            kind: "task".to_string(),
+            value: None,
+        },
+    );
+    write_ok(
+        &mut graph,
+        Op::CreateNode {
+            key: None,
+            kind: "task".to_string(),
+            value: None,
+        },
+    );
+    write_ok(
+        &mut graph,
+        Op::CreateEdge {
+            src: NodeId::new(5),
+            dst: NodeId::new(6),
+            kind: "depends".to_string(),
+        },
+    );
+    write_ok(
+        &mut graph,
+        Op::SetNodeKind {
+            node: NodeId::new(6),
+            kind: "done".to_string(),
+            value: None,
+        },
+    );
+    let ready = graph.ready_filtered(5, &["depends"], &["done"], &[], &[], &[]);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].node.get(), 5);
+    let bare = graph.ready_filtered(5, &["depends"], &[], &[], &[], &[]);
+    assert!(bare.iter().all(|node| node.node.get() != 5));
+    assert!(bare.iter().any(|node| node.node.get() == 6));
+}

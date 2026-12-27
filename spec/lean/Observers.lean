@@ -76,7 +76,8 @@ def activeEdges (s : Store) : List EdgeView :=
 
 def activeClaims (s : Store) (ts : Timestamp) : List ClaimRow :=
   (s.claims.filter fun r =>
-    r.status == .leased && !s.claimRetired r.claim && decide (ts < r.expiresAt)).reverse
+    r.status == .leased && !s.claimRetired r.claim && decide (ts < r.expiresAt) &&
+      nodeLive s r.node).reverse
 
 def hasAll (view : NodeView) (allOf : List KindName) : Bool :=
   allOf.all fun k => view.kinds.any fun p => p.1 == k
@@ -113,7 +114,8 @@ def readyFiltered (s : Store) (ts : Timestamp) (dependsOn doneKinds allOf anyOf 
     List NodeView :=
   (ready s ts).filter fun view =>
     hasAll view allOf && hasAny view anyOf && hasNone view noneOf &&
-      !blockedBy s view.node dependsOn doneKinds
+      !(doneKinds.any fun k => s.nodeHasKind view.node k) &&
+        !blockedBy s view.node dependsOn doneKinds
 
 def unclaimedFiltered (s : Store) (ts : Timestamp) (allOf anyOf noneOf : List KindName) :
     List NodeView :=
@@ -668,7 +670,7 @@ theorem readyFiltered_blocking_sound (s : Store) (ts : Timestamp)
       ¬ ∃ e ∈ activeEdges s,
         e.src = v.node ∧ (dependsOn = [] ∨ e.kind ∈ dependsOn) ∧
           nodeLive s e.dst = true ∧ ∀ k ∈ doneKinds, s.nodeHasKind e.dst k = false := by
-  simp [readyFiltered, List.mem_filter] at hv
+  simp [readyFiltered, List.mem_filter, Bool.and_eq_true] at hv
   have hb : blockedBy s v.node dependsOn doneKinds = false := by simpa using hv.2.2
   refine ⟨hb, ?_⟩
   intro hex
@@ -685,21 +687,35 @@ theorem readyFiltered_iff (s : Store) (ts : Timestamp)
     v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf ↔
       v ∈ ready s ts ∧ hasAll v allOf = true ∧ hasAny v anyOf = true ∧
         hasNone v noneOf = true ∧
-          ¬ ∃ e ∈ activeEdges s,
-            e.src = v.node ∧ (dependsOn = [] ∨ e.kind ∈ dependsOn) ∧
-              nodeLive s e.dst = true ∧ ∀ k ∈ doneKinds, s.nodeHasKind e.dst k = false := by
+          (∀ k ∈ doneKinds, s.nodeHasKind v.node k = false) ∧
+            ¬ ∃ e ∈ activeEdges s,
+              e.src = v.node ∧ (dependsOn = [] ∨ e.kind ∈ dependsOn) ∧
+                nodeLive s e.dst = true ∧ ∀ k ∈ doneKinds, s.nodeHasKind e.dst k = false := by
   simp only [readyFiltered, List.mem_filter, Bool.and_eq_true]
   constructor
-  · rintro ⟨hr, ⟨⟨⟨ha, hy⟩, hn⟩, hb⟩⟩
-    refine ⟨hr, ha, hy, hn, ?_⟩
-    intro hex
-    have := (blockedBy_iff s v.node dependsOn doneKinds).mpr hex
-    simp [this] at hb
-  · rintro ⟨hr, ha, hy, hn, hnb⟩
-    refine ⟨hr, ⟨⟨⟨ha, hy⟩, hn⟩, ?_⟩⟩
-    cases hb : blockedBy s v.node dependsOn doneKinds
-    · rfl
-    · exact absurd ((blockedBy_iff s v.node dependsOn doneKinds).mp hb) hnb
+  · rintro ⟨hr, ⟨⟨⟨⟨ha, hy⟩, hn⟩, hdone⟩, hb⟩⟩
+    refine ⟨hr, ha, hy, hn, ?_, ?_⟩
+    · intro k hk
+      have hfalse : (doneKinds.any fun name => s.nodeHasKind v.node name) = false := by
+        simpa using hdone
+      have := (List.any_eq_false.mp hfalse) k hk
+      simpa using this
+    · intro hex
+      have := (blockedBy_iff s v.node dependsOn doneKinds).mpr hex
+      simp [this] at hb
+  · rintro ⟨hr, ha, hy, hn, hnd, hnb⟩
+    refine ⟨hr, ⟨⟨⟨⟨ha, hy⟩, hn⟩, ?_⟩, ?_⟩⟩
+    · simp only [Bool.not_eq_true']
+      exact List.any_eq_false.mpr fun k hk => by simpa using hnd k hk
+    · cases hb : blockedBy s v.node dependsOn doneKinds
+      · rfl
+      · exact absurd ((blockedBy_iff s v.node dependsOn doneKinds).mp hb) hnb
+
+theorem readyFiltered_excludes_doneKinds (s : Store) (ts : Timestamp)
+    (dependsOn doneKinds allOf anyOf noneOf : List KindName) (v : NodeView)
+    (hv : v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf) :
+    ∀ k ∈ doneKinds, s.nodeHasKind v.node k = false :=
+  ((readyFiltered_iff s ts dependsOn doneKinds allOf anyOf noneOf v).mp hv).2.2.2.2.1
 
 theorem blockedBy_mono_doneKinds (s : Store) (n : NodeId) (dependsOn doneKinds doneKinds' : List KindName)
     (sub : ∀ k ∈ doneKinds, k ∈ doneKinds')
@@ -720,33 +736,20 @@ theorem blockedBy_mono_dependsOn (s : Store) (n : NodeId) (dependsOn dependsOn' 
   | inr hmem => exact Or.inr (sub e.kind hmem)
 
 theorem readyFiltered_mono (s : Store) (ts : Timestamp)
-    (dependsOn dependsOn' doneKinds doneKinds' allOf anyOf noneOf : List KindName)
+    (dependsOn dependsOn' doneKinds allOf anyOf noneOf : List KindName)
     (hne : dependsOn ≠ [])
-    (depSub : ∀ k ∈ dependsOn, k ∈ dependsOn')
-    (doneSub : ∀ k ∈ doneKinds, k ∈ doneKinds') :
-    (∀ v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf,
-      v ∈ readyFiltered s ts dependsOn doneKinds' allOf anyOf noneOf) ∧
-    (∀ v ∈ readyFiltered s ts dependsOn' doneKinds allOf anyOf noneOf,
-      v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf) := by
-  constructor
-  · intro v hv
-    obtain ⟨hr, ha, hy, hn, hnb⟩ :=
-      (readyFiltered_iff s ts dependsOn doneKinds allOf anyOf noneOf v).mp hv
-    refine (readyFiltered_iff s ts dependsOn doneKinds' allOf anyOf noneOf v).mpr
-      ⟨hr, ha, hy, hn, ?_⟩
-    intro hex
-    exact hnb ((blockedBy_iff s v.node dependsOn doneKinds).mp
-      (blockedBy_mono_doneKinds s v.node dependsOn doneKinds doneKinds' doneSub
-        ((blockedBy_iff s v.node dependsOn doneKinds').mpr hex)))
-  · intro v hv
-    obtain ⟨hr, ha, hy, hn, hnb⟩ :=
-      (readyFiltered_iff s ts dependsOn' doneKinds allOf anyOf noneOf v).mp hv
-    refine (readyFiltered_iff s ts dependsOn doneKinds allOf anyOf noneOf v).mpr
-      ⟨hr, ha, hy, hn, ?_⟩
-    intro hex
-    exact hnb ((blockedBy_iff s v.node dependsOn' doneKinds).mp
-      (blockedBy_mono_dependsOn s v.node dependsOn dependsOn' doneKinds hne depSub
-        ((blockedBy_iff s v.node dependsOn doneKinds).mpr hex)))
+    (depSub : ∀ k ∈ dependsOn, k ∈ dependsOn') :
+    ∀ v ∈ readyFiltered s ts dependsOn' doneKinds allOf anyOf noneOf,
+      v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf := by
+  intro v hv
+  obtain ⟨hr, ha, hy, hn, hnd, hnb⟩ :=
+    (readyFiltered_iff s ts dependsOn' doneKinds allOf anyOf noneOf v).mp hv
+  refine (readyFiltered_iff s ts dependsOn doneKinds allOf anyOf noneOf v).mpr
+    ⟨hr, ha, hy, hn, hnd, ?_⟩
+  intro hex
+  exact hnb ((blockedBy_iff s v.node dependsOn' doneKinds).mp
+    (blockedBy_mono_dependsOn s v.node dependsOn dependsOn' doneKinds hne depSub
+      ((blockedBy_iff s v.node dependsOn doneKinds).mpr hex)))
 
 theorem unclaimedFiltered_empty (s : Store) (ts : Timestamp) :
     unclaimedFiltered s ts [] [] [] = ready s ts := by
@@ -1638,18 +1641,25 @@ theorem unclaimedFiltered_iff (s : Store) (ts : Timestamp) (allOf anyOf noneOf :
   simp [unclaimedFiltered, List.mem_filter, Bool.and_eq_true, and_assoc]
 
 theorem activeClaims_iff (s : Store) (ts : Timestamp) (r : ClaimRow) :
-    r ∈ activeClaims s ts ↔ LiveLease s ts r := by
+    r ∈ activeClaims s ts ↔ LiveLease s ts r ∧ nodeLive s r.node = true := by
   simp only [activeClaims, List.mem_reverse, List.mem_filter, Bool.and_eq_true, beq_iff_eq,
-    Bool.not_eq_true', decide_eq_true_eq, LiveLease, not_iff_false (claimRetired_iff s r.claim)]
+    Bool.not_eq_true', decide_eq_true_eq, LiveLease, nodeLive,
+    not_iff_false (claimRetired_iff s r.claim)]
   constructor
-  · rintro ⟨h1, ⟨h2, h3⟩, h4⟩; exact ⟨h1, h2, h3, h4⟩
-  · rintro ⟨h1, h2, h3, h4⟩; exact ⟨h1, ⟨h2, h3⟩, h4⟩
+  · rintro ⟨h1, ⟨⟨h2, h3⟩, h4⟩, h5⟩; exact ⟨⟨h1, h2, h3, h4⟩, h5⟩
+  · rintro ⟨⟨h1, h2, h3, h4⟩, h5⟩; exact ⟨h1, ⟨⟨h2, h3⟩, h4⟩, h5⟩
 
 theorem activeClaims_unique (s : Store) (h : Inv s) (ts : Timestamp) (now : s.lastTime ≤ ts)
     (a b : ClaimRow) (ha : a ∈ activeClaims s ts) (hb : b ∈ activeClaims s ts)
     (same : a.node = b.node) : a = b :=
-  one_live_lease_per_node s h ts now a b ((activeClaims_iff s ts a).mp ha)
-    ((activeClaims_iff s ts b).mp hb) same
+  one_live_lease_per_node s h ts now a b ((activeClaims_iff s ts a).mp ha).1
+    ((activeClaims_iff s ts b).mp hb).1 same
+
+theorem activeClaims_retired_node (s : Store) (ts : Timestamp) (n : NodeId)
+    (h : nodeLive s n = false) : ∀ r ∈ activeClaims s ts, r.node ≠ n := by
+  intro r hr eq
+  have hlive := ((activeClaims_iff s ts r).mp hr).2
+  simp [eq, h] at hlive
 
 theorem fact_life_live (known retired : Bool) :
     (if known then some (lifeOf retired) else none) = some .live ↔ known = true ∧ retired = false := by
@@ -2079,9 +2089,9 @@ theorem activeClaims_one_per_node (s : Store) (h : Inv s) (ts : Timestamp)
   intro newer older one hn ho same
   simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', decide_eq_true_eq,
     not_iff_false (claimRetired_iff s _)] at hn ho
-  rcases one hn.1.1 ho.1.1 same.symm with gone | past
-  · exact ho.1.2 gone
-  · exact absurd ho.2 (Int.not_lt.mpr (Int.le_trans past now))
+  rcases one hn.1.1.1 ho.1.1.1 same.symm with gone | past
+  · exact ho.1.1.2 gone
+  · exact absurd ho.1.2 (Int.not_lt.mpr (Int.le_trans past now))
 
 theorem effective_after_last (s : Store) (now : Timestamp) :
     s.lastTime ≤ effectiveTime s now := by
@@ -2095,43 +2105,49 @@ theorem activeClaims_now_one_per_node (s : Store) (h : Inv s) (now : Timestamp) 
   activeClaims_one_per_node s h _ (effective_after_last s now)
 
 theorem activeClaims_held (s : Store) (ts : Timestamp) (n : NodeId) :
-    (∃ r ∈ activeClaims s ts, r.node = n) ↔ s.nodeHeld n ts = true := by
-  simp only [activeClaims_iff]
-  cases hb : s.nodeHeld n ts with
-  | false =>
-    have := (nodeHeld_iff s n ts).mp hb
-    simp only [Bool.false_eq_true, iff_false]
-    rintro ⟨r, h1, h2⟩
-    exact this r h1 h2
-  | true =>
-    simp only [iff_true]
+    (∃ r ∈ activeClaims s ts, r.node = n) ↔
+      s.nodeHeld n ts = true ∧ nodeLive s n = true := by
+  constructor
+  · rintro ⟨r, hr, hn⟩
+    have h := (activeClaims_iff s ts r).mp hr
+    constructor
+    · cases hb : s.nodeHeld n ts with
+      | false =>
+        exact absurd hn ((nodeHeld_iff s n ts).mp hb r h.1)
+      | true =>
+        rfl
+    · simpa [hn] using h.2
+  · rintro ⟨hheld, hlive⟩
     apply Classical.byContradiction
     intro none_
-    have := (nodeHeld_iff s n ts).mpr fun r h1 h2 => none_ ⟨r, h1, h2⟩
-    rw [hb] at this
-    cases this
+    have hfree : ∀ r, LiveLease s ts r → r.node ≠ n := by
+      intro r hr hn
+      exact none_ ⟨r, (activeClaims_iff s ts r).mpr ⟨hr, by simpa [hn] using hlive⟩, hn⟩
+    have := (nodeHeld_iff s n ts).mpr hfree
+    simp [hheld] at this
 
 theorem activeClaims_facts (s : Store) (h : Inv s) (ts : Timestamp) (r : ClaimRow) :
     r ∈ activeClaims s ts ↔
-      (facts s).claim r.claim = some ⟨r, .live⟩ ∧ ts < r.expiresAt := by
+      (facts s).claim r.claim = some ⟨r, .live⟩ ∧ ts < r.expiresAt ∧
+        nodeLive s r.node = true := by
   have life : lifeOf (s.claimRetired r.claim) = .live ↔ ¬ ClaimGone s r.claim := by
     rw [← not_iff_false (claimRetired_iff s r.claim)]
     cases s.claimRetired r.claim <;> simp [lifeOf]
   rw [activeClaims_iff]
   simp only [facts, Option.map_eq_some_iff, ClaimFact.mk.injEq]
   constructor
-  · rintro ⟨h1, h2, h3, h4⟩
-    refine ⟨⟨r, ?_, rfl, life.mpr h3⟩, h4⟩
+  · rintro ⟨⟨h1, h2, h3, h4⟩, h5⟩
+    refine ⟨⟨r, ?_, rfl, life.mpr h3⟩, h4, h5⟩
     cases hl : s.leaseOf r.claim with
     | none =>
       have := List.find?_eq_none.mp hl r h1
       simp [h2] at this
     | some old =>
-      obtain ⟨h5, h6, h7⟩ := leaseOf_some hl
-      rw [lease_row_unique s h old r h5 h1 h6 h7 h2]
-  · rintro ⟨⟨old, h1, rfl, h2⟩, h3⟩
+      obtain ⟨h6, h7, h8⟩ := leaseOf_some hl
+      rw [lease_row_unique s h old r h6 h1 h7 h8 h2]
+  · rintro ⟨⟨old, h1, rfl, h2⟩, h3, h4⟩
     obtain ⟨h5, _, h7⟩ := leaseOf_some h1
-    exact ⟨h5, h7, life.mp h2, h3⟩
+    exact ⟨⟨h5, h7, life.mp h2, h3⟩, h4⟩
 
 theorem kinds_find_none_of_node (s : Store) (h : Reachable s) (id : EventId)
     (listed : NodeListed s id) :
@@ -2419,23 +2435,20 @@ theorem blockedBy_of_dependsOn (s : Store) (n : NodeId) (dependsOn doneKinds : L
   exact (blockedBy_iff s n [] doneKinds).mpr ⟨e, he, hs, Or.inl rfl, hl, hdone⟩
 
 theorem readyFiltered_empty_dependsOn_sub (s : Store) (ts : Timestamp)
-    (dependsOn doneKinds doneKinds' allOf anyOf noneOf : List KindName)
-    (doneSub : ∀ k ∈ doneKinds, k ∈ doneKinds') :
+    (dependsOn doneKinds allOf anyOf noneOf : List KindName) :
     ∀ v ∈ readyFiltered s ts [] doneKinds allOf anyOf noneOf,
-      v ∈ readyFiltered s ts dependsOn doneKinds' allOf anyOf noneOf := by
+      v ∈ readyFiltered s ts dependsOn doneKinds allOf anyOf noneOf := by
   intro v hv
-  obtain ⟨hr, ha, hy, hn, hnb⟩ :=
+  obtain ⟨hr, ha, hy, hn, hnd, hnb⟩ :=
     (readyFiltered_iff s ts [] doneKinds allOf anyOf noneOf v).mp hv
-  refine (readyFiltered_iff s ts dependsOn doneKinds' allOf anyOf noneOf v).mpr
-    ⟨hr, ha, hy, hn, ?_⟩
+  refine (readyFiltered_iff s ts dependsOn doneKinds allOf anyOf noneOf v).mpr
+    ⟨hr, ha, hy, hn, hnd, ?_⟩
   intro hex
-  have hb' : blockedBy s v.node dependsOn doneKinds' = true :=
-    (blockedBy_iff s v.node dependsOn doneKinds').mpr hex
-  have hb0 : blockedBy s v.node [] doneKinds' = true :=
-    blockedBy_of_dependsOn s v.node dependsOn doneKinds' hb'
-  have hb : blockedBy s v.node [] doneKinds = true :=
-    blockedBy_mono_doneKinds s v.node [] doneKinds doneKinds' doneSub hb0
-  exact hnb ((blockedBy_iff s v.node [] doneKinds).mp hb)
+  have hb' : blockedBy s v.node dependsOn doneKinds = true :=
+    (blockedBy_iff s v.node dependsOn doneKinds).mpr hex
+  have hb0 : blockedBy s v.node [] doneKinds = true :=
+    blockedBy_of_dependsOn s v.node dependsOn doneKinds hb'
+  exact hnb ((blockedBy_iff s v.node [] doneKinds).mp hb0)
 
 theorem activeClaims_sorted (s : Store) (h : Reachable s) (ts : Timestamp) :
     (activeClaims s ts).Pairwise fun a b => a.claim.toNat < b.claim.toNat := by
@@ -2451,10 +2464,10 @@ theorem activeClaims_sorted (s : Store) (h : Reachable s) (ts : Timestamp) :
   intro newer older p hn ho
   have hn' : newer.status = .leased := by
     simp only [Bool.and_eq_true, beq_iff_eq] at hn
-    exact hn.1.1
+    exact hn.1.1.1
   have ho' : older.status = .leased := by
     simp only [Bool.and_eq_true, beq_iff_eq] at ho
-    exact ho.1.1
+    exact ho.1.1.1
   have hne : newer.claim ≠ older.claim := by
     intro eq
     have hret := (p.1.1 eq).2

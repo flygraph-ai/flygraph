@@ -223,7 +223,11 @@ pub fn active_claims(state: &State, ts: i64) -> Vec<ClaimRow> {
         .slots
         .iter()
         .filter_map(|slot| match slot {
-            Slot::Claim(claim) if !claim.retired && ts < claim.lease.expires_at => {
+            Slot::Claim(claim)
+                if !claim.retired
+                    && ts < claim.lease.expires_at
+                    && node_live(state, claim.lease.node) =>
+            {
                 Some(claim.last.clone())
             }
             Slot::Claim(_) | Slot::Empty | Slot::Node(_) | Slot::Edge(_) => None,
@@ -352,6 +356,9 @@ pub fn ready_filtered(
             has_all(view, all_of)
                 && has_any(view, any_of)
                 && has_none(view, none_of)
+                && !done_kinds
+                    .iter()
+                    .any(|kind| node_has_kind(state, view.node, kind))
                 && !blocked_by(state, &adj, view.node, depends_on, done_kinds)
         })
         .collect()

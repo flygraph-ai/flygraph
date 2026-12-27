@@ -6,7 +6,7 @@ This guide describes the `flygraph` command for version 2.
 
 The program writes an append-only event log and folds that log into a typed, leased directed multigraph view.
 
-Pass `--now` with `--as-of` when reading historical leases, because lease expiry uses `--now`.
+`--as-of ID` reads leases at the checkpoint time of event `ID`. Pass `--now MS` with `--as-of` to evaluate expiry at that clock.
 
 The program is not interactive.
 
@@ -66,17 +66,13 @@ Other commands do not create the store.
 
 If the store is absent, the exit code is 3.
 
-If the directory holds `flygraph.db` and does not hold `log`, `status` and other reads return exit code 3.
+If the directory holds `flygraph.db` and does not hold `log`, every command returns exit code 2.
+
+The code is `legacyStore`.
 
 The error object includes a hint that the directory holds a legacy `flygraph.db` store.
 
 The hint names `docs/guide.md` and the 0.2.0 migration recipe.
-
-`init` refuses that directory.
-
-The code is `legacyStore`.
-
-The exit code is 2.
 
 The command does not modify or delete `flygraph.db`.
 
@@ -364,9 +360,9 @@ Pass `--depends-on KIND` to treat only that edge kind as a blocker.
 
 `--done-kind KIND` lets a live `dst` with that kind unblock dependants.
 
-`--done-kind KIND` does not drop a node that has that kind from the ready list.
+`--done-kind KIND` drops a node that has that kind from the ready list.
 
-Pass `--exclude-kind KIND` with `--done-kind KIND` when finished work must leave the ready set.
+`--exclude-kind KIND` also drops that kind. `--done-kind KIND` already excludes finished nodes.
 
 `--depends-on KIND` on `node ready` treats an edge of that kind as a blocker.
 
@@ -475,6 +471,8 @@ A new edge id is the event id of the record command.
 
 `edge get` and `edge list` return live edges with two live endpoints.
 
+`edge get` and `edge list` write `srcKey` and `dstKey`. A missing key is `null`.
+
 `--kind KIND` on `edge list` keeps edges of that kind.
 
 Repeat `--kind` to keep more than one kind.
@@ -550,7 +548,7 @@ If both flags are absent or both flags are present, the exit code is 2.
 
 `claim retire` uses the claim id.
 
-`claim list` returns leases that are not retired and that satisfy `effectiveTime < expiresAt`.
+`claim list` returns leases on live nodes that are not retired and that satisfy the observer time `< expiresAt`.
 
 `--node ID` keeps leases on that node.
 
@@ -564,9 +562,11 @@ If both flags are absent or both flags are present, the exit code is 2.
 
 `claim get` returns the stored claim row.
 
-If the lease is expired and not retired, `claim get` still writes `"status":"leased"`.
+If the lease is expired and not retired, `claim get` writes `"status":"expired"`.
 
 `claim list` omits that expired lease.
+
+If the claim node is retired, `claim get` still returns the stored row.
 
 `claim transfer` retires the old claim and writes a new claim.
 
@@ -578,11 +578,13 @@ The command writes that id in the stdout `id` field.
 
 `claim history` on the old claim id does not write the new holder.
 
-A lease on a retired node stays in `claim list` until the lease expires or the claim retires.
+`node retire` drops that node's leases from `claim list`.
+
+`--as-of ID` before the retire event still lists those leases.
 
 To complete leased work, run `claim list`, then `claim retire CLAIM`, then `node retire NODE` if the node must leave the live set.
 
-An active lease stays in `claim list` until expiry or claim retirement.
+An active lease on a live node stays in `claim list` until expiry or claim retirement.
 
 ### Events
 
@@ -820,6 +822,10 @@ Observers use `effectiveTime`.
 
 Then the observer runs on that state.
 
+Without `--now`, claim observers use the checkpoint `lastTime` of that state.
+
+With `--now MS`, claim observers use `effectiveTime` of that clock.
+
 ## JSON success objects
 
 A write command writes:
@@ -860,7 +866,9 @@ When a filter kind is unknown, the object also writes `unknownKinds`.
 
 `edge list` writes `edges`.
 
-Each edge has `edge`, `src`, `dst`, and `kind`.
+Each edge has `edge`, `src`, `dst`, `kind`, `srcKey`, and `dstKey`.
+
+`srcKey` and `dstKey` are strings or `null`.
 
 `--ids-only` on `edge list` writes `ids` in place of `edges`.
 
@@ -922,7 +930,7 @@ If a usage error is `unknownFlag`, `unexpectedFlag`, or `missingFlag`, the objec
 
 If a usage error is `unknownCommand`, the object also writes `hint`.
 
-If a store error is `badVersion` or a missing store beside `flygraph.db`, the object also writes `hint`.
+If a store error is `badVersion` or `legacyStore`, the object also writes `hint`.
 
 If the id was never minted, the object omits `actualType`.
 
@@ -949,7 +957,7 @@ v2 reject codes include `emptyKind`, `emptyKey`, `keyWasRetired`, `keyExists`, `
 | Code | Category | Examples |
 |---|---|---|
 | 0 | ok | The command succeeds. |
-| 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. `--dir` is empty. A surplus positional argument. A legacy `flygraph.db` on `init`. |
+| 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. `--dir` is empty. A surplus positional argument. A legacy `flygraph.db` store. |
 | 3 | notFound | The store is absent. A `*Unknown` reject occurs. A live node is absent. `--strict` finds an unknown filter kind. |
 | 4 | conflict | `nodeHeld`. `claimExpired`. `keyExists`. `edgeExists`. `expectLastId`. The store is locked. |
 | 5 | invariant | Other rejects, including `emptyKind`, `emptyKey`, `keyWasRetired`, and `nodeKindNotPresent`. A replay halt. |
@@ -1096,7 +1104,7 @@ Send the ops to `flygraph batch --replay`.
 2. Add each kind with `vocab add`.
 3. Create nodes with `node create`. Pass `--key` when a stable caller key is needed. Repeat `--kind` for more than one kind.
 4. Record relations with `edge record`.
-5. Read work with `node ready --depends-on KIND`. Empty `--depends-on` uses every edge kind. This rule differs from version 0.2.0 and from version 1.x. On a graph with more than one edge kind, always pass `--depends-on KIND`. Pass `--done-kind KIND --exclude-kind KIND` when a live finished node must unblock dependants and must leave the ready set. Use `--strict` to fail on an unknown filter kind.
+5. Read work with `node ready --depends-on KIND`. Empty `--depends-on` uses every edge kind. This rule differs from version 0.2.0 and from version 1.x. On a graph with more than one edge kind, always pass `--depends-on KIND`. Pass `--done-kind KIND` when a live finished node must unblock dependants and must leave the ready set. Use `--strict` to fail on an unknown filter kind.
 6. Acquire a claim with `claim acquire`. Pass `--expires-at` or `--ttl-ms`.
 7. Change one node kind with `node set-kind`. Remove one kind with `node unset-kind`.
 8. Read the claim id with `claim list`.

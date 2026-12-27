@@ -16,7 +16,7 @@ Flygraph is an append-only event log. The live view is a typed, leased directed 
 
 - **Headless Turing machine.** The agent is the head. The ledger is the tape. Flygraph has no traversal engine, query language, scheduler, or daemon. The 12 ops terminate. The agent supplies traversal, reasoning, and control flow.
 - **Express through the vocabulary.** Use `vocab add`, multi-kind nodes, typed edges, and expiring claims. Put a related id on an edge or a claim. Keep descriptive text in `--value`. `node ready` reads kinds and edges. Put state that `node ready` must act on in a kind.
-- **History is append-only.** Retire appends an event. Nodes, kinds, and edges stay readable with `--as-of ID` and `event list`. Pass `--now` with `--as-of` to read leases at that time.
+- **History is append-only.** Retire appends an event. Nodes, kinds, and edges stay readable with `--as-of ID` and `event list`. `--as-of ID` reads leases at that checkpoint time. Pass `--now MS` with `--as-of` to evaluate expiry at that clock.
 
 The default store is `$CWD/.flygraph/`. `--dir PATH` selects another store. JSON is the default stdout. Errors are JSON on stderr. Keep each command as one process. Read the JSON object. Use the exit code for the next action.
 
@@ -37,9 +37,9 @@ flygraph init
 flygraph --dir ./store init
 ```
 
-`--version` on 2.x writes `{"ok":true,"name":"flygraph","version":"2.1.1"}`. `status` and `store` return the same metadata, including `formatVersion`. A missing store is exit 3. A version 1 log is `badVersion`. A directory with `flygraph.db` and no `log` is a legacy 0.x store: `status` returns `notFound` with a hint, and `init` returns `legacyStore`. Version 2 does not convert that store. The 0.2.0 and 1.x recipes are in `docs/guide.md`.
+`--version` on 2.x writes `{"ok":true,"name":"flygraph","version":"2.1.1"}`. `status` and `store` return the same metadata, including `formatVersion`. A missing store is exit 3. A version 1 log is `badVersion`. A directory with `flygraph.db` and no `log` is a legacy 0.x store: every command returns exit 2 `legacyStore`. Version 2 does not convert that store. The 0.2.0 and 1.x recipes are in `docs/guide.md`.
 
-`--now MS` sets Unix milliseconds. Use `--now` in tests. `--wait MS` waits for the store lock. `--as-of ID` reads state after event `ID`. Pass `--now` with `--as-of` when lease expiry matters. Write commands refuse `--as-of`.
+`--now MS` sets Unix milliseconds. Use `--now` in tests. `--wait MS` waits for the store lock. `--as-of ID` reads state after event `ID`. Without `--now`, claim observers use that checkpoint time. Write commands refuse `--as-of`.
 
 ## Vocabulary and nodes
 
@@ -75,17 +75,17 @@ flygraph edge list --kind depends
 flygraph edge list --src-key t1
 ```
 
-`edge record SRC DST KIND` records a typed edge. The `src` node depends on the `dst` node when that kind is a blocker. `--src-key KEY` and `--dst-key KEY` name endpoints. `--key` on `edge record` is `unexpectedFlag`. A second live edge with the same `src`, `dst`, and kind is `edgeExists`. `edge list` returns integer `src` and `dst` ids.
+`edge record SRC DST KIND` records a typed edge. The `src` node depends on the `dst` node when that kind is a blocker. `--src-key KEY` and `--dst-key KEY` name endpoints. `--key` on `edge record` is `unexpectedFlag`. A second live edge with the same `src`, `dst`, and kind is `edgeExists`. `edge list` and `edge get` write integer `src`/`dst` and `srcKey`/`dstKey`.
 
 ## Ready work
 
 Bare `node ready` treats every active edge kind as a blocker. That default is the specified rule. On a graph with more than one edge kind, always pass `--depends-on KIND`.
 
-`--done-kind KIND` lets a live `dst` with that kind unblock dependants. `--done-kind` does not drop the finished node from the ready list. Pass `--exclude-kind KIND` as well when finished work must leave the ready set.
+`--done-kind KIND` lets a live `dst` with that kind unblock dependants and drops nodes that carry that kind from the ready list.
 
 ```
 flygraph node ready --depends-on depends
-flygraph node ready --depends-on depends --done-kind done --exclude-kind done --kind task
+flygraph node ready --depends-on depends --done-kind done --kind task
 flygraph node unclaimed --kind task
 ```
 
@@ -99,7 +99,7 @@ flygraph claim list --node-key t1
 flygraph claim acquire --node-key t2 agent-a --ttl-ms 60000
 ```
 
-`claim acquire` and `claim transfer` need exactly one of `--expires-at MS` or `--ttl-ms MS`. `--node-key KEY` names the node. `--key` on `claim acquire` is `unexpectedFlag`. `claim transfer` retires the old claim and writes a new claim id.
+`claim acquire` and `claim transfer` need exactly one of `--expires-at MS` or `--ttl-ms MS`. `--node-key KEY` names the node. `--key` on `claim acquire` is `unexpectedFlag`. `claim transfer` retires the old claim and writes a new claim id. `claim get` writes `leased`, `expired`, or `retired`. `node retire` drops that node's leases from `claim list`. `--as-of` before the retire still lists them. `claim get` still returns the stored row.
 
 Complete leased work in this order: `claim list`, `claim retire CLAIM`, then `node set-kind` with the done kind, or `node retire` when the node must leave the live set.
 
@@ -147,7 +147,7 @@ On exit 3, match `category` or `exit`. An id lookup writes `kind` as `store`, `n
 2. Add each kind with `vocab add`.
 3. Create nodes with `node create`. Pass `--key` for a stable caller key.
 4. Record a typed edge when a node refers to another node.
-5. Read work with `node ready --depends-on KIND`. Add `--done-kind KIND --exclude-kind KIND` when finished nodes must leave the ready set.
+5. Read work with `node ready --depends-on KIND`. Add `--done-kind KIND` when finished nodes must leave the ready set.
 6. Acquire a claim with `claim acquire` and exactly one of `--expires-at MS` or `--ttl-ms MS`. Pass `--wait MS` when another writer may hold the lock.
 7. Change kinds with `node set-kind` and `node unset-kind`.
 8. Retire the claim. Mark finished work with a done kind, or retire the node.

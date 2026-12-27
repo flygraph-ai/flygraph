@@ -126,19 +126,20 @@ The writer uses `effectiveTime`: the larger of the clock and the last event time
 | `activeNodes` | Live nodes | Node ID, ascending |
 | `nodesFiltered` | Live nodes that match kind filters and an optional value | Node ID, ascending |
 | `ready(ts)` | Live nodes that are not held | Node ID, ascending |
-| `readyFiltered` | Ready nodes that match kind filters and are not blocked | Node ID, ascending |
+| `readyFiltered` | Ready nodes that match kind filters, carry no `doneKinds` kind, and are not blocked | Node ID, ascending |
 | `unclaimedFiltered` | Ready nodes that match kind filters | Node ID, ascending |
 | `activeEdges` | Live edges with two live endpoints, the latest kind and the fixed endpoints | Edge ID, ascending |
 | `edgesFiltered` | Active edges that match optional kind, source and destination | Edge ID, ascending |
-| `activeClaims(ts)` | Leases that are not retired, with `ts < expiresAt` | Claim ID, ascending |
+| `activeClaims(ts)` | Leases on live nodes that are not retired, with `ts < expiresAt` | Claim ID, ascending |
 | `claimsFiltered(ts, node)` | Active claims, optionally for one node | Claim ID, ascending |
 
 - For the past, use `asOf` first, then the observer.
 - `asOf(id)` needs `id` of 1 or more. If `id` is after the last event, the result is the current state.
 - Get `ts` for `activeClaims` from `effectiveTime`. Then each node has one active claim or none.
-- `activeClaims` does not check the node. A lease on a retired node stays active until it expires or is retired.
+- `activeClaims` keeps a lease only while its node is live.
 - `nodesFiltered` with no value kind matches any active kind whose value equals the given text.
 - An active edge `(src, dst, k)` blocks `src` in `readyFiltered` when `dependsOn` is empty or contains `k`, `dst` is live, and `dst` has no active kind in `doneKinds`.
+- `readyFiltered` omits a ready node that has any active kind in `doneKinds`. Empty `dependsOn` still treats every active edge kind as a blocker.
 
 ## Trace runner
 
@@ -182,5 +183,5 @@ Lean 4.37.1, no Lake, no Mathlib. Compile in this order: `Frame`, `R1Rules`, `R2
 | `lean/R4Replay.lean` | `9901d6e61a65cdba3df99254bd730669c9a04853d12881e7c305beb2c1333c6a` |
 | `lean/R5Store.lean` | `4ae655a40c81e6f5626306d178fe16cae5306122c75a96f245e5032db4cc77a2` |
 | `lean/R7Header.lean` | `ac3c9303cd216e86ed9c0eaef279d5974864b7aa45330da832c2d0d75d381a33` |
-| `lean/Observers.lean` | `46b2eed8ff924a984497f2a971ae23dc536fb6b0ba680710b6eafb80d9090cba` |
+| `lean/Observers.lean` | `de1d8ab1f997666bbb3859d3f46d74007d9e55fd6152b417b8df42b02bd2da6d` |
 | `lean/R8Trace.lean` | `4918fa3c82e6a56494a2e55ddcc3a1165bb418c978cf3c6a323253b97485c1cb` |

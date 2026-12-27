@@ -681,24 +681,24 @@ pub fn help_for(topic: &[String]) -> String {
 }
 
 fn global_help() -> String {
-    String::from(
-        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node>\nnode list [--kind KIND]\nnode ready [--depends-on KIND] [--kind KIND] [--exclude-kind KIND]\nnode unclaimed\nnode history <node>\nedge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]\nedge history <edge>\nclaim acquire <node> <holder> --expires-at MS\nclaim transfer <claim> <holder> --expires-at MS\nclaim retire <claim>\nclaim get <claim>\nclaim list\nclaim history <claim>\nevent list\nhelp [<group> [<subcommand>]]\n",
-    )
+    let mut text = String::from(
+        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node>\nnode list [--kind KIND]...\nnode ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]...\nnode unclaimed\nnode history <node>\nedge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]...\nedge history <edge>\nclaim acquire <node> <holder> --expires-at MS\nclaim transfer <claim> <holder> --expires-at MS\nclaim retire <claim>\nclaim get <claim>\nclaim list\nclaim history <claim>\nevent list\nhelp [<group> [<subcommand>]]\n",
+    );
+    text.push_str(alias_help());
+    text.push_str(flag_repeat_help());
+    text.push_str(depends_on_help());
+    text
 }
 
 fn group_help(group: &str) -> String {
     match group {
         "init" => String::from("flygraph init\n"),
-        "status" => String::from("flygraph status [--as-of ID]\n"),
-        "store" => String::from("flygraph store [--as-of ID]\n"),
+        "status" => status_store_help("flygraph status [--as-of ID]\n"),
+        "store" => status_store_help("flygraph store [--as-of ID]\n"),
         "clock" => String::from("flygraph clock [--as-of ID]\n"),
         "vocab" => String::from("vocab add <kind>\nvocab retire <kind>\nvocab list [--as-of ID]\n"),
-        "node" => String::from(
-            "node record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node> [--as-of ID]\nnode list [--kind KIND] [--as-of ID]\nnode ready [--depends-on KIND] [--kind KIND] [--exclude-kind KIND] [--as-of ID]\nnode unclaimed [--as-of ID]\nnode history <node> [--as-of ID]\n",
-        ),
-        "edge" => String::from(
-            "edge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND] [--as-of ID]\nedge history <edge> [--as-of ID]\n",
-        ),
+        "node" => node_group_help(),
+        "edge" => edge_group_help(),
         "claim" => String::from(
             "claim acquire <node> <holder> --expires-at MS\nclaim transfer <claim> <holder> --expires-at MS\nclaim retire <claim>\nclaim get <claim> [--as-of ID]\nclaim list [--as-of ID]\nclaim history <claim> [--as-of ID]\nrequired flags: --expires-at MS\n",
         ),
@@ -716,17 +716,15 @@ fn command_help(group: &str, sub: &str) -> String {
         ("node", "label") => String::from("node label <node> <kind> [--value TEXT]\n"),
         ("node", "retire") => String::from("node retire <node>\n"),
         ("node", "get") => String::from("node get <node> [--as-of ID]\n"),
-        ("node", "list") => String::from("node list [--kind KIND] [--as-of ID]\n"),
-        ("node", "ready") => String::from(
-            "node ready [--depends-on KIND] [--kind KIND] [--exclude-kind KIND] [--as-of ID]\n",
-        ),
+        ("node", "list") => kind_list_help("node list [--kind KIND]... [--as-of ID]\n"),
+        ("node", "ready") => ready_help(),
         ("node", "unclaimed") => String::from("node unclaimed [--as-of ID]\n"),
         ("node", "history") => String::from("node history <node> [--as-of ID]\n"),
         ("edge", "record") => String::from("edge record <src> <dst> <kind>\n"),
         ("edge", "label") => String::from("edge label <edge> <kind>\n"),
         ("edge", "retire") => String::from("edge retire <edge>\n"),
         ("edge", "get") => String::from("edge get <edge> [--as-of ID]\n"),
-        ("edge", "list") => String::from("edge list [--kind KIND] [--as-of ID]\n"),
+        ("edge", "list") => kind_list_help("edge list [--kind KIND]... [--as-of ID]\n"),
         ("edge", "history") => String::from("edge history <edge> [--as-of ID]\n"),
         ("claim", "acquire") => String::from(
             "claim acquire <node> <holder> --expires-at MS\nrequired flags: --expires-at MS\n",
@@ -741,6 +739,62 @@ fn command_help(group: &str, sub: &str) -> String {
         ("event", "list") => String::from("event list [--as-of ID]\n"),
         _ => group_help(group),
     }
+}
+
+fn status_store_help(line: &str) -> String {
+    let mut text = String::from(line);
+    text.push_str(alias_help());
+    text
+}
+
+fn node_group_help() -> String {
+    let mut text = String::from(
+        "node record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node> [--as-of ID]\nnode list [--kind KIND]... [--as-of ID]\nnode ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]... [--as-of ID]\nnode unclaimed [--as-of ID]\nnode history <node> [--as-of ID]\n",
+    );
+    text.push_str(flag_repeat_help());
+    text.push_str(depends_on_help());
+    text
+}
+
+fn edge_group_help() -> String {
+    let mut text = String::from(
+        "edge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND]... [--as-of ID]\nedge history <edge> [--as-of ID]\n",
+    );
+    text.push_str("repeatable flags: --kind\n");
+    text.push_str(repeated_flag_help());
+    text
+}
+
+fn kind_list_help(line: &str) -> String {
+    let mut text = String::from(line);
+    text.push_str("repeatable flags: --kind\n");
+    text.push_str(repeated_flag_help());
+    text
+}
+
+fn ready_help() -> String {
+    let mut text = String::from(
+        "node ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]... [--as-of ID]\n",
+    );
+    text.push_str(flag_repeat_help());
+    text.push_str(depends_on_help());
+    text
+}
+
+fn alias_help() -> &'static str {
+    "status and store are aliases\n"
+}
+
+fn flag_repeat_help() -> &'static str {
+    "repeatable flags: --depends-on --kind --exclude-kind\nrepeatedFlag: --dir --format\n"
+}
+
+fn repeated_flag_help() -> &'static str {
+    "repeatedFlag: --dir --format\n"
+}
+
+fn depends_on_help() -> &'static str {
+    "--depends-on KIND: src depends on dst\nedge record SRC DST KIND blocks SRC while DST is active\n"
 }
 
 fn exit_help() -> &'static str {

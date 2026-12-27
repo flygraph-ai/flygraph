@@ -260,7 +260,8 @@ pub fn text_ok_id(id: u64) -> String {
 
 pub fn text_status(dir: &str, last_id: u64, last_time: i64, now: i64, effective: i64) -> String {
     format!(
-        "dir {dir}\nlastId {last_id}\nlastTime {last_time}\nnow {now}\neffectiveTime {effective}"
+        "dir {dir}\nlastId {last_id}\nlastTime {last_time}\nnow {now}\neffectiveTime {effective}\nformatVersion {}",
+        flygraph_core::FORMAT_VERSION
     )
 }
 

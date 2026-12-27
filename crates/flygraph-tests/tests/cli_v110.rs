@@ -229,8 +229,9 @@ fn equals_flag_syntax_works() {
     assert_ok(&run_raw(&[&dir_flag, "init"]));
     let text_status = run_raw(&[&dir_flag, "--format=text", "status"]);
     assert_eq!(exit_code(&text_status), 0);
-    if !stdout_text(&text_status).contains("lastId 1") {
-        panic!("text status {}", stdout_text(&text_status));
+    let text_status_out = stdout_text(&text_status);
+    if !text_status_out.contains("lastId 1") || !text_status_out.contains("formatVersion 1") {
+        panic!("text status {text_status_out}");
     }
     assert_ok(&run(store.as_path(), &["vocab", "add", "task"]));
     assert_ok(&run(store.as_path(), &["vocab", "add", "note"]));
@@ -332,9 +333,94 @@ fn status_text_includes_dir() {
     let output = run(store.as_path(), &["--format", "text", "status"]);
     assert_eq!(exit_code(&output), 0);
     let text = stdout_text(&output);
-    if !text.contains("dir ") || !text.contains("lastId 1") {
+    if !text.contains("dir ") || !text.contains("lastId 1") || !text.contains("formatVersion 1") {
         panic!("status text {text}");
     }
+}
+
+#[test]
+fn status_and_store_text_include_format_version() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(store.as_path());
+    let status = run(store.as_path(), &["--format", "text", "status"]);
+    let store_out = run(store.as_path(), &["--format", "text", "store"]);
+    assert_eq!(exit_code(&status), 0);
+    assert_eq!(exit_code(&store_out), 0);
+    let status_text = stdout_text(&status);
+    let store_text = stdout_text(&store_out);
+    if status_text != store_text {
+        panic!("alias {status_text} {store_text}");
+    }
+    for line in [
+        "dir ",
+        "lastId 1",
+        "lastTime 10",
+        "now 10",
+        "effectiveTime 10",
+        "formatVersion 1",
+    ] {
+        if !status_text.contains(line) {
+            panic!("status text {status_text}");
+        }
+    }
+}
+
+fn help_text(args: &[&str]) -> String {
+    let output = run_raw(args);
+    assert_eq!(exit_code(&output), 0);
+    stdout_text(&output)
+}
+
+fn assert_help_contains(text: &str, lines: &[&str]) {
+    for line in lines {
+        if !text.contains(line) {
+            panic!("help {text}");
+        }
+    }
+}
+
+#[test]
+fn help_marks_repeatable_ready_flags() {
+    let text = help_text(&["--format", "text", "node", "ready", "--help"]);
+    assert_help_contains(
+        &text,
+        &[
+            "[--depends-on KIND]...",
+            "[--kind KIND]...",
+            "[--exclude-kind KIND]...",
+            "repeatable flags: --depends-on --kind --exclude-kind",
+            "repeatedFlag: --dir --format",
+            "src depends on dst",
+            "edge record SRC DST KIND blocks SRC while DST is active",
+        ],
+    );
+}
+
+#[test]
+fn help_marks_repeatable_kind_list_flags() {
+    let node_list = help_text(&["--format", "text", "help", "node", "list"]);
+    assert_help_contains(
+        &node_list,
+        &[
+            "[--kind KIND]...",
+            "repeatable flags: --kind",
+            "repeatedFlag: --dir --format",
+        ],
+    );
+    let edge_list = help_text(&["--format", "text", "edge", "list", "-h"]);
+    assert_help_contains(
+        &edge_list,
+        &["[--kind KIND]...", "repeatable flags: --kind"],
+    );
+}
+
+#[test]
+fn help_marks_status_store_aliases() {
+    let status = help_text(&["--format", "text", "status", "--help"]);
+    let store_help = help_text(&["--format", "text", "store", "--help"]);
+    assert_help_contains(&status, &["status and store are aliases"]);
+    assert_help_contains(&store_help, &["status and store are aliases"]);
 }
 
 #[test]

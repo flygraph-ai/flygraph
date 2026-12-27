@@ -10,10 +10,10 @@ use crate::clock::CliClock;
 use crate::emit::{self, ListMeta};
 use crate::fail::{CliResult, Fail, io_fail};
 use flygraph_core::{
-    ClaimId, CoreError, EdgeId, EntityType, EventId, Graph, KeyLookup, NodeId, NodeRef, NodeView,
-    State, WriteOp, claims_filtered, edges_filtered, effective_time, entity_type, export_v1_store,
-    key_lookup, kinds_of, node_view, nodes_filtered, ready_filtered, unclaimed_filtered,
-    unknown_kinds,
+    ClaimId, CoreError, EdgeId, EdgeView, EntityType, EventId, Graph, KeyLookup, LogEvent, NodeId,
+    NodeRef, NodeView, State, WriteOp, claims_filtered, edges_filtered, effective_time,
+    entity_type, export_v1_store, key_lookup, kinds_of, node_view, nodes_filtered, ready_filtered,
+    unclaimed_filtered, unknown_kinds,
 };
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
@@ -841,25 +841,37 @@ fn window_nodes(
     limit: Option<usize>,
     tail: Option<usize>,
 ) -> (Vec<NodeView>, Option<u64>, Option<bool>) {
-    let total = nodes.len() as u64;
+    window_items(nodes, limit, tail)
+}
+
+fn window_items<T>(
+    items: Vec<T>,
+    limit: Option<usize>,
+    tail: Option<usize>,
+) -> (Vec<T>, Option<u64>, Option<bool>) {
+    let total = items.len() as u64;
     if let Some(count) = limit {
-        let truncated = nodes.len() > count;
+        let truncated = items.len() > count;
         return (
-            nodes.into_iter().take(count).collect(),
+            items.into_iter().take(count).collect(),
             Some(total),
             Some(truncated),
         );
     }
     if let Some(count) = tail {
-        let truncated = nodes.len() > count;
-        let skip = nodes.len().saturating_sub(count);
+        let truncated = items.len() > count;
+        let skip = items.len().saturating_sub(count);
         return (
-            nodes.into_iter().skip(skip).collect(),
+            items.into_iter().skip(skip).collect(),
             Some(total),
             Some(truncated),
         );
     }
-    (nodes, None, None)
+    (items, None, None)
+}
+
+fn window_limit<T>(items: Vec<T>, limit: Option<usize>) -> (Vec<T>, Option<u64>, Option<bool>) {
+    window_items(items, limit, None)
 }
 
 fn write_nodes(
@@ -1067,30 +1079,55 @@ fn claim_list_node(state: &State, id: Option<u64>, key: Option<&str>) -> CliResu
     edge_list_endpoint(state, id, key)
 }
 
-fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
-    let state = view_state(graph, invocation.as_of)?;
-    let unknown = read_unknown(invocation, &state)?;
-    let src = edge_list_endpoint(&state, invocation.src, invocation.src_key.as_deref())?;
-    let dst = edge_list_endpoint(&state, invocation.dst, invocation.dst_key.as_deref())?;
+fn collect_edges(invocation: &Invocation, state: &State) -> CliResult<Vec<EdgeView>> {
+    let src = edge_list_endpoint(state, invocation.src, invocation.src_key.as_deref())?;
+    let dst = edge_list_endpoint(state, invocation.dst, invocation.dst_key.as_deref())?;
     let mut edges = if invocation.kinds.len() == 1 {
-        edges_filtered(&state, Some(invocation.kinds[0].as_str()), src, dst)
+        edges_filtered(state, Some(invocation.kinds[0].as_str()), src, dst)
     } else {
-        edges_filtered(&state, None, src, dst)
+        edges_filtered(state, None, src, dst)
     };
     if invocation.kinds.len() > 1 {
         edges.retain(|edge| invocation.kinds.iter().any(|kind| kind == &edge.kind));
     }
+    Ok(edges)
+}
+
+fn write_edges(
+    invocation: &Invocation,
+    edges: &[EdgeView],
+    unknown: &[String],
+    total: Option<u64>,
+    truncated: Option<bool>,
+) -> CliResult<()> {
     let meta = ListMeta {
-        total: None,
-        truncated: None,
-        unknown_kinds: &unknown,
+        total,
+        truncated,
+        unknown_kinds: unknown,
     };
+    if invocation.ids_only {
+        let ids: Vec<u64> = edges.iter().map(|view| view.edge.get()).collect();
+        write_ok(
+            invocation.format,
+            &emit::ids_json(&ids, meta),
+            &emit::text_ids(&ids),
+        )?;
+        return warn_unknown(invocation, unknown);
+    }
     write_ok(
         invocation.format,
-        &emit::edges_json(&edges, meta),
-        &emit::text_edges(&edges),
+        &emit::edges_json(edges, meta),
+        &emit::text_edges(edges),
     )?;
-    warn_unknown(invocation, &unknown)
+    warn_unknown(invocation, unknown)
+}
+
+fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let unknown = read_unknown(invocation, &state)?;
+    let edges = collect_edges(invocation, &state)?;
+    let (edges, total, truncated) = window_items(edges, invocation.limit, invocation.tail);
+    write_edges(invocation, &edges, &unknown, total, truncated)
 }
 
 fn read_edge_history(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()> {
@@ -1178,7 +1215,7 @@ fn read_claim_history(invocation: &Invocation, graph: &Graph, claim: u64) -> Cli
     )
 }
 
-fn read_events(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+fn filter_events(invocation: &Invocation, graph: &Graph) -> Vec<LogEvent> {
     let mut events = graph.log_events();
     if let Some(as_of) = invocation.as_of {
         events.retain(|event| event.seq <= as_of);
@@ -1186,12 +1223,20 @@ fn read_events(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     if let Some(after) = invocation.after {
         events.retain(|event| event.seq > after);
     }
-    if let Some(limit) = invocation.limit {
-        events.truncate(limit);
-    }
+    events
+}
+
+fn read_events(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+    let events = filter_events(invocation, graph);
+    let (events, total, truncated) = window_limit(events, invocation.limit);
+    let meta = ListMeta {
+        total,
+        truncated,
+        unknown_kinds: &[],
+    };
     write_ok(
         invocation.format,
-        &emit::events_json(&events),
+        &emit::events_json(&events, meta),
         &emit::text_events(&events),
     )
 }

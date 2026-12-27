@@ -169,10 +169,10 @@ fn seed_task(dir: &Path) -> u64 {
 }
 
 #[test]
-fn version_is_2_0_1() {
+fn version_is_2_1_0() {
     let output = run_raw(&["--version"]);
     assert_ok(&output);
-    if !stdout_text(&output).contains("\"version\":\"2.0.1\"") {
+    if !stdout_text(&output).contains("\"version\":\"2.1.0\"") {
         panic!("version {}", stdout_text(&output));
     }
 }
@@ -427,7 +427,14 @@ fn help_marks_repeatable_kind_list_flags() {
     let edge_list = help_text(&["--format", "text", "edge", "list", "-h"]);
     assert_help_contains(
         &edge_list,
-        &["[--kind KIND]...", "[--strict]", "repeatable flags: --kind"],
+        &[
+            "[--kind KIND]...",
+            "[--limit N]",
+            "[--tail N]",
+            "[--ids-only]",
+            "[--strict]",
+            "repeatable flags: --kind",
+        ],
     );
 }
 

@@ -17,32 +17,32 @@ The examples below use `--now 1000` on a fresh store. The integer ids match that
 
 Install the `flygraph` binary from a GitHub Release archive. Open `https://github.com/flygraph-ai/flygraph/releases`. Download the archive for the host and `SHA256SUMS.txt` from the same release.
 
-Use these archive names for release `v2.0.1`:
+Use these archive names for release `v2.1.0`:
 
 | Host | Archive |
 |---|---|
-| Linux x86_64 GNU | `flygraph-v2.0.1-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux aarch64 GNU | `flygraph-v2.0.1-aarch64-unknown-linux-gnu.tar.gz` |
-| Linux x86_64 MUSL | `flygraph-v2.0.1-x86_64-unknown-linux-musl.tar.gz` |
-| Linux aarch64 MUSL | `flygraph-v2.0.1-aarch64-unknown-linux-musl.tar.gz` |
-| macOS x86_64 | `flygraph-v2.0.1-x86_64-apple-darwin.tar.gz` |
-| macOS aarch64 | `flygraph-v2.0.1-aarch64-apple-darwin.tar.gz` |
-| Windows x86_64 | `flygraph-v2.0.1-x86_64-pc-windows-msvc.zip` |
-| Windows aarch64 | `flygraph-v2.0.1-aarch64-pc-windows-msvc.zip` |
+| Linux x86_64 GNU | `flygraph-v2.1.0-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux aarch64 GNU | `flygraph-v2.1.0-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux x86_64 MUSL | `flygraph-v2.1.0-x86_64-unknown-linux-musl.tar.gz` |
+| Linux aarch64 MUSL | `flygraph-v2.1.0-aarch64-unknown-linux-musl.tar.gz` |
+| macOS x86_64 | `flygraph-v2.1.0-x86_64-apple-darwin.tar.gz` |
+| macOS aarch64 | `flygraph-v2.1.0-aarch64-apple-darwin.tar.gz` |
+| Windows x86_64 | `flygraph-v2.1.0-x86_64-pc-windows-msvc.zip` |
+| Windows aarch64 | `flygraph-v2.1.0-aarch64-pc-windows-msvc.zip` |
 
 Put the archive and `SHA256SUMS.txt` in one directory. Verify the archive checksum before extract.
 
 On Linux, run:
 
 ```
-grep '  flygraph-v2.0.1-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
+grep '  flygraph-v2.1.0-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
 sha256sum -c SHA256SUMS.local.txt
 ```
 
 On macOS, run:
 
 ```
-grep '  flygraph-v2.0.1-aarch64-apple-darwin.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
+grep '  flygraph-v2.1.0-aarch64-apple-darwin.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
 shasum -a 256 -c SHA256SUMS.local.txt
 ```
 
@@ -51,12 +51,12 @@ On Windows, run the matching `sha256sum -c` command in a shell that provides `sh
 Extract a verified `.tar.gz` archive:
 
 ```
-tar -xzf flygraph-v2.0.1-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf flygraph-v2.1.0-x86_64-unknown-linux-gnu.tar.gz
 ```
 
-The unpacked program path is `./flygraph-v2.0.1-x86_64-unknown-linux-gnu/flygraph`.
+The unpacked program path is `./flygraph-v2.1.0-x86_64-unknown-linux-gnu/flygraph`.
 
-Extract a verified `.zip` archive with the host unzip tool. The unpacked Windows program path is `.\flygraph-v2.0.1-x86_64-pc-windows-msvc\flygraph.exe`. The archive holds the `flygraph` executable, `LICENSE`, and `README.md`. Put the executable on `PATH`.
+Extract a verified `.zip` archive with the host unzip tool. The unpacked Windows program path is `.\flygraph-v2.1.0-x86_64-pc-windows-msvc\flygraph.exe`. The archive holds the `flygraph` executable, `LICENSE`, and `README.md`. Put the executable on `PATH`.
 
 Confirm the program version:
 
@@ -67,7 +67,7 @@ flygraph --version
 The program writes:
 
 ```
-{"ok":true,"name":"flygraph","version":"2.0.1"}
+{"ok":true,"name":"flygraph","version":"2.1.0"}
 ```
 
 Work in the project directory. Keep the store on a local disk. The default store directory is `.flygraph` in the current working directory.
@@ -262,7 +262,7 @@ flygraph --now 1000 edge list --src 8 --dst 7
 flygraph --now 1000 edge list --src-key q1
 ```
 
-Repeat `--kind` on `edge list` to keep more than one kind. `--src` and `--dst` keep matching endpoints. `--strict` on `edge list` fails when a filter kind is unknown.
+Repeat `--kind` on `edge list` to keep more than one kind. `--src` and `--dst` keep matching endpoints. `--strict` on `edge list` fails when a filter kind is unknown. `--limit N` keeps the first `N` matches. `--tail N` keeps the last `N` matches. Both keep ascending edge-id order. JSON then includes `total` and `truncated`. `--ids-only` writes `ids` in place of `edges`. `--format text --ids-only` writes one edge id per line.
 
 `edge label` writes a new kind on the edge. The new kind replaces the prior kind.
 
@@ -327,6 +327,8 @@ List each event with the decoded op payload:
 flygraph --now 1000 event list
 flygraph --now 1000 event list --after 1 --limit 10
 ```
+
+When `--limit` is active, JSON includes `total` and `truncated`. `truncated` is `true` when more events remain after that page. `truncated` is `false` when the page holds every remaining event. `--after` and `--as-of` apply before `--limit`. Unbounded `event list` omits `total` and `truncated`.
 
 Write many ops as one frame:
 

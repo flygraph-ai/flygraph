@@ -167,9 +167,9 @@ fn claim_status(status: ClaimStatus) -> &'static str {
     }
 }
 
-pub fn events_json(events: &[LogEvent]) -> String {
+pub fn events_json(events: &[LogEvent], meta: ListMeta<'_>) -> String {
     let items: Vec<String> = events.iter().map(event_json).collect();
-    object(&[("ok", bool_text(true)), ("events", array(&items))])
+    list_json("events", array(&items), meta)
 }
 
 fn event_json(event: &LogEvent) -> String {

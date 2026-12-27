@@ -456,7 +456,7 @@ fn window_and_strict_usage_errors() {
         panic!("last limit {}", stdout_text(&last));
     }
     assert_fail(
-        &run(store.as_path(), &["edge", "list", "--limit", "1"]),
+        &run(store.as_path(), &["claim", "list", "--limit", "1"]),
         2,
         "unexpectedFlag",
     );

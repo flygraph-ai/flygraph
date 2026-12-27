@@ -1395,7 +1395,11 @@ pub fn allows_after(command: &Command) -> bool {
 pub fn allows_window(command: &Command) -> bool {
     matches!(
         command,
-        Command::NodeList | Command::NodeReady | Command::NodeUnclaimed | Command::EventList
+        Command::NodeList
+            | Command::NodeReady
+            | Command::NodeUnclaimed
+            | Command::EdgeList
+            | Command::EventList
     )
 }
 
@@ -1531,7 +1535,7 @@ pub fn help_for(topic: &[String]) -> String {
 
 fn global_help() -> String {
     let mut text = String::from(
-        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] [--wait MS] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]\nnode set-kind <node>|--key KEY --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nnode unset-kind <node>|--key KEY --kind KIND\nnode retire <node>|--key KEY\nnode get <node>|--key KEY\nnode list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict]\nnode ready [--depends-on KIND]... [--done-kind KIND]... [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode history <node>|--key KEY\nedge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--strict]\nedge history <edge>\nclaim acquire <node>|--node-key KEY <holder> --expires-at MS|--ttl-ms MS\nclaim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nclaim retire <claim>\nclaim get <claim>\nclaim list [--node ID] [--node-key KEY] [--kind KIND]... [--strict]\nclaim history <claim>\nevent list [--after ID] [--limit N]\nbatch [--expect-last-id N] [--replay]\nexport-v1 [DIR]\nentity <id>\nunknown-kinds [--kind KIND]... [--strict]\nhelp [<group> [<subcommand>]]\n",
+        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] [--wait MS] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]\nnode set-kind <node>|--key KEY --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nnode unset-kind <node>|--key KEY --kind KIND\nnode retire <node>|--key KEY\nnode get <node>|--key KEY\nnode list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict]\nnode ready [--depends-on KIND]... [--done-kind KIND]... [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode history <node>|--key KEY\nedge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--limit N] [--tail N] [--ids-only] [--strict]\nedge history <edge>\nclaim acquire <node>|--node-key KEY <holder> --expires-at MS|--ttl-ms MS\nclaim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nclaim retire <claim>\nclaim get <claim>\nclaim list [--node ID] [--node-key KEY] [--kind KIND]... [--strict]\nclaim history <claim>\nevent list [--after ID] [--limit N]\nbatch [--expect-last-id N] [--replay]\nexport-v1 [DIR]\nentity <id>\nunknown-kinds [--kind KIND]... [--strict]\nhelp [<group> [<subcommand>]]\n",
     );
     text.push_str(alias_help());
     text.push_str(flag_repeat_help());
@@ -1594,7 +1598,7 @@ fn command_help(group: &str, sub: &str) -> String {
         ("edge", "retire") => String::from("edge retire <edge>\n"),
         ("edge", "get") => String::from("edge get <edge> [--as-of ID]\n"),
         ("edge", "list") => kind_list_help(
-            "edge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--strict] [--as-of ID]\n",
+            "edge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\n",
         ),
         ("edge", "history") => String::from("edge history <edge> [--as-of ID]\n"),
         ("claim", "acquire") => String::from(
@@ -1640,7 +1644,7 @@ fn node_group_help() -> String {
 
 fn edge_group_help() -> String {
     let mut text = String::from(
-        "edge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--strict] [--as-of ID]\nedge history <edge> [--as-of ID]\n",
+        "edge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\nedge history <edge> [--as-of ID]\n",
     );
     text.push_str("repeatable flags: --kind\n");
     text.push_str(repeated_flag_help());
@@ -1748,6 +1752,9 @@ pub fn valid_flags(positionals: &[String]) -> Vec<&'static str> {
             flags.push("--dst");
             flags.push("--src-key");
             flags.push("--dst-key");
+            flags.push("--limit");
+            flags.push("--tail");
+            flags.push("--ids-only");
             flags.push("--strict");
         }
         (Some("claim"), Some("acquire")) => {

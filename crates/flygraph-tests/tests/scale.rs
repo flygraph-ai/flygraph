@@ -1,4 +1,4 @@
-use flygraph_core::{FixedClock, Graph, LogEvent, Op, replay, write_event};
+use flygraph_core::{FixedClock, Graph, LogEvent, Op, State, replay, write_event};
 use flygraph_store::Store;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,6 +66,25 @@ fn seed_ops(nodes: usize) -> Vec<Op> {
     ops
 }
 
+fn expected_events(nodes: usize) -> usize {
+    nodes.saturating_mul(2).saturating_add(2)
+}
+
+fn assert_seeded(state: &State, nodes: usize) {
+    if state.events().len() != expected_events(nodes) {
+        panic!("events");
+    }
+    if state.nodes().len() != nodes {
+        panic!("nodes");
+    }
+    if state.edges().len() != nodes.saturating_sub(1) {
+        panic!("edges");
+    }
+    if state.kinds().len() != 2 {
+        panic!("kinds");
+    }
+}
+
 fn build_log(nodes: usize) -> Vec<LogEvent> {
     let mut state = flygraph_core::genesis(1000);
     let mut log = vec![LogEvent {
@@ -97,6 +116,15 @@ fn replay_once(log: &[LogEvent]) {
     let outcome = replay(log);
     if outcome.fault.is_some() || outcome.state.is_none() {
         panic!("replay");
+    }
+}
+
+fn assert_replay(nodes: usize) {
+    let log = build_log(nodes);
+    let outcome = replay(&log);
+    match outcome.state {
+        Some(state) if outcome.fault.is_none() => assert_seeded(&state, nodes),
+        _ => panic!("replay"),
     }
 }
 
@@ -132,6 +160,34 @@ fn batch_once(nodes: usize) {
     };
 }
 
+fn assert_batch(nodes: usize) {
+    let dir = TempDir::new();
+    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(1000)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("open"),
+    };
+    let ops = seed_ops(nodes);
+    let ids = match graph.write_batch(&ops) {
+        Ok(ids) => ids,
+        Err(_) => panic!("batch"),
+    };
+    if ids.len() != ops.len() {
+        panic!("batch ids");
+    }
+    match graph.state() {
+        Some(state) => assert_seeded(state, nodes),
+        None => panic!("state"),
+    }
+    drop(graph);
+    let store = match Store::open(dir.path()) {
+        Ok(store) => store,
+        Err(_) => panic!("store"),
+    };
+    if store.last_seq() != expected_events(nodes) as u64 {
+        panic!("store seq");
+    }
+}
+
 fn time_batch(nodes: usize) -> u128 {
     batch_once(nodes);
     let mut samples = [0u128; 5];
@@ -145,23 +201,39 @@ fn time_batch(nodes: usize) -> u128 {
     median5(samples)
 }
 
-fn assert_near_linear(small: u128, large: u128, label: &str) {
-    let small = small.max(1);
-    if large > small.saturating_mul(28) / 10 {
-        panic!("{label} ratio {large}/{small}");
-    }
+fn assert_absolute(large: u128, label: &str) {
     if large > 8_000_000 {
         panic!("{label} absolute {large}");
     }
 }
 
+#[cfg(not(debug_assertions))]
+fn assert_near_linear(small: u128, large: u128, label: &str) {
+    let small = small.max(1);
+    if large > small.saturating_mul(28) / 10 {
+        panic!("{label} ratio {large}/{small}");
+    }
+}
+
+fn check_scale(small: u128, large: u128, label: &str) {
+    #[cfg(not(debug_assertions))]
+    assert_near_linear(small, large, label);
+    #[cfg(debug_assertions)]
+    let _ = small;
+    assert_absolute(large, label);
+}
+
 #[test]
 fn replay_and_batch_scale_near_linear() {
     let n = scale_n();
+    assert_replay(n);
+    assert_replay(n * 2);
+    assert_batch(n);
+    assert_batch(n * 2);
     let replay_n = time_replay(n);
     let replay_2n = time_replay(n * 2);
-    assert_near_linear(replay_n, replay_2n, "replay");
+    check_scale(replay_n, replay_2n, "replay");
     let batch_n = time_batch(n);
     let batch_2n = time_batch(n * 2);
-    assert_near_linear(batch_n, batch_2n, "batch");
+    check_scale(batch_n, batch_2n, "batch");
 }

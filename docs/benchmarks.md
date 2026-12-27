@@ -55,7 +55,7 @@ The `bench` workflow is `workflow_dispatch` only. Pull-request CI does not run t
 
 ## Pre-#81 baseline
 
-Measured on 2026-12-27 against commit `66a9816396ce8016c055fd9712c4fadc6320273d`. The production binary is unchanged from that commit. One run per size.
+The measured binary matches commit 66a9816396ce8016c055fd9712c4fadc6320273d, before #81.
 
 | Field | Value |
 |---|---|
@@ -117,4 +117,69 @@ From `5k` upward, most ratios sit near `4x`. That is the quadratic replay cost r
 
 ## Post-#81 comparison
 
-`#82` closed `#81`. Regenerate the post-fix table with the same `cargo bench` command and the same sizes.
+`#82` closed `#81`. The tables below use the same harness and the same sizes.
+
+Measured on 2026-12-27 against commit `e977aacd62eb0b7147ff23a7147e572e4cfb8c69`. One run per size.
+
+| Field | Value |
+|---|---|
+| commit | `e977aacd62eb0b7147ff23a7147e572e4cfb8c69` |
+| flygraph | `2.1.0` |
+| os | `linux` |
+| arch | `x86_64` |
+| cpu | `Intel(R) Xeon(R) Processor` |
+| ram | `16387336 kB` |
+| rustc | `rustc 1.101.0 (4fe83d837 2026-12-22)` |
+| lean | `Lean (version 4.37.1, x86_64-unknown-linux-gnu, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)` |
+| command | `cargo bench --package flygraph-tests --bench scaling --locked -- --bin target/release/flygraph --lean --sizes 2500,5000,10000,20000,30000 --json-out /tmp/bench-post81.json --markdown-out /tmp/bench-post81.md` |
+
+### Runtime scaling
+
+| Events | Ops | batch ms | batch RSS KiB | replay ms | replay RSS KiB | get ms | get RSS KiB | list ms | list RSS KiB | ready ms | ready RSS KiB | set-kind ms | set-kind RSS KiB |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2500 | 2499 | 8 | 5044 | 9 | 5180 | 6 | 5552 | 6 | 6012 | 7 | 6436 | 6 | 5696 |
+| 5000 | 4999 | 15 | 7636 | 26 | 7916 | 11 | 8624 | 18 | 9468 | 18 | 10256 | 17 | 8932 |
+| 10000 | 9999 | 32 | 12656 | 52 | 13368 | 28 | 14696 | 37 | 16476 | 33 | 17972 | 34 | 15376 |
+| 20000 | 19999 | 88 | 22844 | 118 | 24264 | 67 | 26896 | 63 | 30408 | 72 | 33336 | 69 | 28292 |
+| 30000 | 29999 | 113 | 33628 | 134 | 35156 | 90 | 40364 | 107 | 45620 | 147 | 50236 | 89 | 42420 |
+
+### 2n / n ratios
+
+| Pair | batch | replay | get | list | ready | set-kind |
+|---|---|---|---|---|---|---|
+| 5k / 2500 | 1.88x | 2.89x | 1.83x | 3.00x | 2.57x | 2.83x |
+| 10k / 5k | 2.13x | 2.00x | 2.55x | 2.06x | 1.83x | 2.00x |
+| 20k / 10k | 2.75x | 2.27x | 2.39x | 1.70x | 2.18x | 2.03x |
+
+From `5k` upward, most ratios sit near `2x`. That is linear growth after `#82`.
+
+### Speedup versus the pre-#81 baseline
+
+Each cell is pre-#81 milliseconds divided by post-#81 milliseconds.
+
+| Events | batch | replay | get | list | ready | set-kind |
+|---|---|---|---|---|---|---|
+| 2500 | 169.88x | 83.33x | 2.33x | 3.33x | 4.00x | 2.67x |
+| 5000 | 212.07x | 112.42x | 4.18x | 4.00x | 7.78x | 3.94x |
+| 10000 | 426.94x | 268.52x | 6.57x | 6.73x | 13.33x | 5.56x |
+| 20000 | 729.39x | 460.98x | 11.24x | 17.89x | 23.14x | 12.36x |
+| 30000 | 1553.59x | 1093.71x | 14.07x | 22.31x | 25.20x | 16.35x |
+
+At size `30000`, `batch` falls from `175556` ms to `113` ms. `batch --replay` falls from `146557` ms to `134` ms.
+
+### Lean v4.37.1 proof-check timings
+
+| Step | Seconds |
+|---|---|
+| Frame | 3.780 |
+| R1Rules | 5.156 |
+| R2Facts | 8.242 |
+| R3Codec | 0.976 |
+| R4Replay | 0.973 |
+| R7Header | 1.286 |
+| Observers | 3.658 |
+| R8Trace | 0.810 |
+| leanchecker R7Header | 76.968 |
+| leanchecker R8Trace | 78.385 |
+| axiom_audit | 2.084 |
+| total | 182.319 |

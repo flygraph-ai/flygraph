@@ -540,15 +540,11 @@ fn event_list_after_empty_and_as_of() {
 }
 
 #[test]
-fn event_list_rejects_tail_and_ids_only() {
+fn event_list_tail_and_rejects_ids_only() {
     let temp = TempDir::new();
     let store = temp.store();
     seed_edges(store.as_path());
-    assert_fail(
-        &run(store.as_path(), &["event", "list", "--tail", "1"]),
-        2,
-        "unexpectedFlag",
-    );
+    assert_ok(&run(store.as_path(), &["event", "list", "--tail", "1"]));
     assert_fail(
         &run(store.as_path(), &["event", "list", "--ids-only"]),
         2,

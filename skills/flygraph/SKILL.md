@@ -106,6 +106,34 @@ flygraph --dir ./store --now 1000 init
 
 Stay inside the project directory. Use a relative `--dir` path or `$CWD/.flygraph/`. The later examples use the default `$CWD/.flygraph/` store.
 
+## Multiple subgraphs in one store
+
+One `.flygraph/` ledger can hold more than one logical subgraph.
+
+Give each node a namespaced key of the form `<scope>:<name>`:
+
+```
+flygraph --now 1000 node create --key alpha:task-1 --kind scope --value alpha --kind task
+flygraph --now 1000 node create --key beta:task-1 --kind scope=beta --kind task
+```
+
+`--kind KIND=VALUE` sets that kind value on create.
+
+A per-subgraph kind also works: `--kind alpha-task`.
+
+Read one subgraph with the real list filters:
+
+```
+flygraph --now 1000 node list --kind scope --value alpha
+flygraph --now 1000 node list --value alpha --value-kind scope
+flygraph --now 1000 node list --kind alpha-task
+flygraph --now 1000 edge list --kind depends
+```
+
+`event list`, `node ready`, and `batch --expect-last-id` operate on the whole store.
+
+Use a separate `--dir` store when two subgraphs need independent write contention or history isolation.
+
 A normal version 2 open does not read a version 1 log. The error code is `badVersion`. The hint names `export-v1`. Version 2 does not open a 0.x `flygraph.db` store. `status` then returns `notFound` with a legacy hint that names `docs/guide.md`. `init` refuses that directory with `legacyStore`. `--version` writes JSON.
 
 To migrate a version 1 store, run `flygraph --dir OLD export-v1`. Create the new store with `--now` equal to `genesisTime`. Send `ops` to `batch --replay`. The command does not change the version 1 log. If a version 1 event has no lossless version 2 form, `export-v1` fails with `emptyKind` or `edgeExists` and writes `expectedSeq`.
@@ -334,9 +362,10 @@ List each event with the decoded op payload:
 ```
 flygraph --now 1000 event list
 flygraph --now 1000 event list --after 1 --limit 10
+flygraph --now 1000 event list --tail 10
 ```
 
-When `--limit` is active, JSON includes `total` and `truncated`. `truncated` is `true` when more events remain after that page. `truncated` is `false` when the page holds every remaining event. `--after` and `--as-of` apply before `--limit`. Unbounded `event list` omits `total` and `truncated`.
+`--limit N` keeps the first `N` events. `--tail N` keeps the last `N` events. Both keep ascending event-id order. When `--limit` or `--tail` is active, JSON includes `total` and `truncated`. `truncated` is `true` when more events remain after that page. `truncated` is `false` when the page holds every remaining event. `--after` and `--as-of` apply before `--limit` or `--tail`. `--limit` and `--tail` together are a usage error. Unbounded `event list` omits `total` and `truncated`.
 
 Write many ops as one frame:
 

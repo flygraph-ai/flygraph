@@ -1,17 +1,25 @@
 ---
 name: flygraph
-description: Store and query a local append-only graph with the flygraph 2.x CLI. Use when an agent records multi-kind nodes, typed edges, claims, or event history in $CWD/.flygraph/.
+description: Coordinate agent state through a local event-sourced ledger whose projected view is a typed, leased directed multigraph (flygraph 2.x CLI). Use when an agent records multi-kind nodes, typed edges, expiring claims, or event history in $CWD/.flygraph/.
 license: MIT
 compatibility: Requires the flygraph 2.x CLI on macOS, Linux, or Windows. Keep the store in $CWD/.flygraph/ or in an explicit --dir path on a local disk.
 ---
 
 # flygraph
 
-Flygraph is a general-purpose append-only graph. The program stores people, tasks, reviews, decisions, documents, and other records as nodes. A live node can hold many kinds. Each kind can hold one value. The program stores relations as typed edges. The program writes an event log under `$CWD/.flygraph/`. Use `--dir PATH` to set a different store directory.
+Flygraph is not a mutable graph database. It is an event-sourced coordination ledger whose canonical projection is a typed, leased directed multigraph. The source of truth is an append-only event log under `$CWD/.flygraph/` (or `--dir PATH`). Every node, kind, edge, and claim you read is derived by folding that log — nothing is updated in place.
+
+The program stores people, tasks, reviews, decisions, documents, and other records as nodes. A live node can hold many kinds. Each kind can hold one value. Relations are recorded as typed edges. Use `--dir PATH` to set a different store directory.
 
 The program is not interactive. The program writes JSON on stdout by default. The program writes a JSON error object on stderr. A create, set-kind, unset-kind, retire, acquire, or transfer write returns a log-assigned integer `id`. Use that integer `id` in later commands. `init` returns a status object. Keep each command as one process. Read the JSON object. Use the exit code to select the next action.
 
 The examples below use `--now 1000` on a fresh store. The integer ids match that fresh-store order. On a live store, read each new `id` from stdout.
+
+## Mental model
+
+- **Headless Turing machine — you are the head, the ledger is the tape.** Flygraph has no built-in traversal engine, query language, scheduler, or daemon. Its 12-operation algebra is deliberately not Turing complete; every write and replay terminates deterministically. You provide the traversal, reasoning, and control flow. The ledger provides durable, shared state.
+- **Express through the vocabulary, never bend the spine.** The 12-op core (`vocab`, `node`, `edge`, `claim`) is fixed, formally verified law. Do not bypass it by hiding node ids, workflow state, or ownership inside `--value` blobs. Model your domain with `vocab add`, multi-kind nodes (`node set-kind`), typed edges (`edge record`), and expiring leases (`claim acquire`).
+- **History is append-only.** Retiring a node, edge, kind, or claim appends a new event rather than deleting state. Any prior projection stays readable with `--as-of ID` and `event list`.
 
 ## Safe install and setup
 
@@ -153,7 +161,7 @@ flygraph --now 1000 node create --key q1 --kind task --kind answered --value wri
 
 A value that starts with `--` needs `--value=--TEXT`. For a large or multiline value, use `--value-file PATH` or `--value-file -`. `--value-file` keeps a trailing newline. `--value TEXT` does not add a newline. To store text without a trailing newline, omit that newline from the file or pass `--value TEXT`.
 
-## Graph rule
+## Typed edge rule
 
 Record a typed edge when one node refers to another node. This rule applies to dependency, review, governance, supersession, and ownership. Write the edge at once with `flygraph edge record` and the `src` id, the `dst` id, and the kind.
 
@@ -181,7 +189,7 @@ In that pair, node `11` reviews node `8`. Read the live `id` from each write. Us
 
 A second live edge with the same `src`, `dst`, and kind is `edgeExists`.
 
-## Read and change node kinds
+## Read and set node kinds
 
 Read one live node:
 
@@ -212,7 +220,7 @@ flygraph --now 1000 node list --value write-spec --value-kind task
 
 `--limit N` keeps the first `N` matches. `--tail N` keeps the last `N` matches. Both keep ascending node-id order. JSON then includes `total` and `truncated`. `--ids-only` writes `ids` in place of `nodes`. `--format text --ids-only` writes one node id per line.
 
-`node set-kind` writes one kind. It does not remove other kinds. Pass `--kind KIND[=VALUE]` or `--value` to set that kind value:
+`node set-kind` appends one kind event. Other live kinds stay on the node. Pass `--kind KIND[=VALUE]` or `--value` to set that kind value:
 
 ```
 flygraph --now 1000 node set-kind 8 --kind task --value write-spec-v2
@@ -221,7 +229,7 @@ flygraph --now 1000 node set-kind 8 --kind answered
 flygraph --now 1000 node set-kind 8 --kind task=write-spec-v2
 ```
 
-`node unset-kind` removes one kind:
+`node unset-kind` appends an unset event for one kind. The live projection then omits that kind:
 
 ```
 flygraph --now 1000 node unset-kind 8 --kind answered
@@ -264,7 +272,7 @@ flygraph --now 1000 edge list --src-key q1
 
 Repeat `--kind` on `edge list` to keep more than one kind. `--src` and `--dst` keep matching endpoints. `--strict` on `edge list` fails when a filter kind is unknown. `--limit N` keeps the first `N` matches. `--tail N` keeps the last `N` matches. Both keep ascending edge-id order. JSON then includes `total` and `truncated`. `--ids-only` writes `ids` in place of `edges`. `--format text --ids-only` writes one edge id per line.
 
-`edge label` writes a new kind on the edge. The new kind replaces the prior kind.
+`edge label` appends a new kind event on the edge. The live kind is the new kind. The prior kind stays readable with `edge history`.
 
 Read stored rows for one edge:
 
@@ -422,7 +430,7 @@ Read the live claim id from `claim list`. Retire that claim id. Mark the node fi
 4. Record a typed edge at once when a node refers to another node. Keep related ids on that edge. Pass `--src-key` and `--dst-key` when the caller knows keys.
 5. Read work with `node ready --depends-on KIND`. Bare `node ready` treats every active edge kind as a blocker. Pass `--done-kind KIND` when a live finished node must unblock dependants. Pass `--strict` to fail on an unknown filter kind.
 6. Acquire a claim with `claim acquire NODE HOLDER` or `claim acquire --node-key KEY HOLDER` and exactly one of `--expires-at MS` or `--ttl-ms MS`. Pass `--wait MS` when another writer may hold the lock.
-7. Change one node kind with `node set-kind`. Pass `--key KEY` when the caller knows the key. Remove one kind with `node unset-kind`.
+7. Set one node kind with `node set-kind`. Pass `--key KEY` when the caller knows the key. Unset one kind with `node unset-kind`.
 8. Read the claim id with `claim list --node NODE`.
 9. Retire the claim with `claim retire CLAIM`.
 10. Mark finished work with a done kind, or retire the node with `node retire NODE` when the node must leave the live set.

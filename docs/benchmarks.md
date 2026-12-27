@@ -4,11 +4,11 @@ This note records practical engineering baselines for runtime scaling and Lean p
 
 The numbers below are wall-clock measurements from one machine. They are a regeneration target, not a service-level claim.
 
-Issue `#81` will append a post-fix comparison table. That later table must use the same harness and the same sizes.
+Issue `#81` is closed by `#82`. A post-fix comparison table must use the same harness and the same sizes.
 
 ## Harness
 
-The harness lives in `crates/flygraph-tests/benches/scaling.rs`.
+The harness is in `crates/flygraph-tests/benches/scaling.rs`.
 
 It drives a built `flygraph` binary. The default binary path is `target/release/flygraph`.
 
@@ -27,7 +27,7 @@ Each size measures:
 
 The `2n / n` table prints ratios for consecutive sizes that double. A linear step is near `2x`. A quadratic step is near `4x`. Size `30000` is not a double of `20000`, so that pair is omitted.
 
-`--lean` copies `spec/lean/*.lean` and `.github/lean_axiom_audit.lean` into a temp dir, then times each compile, `leanchecker --fresh` for `R7Header` and `R8Trace`, and the axiom audit. The harness never writes into `spec/`.
+`--lean` copies `spec/lean/*.lean` and `.github/lean_axiom_audit.lean` into a temporary directory, then times each compile, `leanchecker --fresh` for `R7Header` and `R8Trace`, and the axiom audit. The harness never writes into `spec/`.
 
 ## Regeneration
 
@@ -117,4 +117,4 @@ From `5k` upward, most ratios sit near `4x`. That is the quadratic replay cost r
 
 ## Post-#81 comparison
 
-`#81` will add the post-fix table here. Regenerate it with the same `cargo bench` command and the same sizes.
+`#82` closed `#81`. Regenerate the post-fix table with the same `cargo bench` command and the same sizes.

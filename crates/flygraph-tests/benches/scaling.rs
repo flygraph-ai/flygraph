@@ -205,8 +205,8 @@ fn parse_sizes(text: &str) -> Result<Vec<u64>, String> {
         let size = trimmed
             .parse::<u64>()
             .map_err(|_| format!("invalid size {trimmed}"))?;
-        if size < 2 {
-            return Err(String::from("each size must be 2 or more"));
+        if size < 4 {
+            return Err(String::from("each size must be 4 or more"));
         }
         sizes.push(size);
     }
@@ -437,18 +437,19 @@ fn time_cmd_stdin_opt(
         .spawn()
         .map_err(|err| format!("spawn flygraph: {err}"))?;
     let pid = child.id();
-    let mut peak = read_rss_kb(pid);
+    let mut peak = None;
+    let spin_start = Instant::now();
+    while peak.is_none() && spin_start.elapsed() < Duration::from_millis(50) {
+        peak = read_rss_kb(pid);
+    }
     let status = loop {
+        peak = max_opt(peak, read_rss_kb(pid));
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => {
-                peak = max_opt(peak, read_rss_kb(pid));
-                thread::yield_now();
-            }
+            Ok(None) => thread::yield_now(),
             Err(err) => return Err(format!("wait flygraph: {err}")),
         }
     };
-    peak = max_opt(peak, read_rss_kb(pid));
     let ms = millis(start.elapsed());
     if status.success() {
         Ok(Sample { ms, rss_kb: peak })
@@ -706,9 +707,22 @@ fn collect_meta(bin: &Path) -> Meta {
 fn flygraph_version(bin: &Path) -> String {
     let output = Command::new(bin).arg("--version").output();
     match output {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        Ok(out) if out.status.success() => {
+            parse_flygraph_version(String::from_utf8_lossy(&out.stdout).trim())
+        }
         _ => String::from("unknown"),
     }
+}
+
+fn parse_flygraph_version(text: &str) -> String {
+    let marker = "\"version\":\"";
+    if let Some(start) = text.find(marker) {
+        let rest = &text[start + marker.len()..];
+        if let Some(end) = rest.find('"') {
+            return rest[..end].to_string();
+        }
+    }
+    text.to_string()
 }
 
 fn command_stdout(bin: &str, args: &[&str]) -> String {
@@ -755,9 +769,6 @@ fn emit_report(config: &Config, report: &Report) -> Result<(), String> {
     let markdown = render_markdown(report);
     if let Some(path) = &config.markdown_out {
         write_text(path, &markdown)?;
-    }
-    if let Ok(summary) = env::var("GITHUB_STEP_SUMMARY") {
-        append_text(Path::new(&summary), &markdown)?;
     }
     let json = render_json(report);
     if let Some(path) = &config.json_out {
@@ -900,6 +911,7 @@ fn render_json(report: &Report) -> String {
     let mut out = String::from("{\n");
     push_json_meta(&mut out, &report.meta);
     push_json_rows(&mut out, &report.rows);
+    push_json_ratios(&mut out, &report.rows);
     push_json_lean(&mut out, &report.lean_rows);
     out.push_str("}\n");
     out
@@ -967,6 +979,45 @@ fn rss_json(rss: Option<u64>) -> String {
     }
 }
 
+fn push_json_ratios(out: &mut String, rows: &[SizeRow]) {
+    out.push_str("  \"ratios\": [\n");
+    let mut first = true;
+    for (prev, next) in rows.iter().zip(rows.iter().skip(1)) {
+        if next.size != prev.size.saturating_mul(2) {
+            continue;
+        }
+        if !first {
+            out.push_str(",\n");
+        }
+        first = false;
+        push_json_ratio_row(out, prev, next);
+    }
+    if !first {
+        out.push('\n');
+    }
+    out.push_str("  ],\n");
+}
+
+fn push_json_ratio_row(out: &mut String, prev: &SizeRow, next: &SizeRow) {
+    out.push_str("    {\"pair\": ");
+    out.push_str(&json_string(&format_pair(prev.size, next.size)));
+    for (left, right) in prev.metrics.iter().zip(next.metrics.iter()) {
+        out.push_str(", \"");
+        out.push_str(left.name);
+        out.push_str("\": ");
+        out.push_str(&ratio_json(left.ms, right.ms));
+    }
+    out.push('}');
+}
+
+fn ratio_json(prev: u64, next: u64) -> String {
+    if prev == 0 {
+        String::from("null")
+    } else {
+        format!("{:.4}", next as f64 / prev as f64)
+    }
+}
+
 fn push_json_lean(out: &mut String, rows: &[LeanRow]) {
     out.push_str("  \"lean\": [\n");
     for (index, row) in rows.iter().enumerate() {
@@ -1008,16 +1059,6 @@ fn write_stdout(text: &str) -> Result<(), String> {
 
 fn write_text(path: &Path, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|err| format!("write {}: {err}", path.display()))
-}
-
-fn append_text(path: &Path, text: &str) -> Result<(), String> {
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|err| format!("open {}: {err}", path.display()))?;
-    file.write_all(text.as_bytes())
-        .map_err(|err| format!("append {}: {err}", path.display()))
 }
 
 struct WorkDir {

@@ -173,7 +173,7 @@ jobs:
             elapsed_ms=$(( (end - start) / 1000000 ))
             printf '%s %d.%03ds\n' "$module" $((elapsed_ms / 1000)) $((elapsed_ms % 1000))
           done
-          for module in R7Header R8Trace; do
+          for module in R7Header R8Trace R5Store; do
             start=$(date +%s%N)
             cout=$(leanchecker --fresh "$module" 2>&1) || {
               printf '%s\n' "$cout"

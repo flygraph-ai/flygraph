@@ -31,7 +31,7 @@ MODULES = [
     "Observers",
     "R8Trace",
 ]
-CHECKER_ROOTS = ["R7Header", "R8Trace"]
+CHECKER_ROOTS = ["R7Header", "R8Trace", "R5Store"]
 FORBIDDEN = {
     "sorry",
     "admit",

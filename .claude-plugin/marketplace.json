@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "flygraph",
-      "source": ".",
+      "source": "./skills",
       "version": "2.1.1",
       "description": "Agent skill for the flygraph 2.x append-only graph CLI."
     }

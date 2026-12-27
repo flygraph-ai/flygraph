@@ -14,6 +14,16 @@ The program writes JSON on stdout by default.
 
 The program writes a JSON error object on stderr.
 
+Interactive agent hosts often ask before each shell command.
+
+Allow the `flygraph` command prefix in that host.
+
+In Claude Code, allow `Bash(flygraph:*)`.
+
+Run `flygraph` as its own process.
+
+A pipe such as `flygraph node list | jq` does not match a `flygraph` command-prefix allow rule.
+
 The store format version is 2.
 
 A version 1 log is `badVersion` on a normal open.
@@ -346,9 +356,17 @@ This rule differs from version 0.2.0 and from version 1.x.
 
 In those versions, bare `node ready` did not inspect edges.
 
+An empty `--depends-on` uses every active edge kind.
+
+On a graph with more than one edge kind, always pass `--depends-on KIND`.
+
 Pass `--depends-on KIND` to treat only that edge kind as a blocker.
 
-An empty `--depends-on` uses every active edge kind.
+`--done-kind KIND` lets a live `dst` with that kind unblock dependants.
+
+`--done-kind KIND` does not drop a node that has that kind from the ready list.
+
+Pass `--exclude-kind KIND` with `--done-kind KIND` when finished work must leave the ready set.
 
 `--depends-on KIND` on `node ready` treats an edge of that kind as a blocker.
 
@@ -1078,7 +1096,7 @@ Send the ops to `flygraph batch --replay`.
 2. Add each kind with `vocab add`.
 3. Create nodes with `node create`. Pass `--key` when a stable caller key is needed. Repeat `--kind` for more than one kind.
 4. Record relations with `edge record`.
-5. Read work with `node ready`. Empty `--depends-on` uses every edge kind. This rule differs from version 0.2.0 and from version 1.x. Pass `--depends-on KIND` to treat only that edge kind as a blocker. Pass `--done-kind` when a live finished node must unblock dependants. Use `--strict` to fail on an unknown filter kind.
+5. Read work with `node ready --depends-on KIND`. Empty `--depends-on` uses every edge kind. This rule differs from version 0.2.0 and from version 1.x. On a graph with more than one edge kind, always pass `--depends-on KIND`. Pass `--done-kind KIND --exclude-kind KIND` when a live finished node must unblock dependants and must leave the ready set. Use `--strict` to fail on an unknown filter kind.
 6. Acquire a claim with `claim acquire`. Pass `--expires-at` or `--ttl-ms`.
 7. Change one node kind with `node set-kind`. Remove one kind with `node unset-kind`.
 8. Read the claim id with `claim list`.
@@ -1100,9 +1118,12 @@ Use the exit code to select the next action.
 
 Flygraph is a headless Turing machine: a tape with graph topology and integrity rules, and no built-in controller. The agent is the head. The 12-op algebra (`0x11`–`0x1C`) is deliberately non-Turing-complete (total and terminating), while the agent + Flygraph pair is Turing-equivalent.
 
+The event log is a permanent, non-deleting tape. Each event is written once. The program never erases a written event. Hao Wang (1957), "A Variant to Turing's Theory of Computing Machines" (*Journal of the ACM*, 4(1):63–92), shows that a machine that writes on blank squares and never erases remains Turing-equivalent.
+
 All standard sequential tape and memory models are Turing-equivalent in computability; richer topology changes time complexity, not what is computable.
 
 References:
+- **Wang (1957):** non-erasing machines (write once on blank squares, never erase) are Turing-equivalent; the basis for an append-only event log as the tape.
 - **Kolmogorov & Uspensky (1958):** graph-tape machines (dynamic bounded-degree labeled graph with an active node).
 - **Knuth (1968):** linking automata (*The Art of Computer Programming*, Vol. 1).
 - **Schönhage (1980):** Storage Modification Machines (SMMs — directed labeled pointer graphs with a finite-state controller and no arithmetic).

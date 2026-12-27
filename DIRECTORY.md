@@ -25,6 +25,8 @@ flygraph/
 │   ├── benchmarks.md
 │   └── guide.md
 ├── skills/
+│   ├── .claude-plugin/
+│   │   └── plugin.json
 │   └── flygraph/
 │       └── SKILL.md
 ├── spec/

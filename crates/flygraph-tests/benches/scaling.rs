@@ -1,6 +1,6 @@
 use std::env;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -442,6 +442,8 @@ fn time_cmd_stdin_opt(
     while peak.is_none() && spin_start.elapsed() < Duration::from_millis(50) {
         peak = read_rss_kb(pid);
     }
+    let stderr = child.stderr.take();
+    let stderr_thread = thread::spawn(move || read_stderr(stderr));
     let status = loop {
         peak = max_opt(peak, read_rss_kb(pid));
         match child.try_wait() {
@@ -451,10 +453,29 @@ fn time_cmd_stdin_opt(
         }
     };
     let ms = millis(start.elapsed());
+    let stderr_text = join_stderr(stderr_thread);
     if status.success() {
         Ok(Sample { ms, rss_kb: peak })
     } else {
-        Err(format!("flygraph {} failed with {status}", args.join(" ")))
+        Err(format!(
+            "flygraph {} failed with {status}: {stderr_text}",
+            args.join(" ")
+        ))
+    }
+}
+
+fn read_stderr(stderr: Option<std::process::ChildStderr>) -> String {
+    let mut text = String::new();
+    if let Some(mut handle) = stderr {
+        let _ = handle.read_to_string(&mut text);
+    }
+    text
+}
+
+fn join_stderr(handle: thread::JoinHandle<String>) -> String {
+    match handle.join() {
+        Ok(text) => text,
+        Err(_) => String::from("stderr thread panicked"),
     }
 }
 

@@ -17,6 +17,9 @@ pub struct Invocation {
     pub command: Option<Command>,
     pub value: Option<String>,
     pub expires_at: Option<i64>,
+    pub depends_on: Vec<String>,
+    pub kinds: Vec<String>,
+    pub exclude_kinds: Vec<String>,
 }
 
 pub enum Command {
@@ -59,6 +62,9 @@ struct Parsed {
     version: bool,
     value: Option<String>,
     expires_at: Option<i64>,
+    depends_on: Vec<String>,
+    kinds: Vec<String>,
+    exclude_kinds: Vec<String>,
     positionals: Vec<String>,
 }
 
@@ -79,6 +85,9 @@ pub fn parse(args: &[String]) -> CliResult<Invocation> {
         command,
         value: parsed.value,
         expires_at: parsed.expires_at,
+        depends_on: parsed.depends_on,
+        kinds: parsed.kinds,
+        exclude_kinds: parsed.exclude_kinds,
     })
 }
 
@@ -103,6 +112,9 @@ fn scan(args: &[String]) -> CliResult<Parsed> {
         version: false,
         value: None,
         expires_at: None,
+        depends_on: Vec::new(),
+        kinds: Vec::new(),
+        exclude_kinds: Vec::new(),
         positionals: Vec::new(),
     };
     let mut index = 0;
@@ -147,6 +159,9 @@ fn take_flag(args: &[String], index: usize, token: &str, parsed: &mut Parsed) ->
         "--as-of" => take_as_of(args, index, parsed),
         "--value" => take_value(args, index, parsed),
         "--expires-at" => take_expires(args, index, parsed),
+        "--depends-on" => take_depends_on(args, index, parsed),
+        "--kind" => take_kind(args, index, parsed),
+        "--exclude-kind" => take_exclude_kind(args, index, parsed),
         other => Err(Fail::usage("unknownFlag", other)),
     }
 }
@@ -197,6 +212,45 @@ fn take_expires(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult
         "expiresAt",
     )?);
     Ok(index + 2)
+}
+
+fn take_repeat(
+    args: &[String],
+    index: usize,
+    flag: &str,
+    empty_code: &'static str,
+    dest: &mut Vec<String>,
+) -> CliResult<usize> {
+    let value = need_value(args, index, flag)?;
+    if value.is_empty() {
+        return Err(Fail::usage(empty_code, flag));
+    }
+    dest.push(value.to_string());
+    Ok(index + 2)
+}
+
+fn take_depends_on(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
+    take_repeat(
+        args,
+        index,
+        "--depends-on",
+        "emptyDependsOn",
+        &mut parsed.depends_on,
+    )
+}
+
+fn take_kind(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
+    take_repeat(args, index, "--kind", "emptyKind", &mut parsed.kinds)
+}
+
+fn take_exclude_kind(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
+    take_repeat(
+        args,
+        index,
+        "--exclude-kind",
+        "emptyExcludeKind",
+        &mut parsed.exclude_kinds,
+    )
 }
 
 fn need_value<'a>(args: &'a [String], index: usize, flag: &str) -> CliResult<&'a str> {
@@ -409,6 +463,21 @@ pub fn allows_value(command: &Command) -> bool {
     )
 }
 
+pub fn allows_kind(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::NodeReady | Command::NodeList | Command::EdgeList
+    )
+}
+
+pub fn allows_depends_on(command: &Command) -> bool {
+    matches!(command, Command::NodeReady)
+}
+
+pub fn allows_exclude_kind(command: &Command) -> bool {
+    matches!(command, Command::NodeReady)
+}
+
 pub fn help_text() -> &'static str {
-    "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list [--as-of ID]\nnode record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node> [--as-of ID]\nnode list [--as-of ID]\nnode ready [--as-of ID]\nnode unclaimed [--as-of ID]\nnode history <node> [--as-of ID]\nedge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--as-of ID]\nclaim acquire <node> <holder> --expires-at MS\nclaim transfer <claim> <holder> --expires-at MS\nclaim retire <claim>\nclaim get <claim> [--as-of ID]\nclaim list [--as-of ID]\nclaim history <claim> [--as-of ID]\nevent list [--as-of ID]\n"
+    "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list [--as-of ID]\nnode record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node> [--as-of ID]\nnode list [--kind KIND] [--as-of ID]\nnode ready [--depends-on KIND] [--kind KIND] [--exclude-kind KIND] [--as-of ID]\nnode unclaimed [--as-of ID]\nnode history <node> [--as-of ID]\nedge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND] [--as-of ID]\nclaim acquire <node> <holder> --expires-at MS\nclaim transfer <claim> <holder> --expires-at MS\nclaim retire <claim>\nclaim get <claim> [--as-of ID]\nclaim list [--as-of ID]\nclaim history <claim> [--as-of ID]\nevent list [--as-of ID]\n"
 }

@@ -1,8 +1,9 @@
 use crate::clock::{Clock, SystemClock};
 use crate::error::{CoreError, map_store};
 use crate::observe::{
-    EdgeView, NodeView, Observation, active_claims, active_edges, active_nodes, as_of, claim_of,
-    edge_view, event_of, kinds_of, node_view, observe, ready,
+    EdgeView, EntityType, NodeView, Observation, active_claims, active_edges, active_nodes, as_of,
+    claim_of, edge_view, entity_type, event_of, kinds_of, node_view, observe, ready,
+    ready_filtered,
 };
 use crate::replay::{effective_time, genesis_event, replay, write_event};
 use crate::state::{ClaimRow, Event, State, genesis};
@@ -199,6 +200,23 @@ impl Graph {
             Some(state) => ready(state, ts),
             None => Vec::new(),
         }
+    }
+
+    pub fn ready_filtered(
+        &self,
+        ts: i64,
+        depends_on: &[&str],
+        include_kinds: &[&str],
+        exclude_kinds: &[&str],
+    ) -> Vec<NodeView> {
+        match &self.state {
+            Some(state) => ready_filtered(state, ts, depends_on, include_kinds, exclude_kinds),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn entity_type(&self, id: EventId) -> Option<EntityType> {
+        self.state.as_ref().and_then(|state| entity_type(state, id))
     }
 
     pub fn event(&self, id: EventId) -> Result<&Event, CoreError> {

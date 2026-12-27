@@ -98,8 +98,8 @@ flygraph node record KIND [--value TEXT]
 flygraph node label NODE KIND [--value TEXT]
 flygraph node retire NODE
 flygraph node get NODE
-flygraph node list
-flygraph node ready
+flygraph node list [--kind KIND]
+flygraph node ready [--depends-on KIND] [--kind KIND] [--exclude-kind KIND]
 flygraph node unclaimed
 flygraph node history NODE
 ```
@@ -112,7 +112,39 @@ A retired node is not found.
 
 `node list` returns live nodes in node-id order.
 
+`--kind KIND` on `node list` keeps nodes of that kind.
+
+Repeat `--kind` to keep more than one kind.
+
+Bare `node list` returns every live node.
+
 `node ready` and `node unclaimed` return live nodes that have no active claim.
+
+Bare `node ready` does not inspect edges.
+
+`--depends-on KIND` on `node ready` treats an edge of that kind as a blocker.
+
+The `src` node depends on the `dst` node.
+
+A node is blocked when an active edge of a `--depends-on` kind has that node as `src` and an active node as `dst`.
+
+A retired edge does not block.
+
+An edge whose `dst` node is retired does not block.
+
+A self-loop on an active node blocks that node.
+
+Repeat `--depends-on` to use more than one edge kind.
+
+`--kind KIND` on `node ready` keeps ready nodes of that kind.
+
+`--exclude-kind KIND` on `node ready` drops ready nodes of that kind.
+
+Repeat `--kind` or `--exclude-kind` to name more than one node kind.
+
+An empty `--depends-on`, `--kind`, or `--exclude-kind` value is a usage error.
+
+The exit code is 2.
 
 `node history` returns the stored rows for one node.
 
@@ -127,12 +159,22 @@ flygraph edge record SRC DST KIND
 flygraph edge label EDGE KIND
 flygraph edge retire EDGE
 flygraph edge get EDGE
-flygraph edge list
+flygraph edge list [--kind KIND]
 ```
 
 A new edge id is the event id of the record command.
 
 `edge get` and `edge list` return live edges with two live endpoints.
+
+`--kind KIND` on `edge list` keeps edges of that kind.
+
+Repeat `--kind` to keep more than one kind.
+
+Bare `edge list` returns every live edge with two live endpoints.
+
+An empty `--kind` value is a usage error.
+
+The exit code is 2.
 
 ### Claims
 
@@ -220,6 +262,14 @@ An error object has this form:
 ```
 
 `category` is `invalidInput`, `notFound`, `conflict`, `invariant`, or `storage`.
+
+If an id lookup or write fails for an id, and that id belongs to a minted entity, the object also writes `actualType`.
+
+`actualType` is `genesis`, `vocab`, `retiredVocab`, `node`, `retiredNode`, `edge`, `retiredEdge`, `claim`, or `retiredClaim`.
+
+If the id was never minted, the object omits `actualType`.
+
+Exit codes and error codes stay the same.
 
 A replay halt also writes `expectedSeq` and `reason`.
 
@@ -314,7 +364,7 @@ If the header bytes are damaged, the result is the same.
 2. Add each kind with `vocab add`.
 3. Record nodes with `node record`.
 4. Record relations with `edge record`.
-5. Read work with `node ready`.
+5. Read work with `node ready`. Use `--depends-on` when an edge kind marks a blocker.
 6. Acquire a claim with `claim acquire`.
 7. Change node metadata with `node label`.
 8. Retire the claim with `claim retire`.

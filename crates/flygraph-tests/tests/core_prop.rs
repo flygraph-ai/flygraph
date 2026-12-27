@@ -249,7 +249,158 @@ fn assert_observers(state: &State, oracle_state: &OracleStore, ts: i64) {
     prop_assert_eq_edges(&edges, &oracle_edges);
     assert_claims(state, oracle_state, ts);
     assert_ready(state, oracle_state, ts);
+    assert_ready_filtered(state, oracle_state, ts);
+    assert_entity_types(state, oracle_state);
     assert_observe(state, oracle_state, ts);
+}
+
+fn oracle_ready_filtered(
+    oracle_state: &OracleStore,
+    ts: i64,
+    depends_on: &[&str],
+    include_kinds: &[&str],
+    exclude_kinds: &[&str],
+) -> Vec<oracle::NodeView> {
+    oracle_ready(oracle_state, ts)
+        .into_iter()
+        .filter(|node| kind_allowed(&node.kind, include_kinds, exclude_kinds))
+        .filter(|node| !oracle_blocked(oracle_state, node.node, depends_on))
+        .collect()
+}
+
+fn kind_allowed(kind: &str, include_kinds: &[&str], exclude_kinds: &[&str]) -> bool {
+    let included = include_kinds.is_empty() || include_kinds.contains(&kind);
+    included && !exclude_kinds.contains(&kind)
+}
+
+fn oracle_blocked(oracle_state: &OracleStore, node: u64, depends_on: &[&str]) -> bool {
+    if depends_on.is_empty() {
+        return false;
+    }
+    oracle::active_edges(oracle_state)
+        .iter()
+        .any(|edge| edge.src == node && depends_on.contains(&edge.kind.as_str()))
+}
+
+fn assert_ready_filtered(state: &State, oracle_state: &OracleStore, ts: i64) {
+    let kinds = oracle::kinds_of(oracle_state);
+    let depends: Vec<&str> = kinds.iter().map(String::as_str).collect();
+    let include: Vec<&str> = kinds.iter().take(1).map(String::as_str).collect();
+    let exclude: Vec<&str> = kinds.iter().skip(1).take(1).map(String::as_str).collect();
+    let got = flygraph_core::ready_filtered(state, ts, &depends, &include, &exclude);
+    let want = oracle_ready_filtered(oracle_state, ts, &depends, &include, &exclude);
+    prop_assert_eq_nodes(&got, &want);
+    let bare = flygraph_core::ready_filtered(state, ts, &[], &[], &[]);
+    let ready = flygraph_core::ready(state, ts);
+    assert_eq!(bare, ready);
+}
+
+fn oracle_kind_retired(store: &OracleStore, kind: &str) -> bool {
+    store
+        .kinds
+        .iter()
+        .any(|row| row.kind == kind && row.action == OracleKindAction::Retire)
+}
+
+fn oracle_node_retired(store: &OracleStore, node: u64) -> bool {
+    store
+        .nodes
+        .iter()
+        .any(|row| row.node == node && matches!(row.entry, OracleNodeEntry::Retired))
+}
+
+fn oracle_edge_retired(store: &OracleStore, edge: u64) -> bool {
+    store
+        .edges
+        .iter()
+        .any(|row| row.edge == edge && matches!(row.entry, OracleEdgeEntry::Retired))
+}
+
+fn oracle_claim_retired(store: &OracleStore, claim: u64) -> bool {
+    store
+        .claims
+        .iter()
+        .any(|row| row.claim == claim && row.status == OracleClaimStatus::Retired)
+}
+
+fn oracle_kind_type(store: &OracleStore, id: u64) -> Option<&'static str> {
+    let row = store.kinds.iter().find(|row| row.event_id == id)?;
+    Some(if oracle_kind_retired(store, &row.kind) {
+        "retiredVocab"
+    } else {
+        "vocab"
+    })
+}
+
+fn oracle_node_type(store: &OracleStore, id: u64) -> Option<&'static str> {
+    if store.nodes.iter().any(|row| row.node == id) {
+        return Some(node_life_name(store, id));
+    }
+    let row = store.nodes.iter().find(|row| row.event_id == id)?;
+    Some(node_life_name(store, row.node))
+}
+
+fn node_life_name(store: &OracleStore, node: u64) -> &'static str {
+    if oracle_node_retired(store, node) {
+        "retiredNode"
+    } else {
+        "node"
+    }
+}
+
+fn oracle_edge_type(store: &OracleStore, id: u64) -> Option<&'static str> {
+    if store.edges.iter().any(|row| row.edge == id) {
+        return Some(edge_life_name(store, id));
+    }
+    let row = store.edges.iter().find(|row| row.event_id == id)?;
+    Some(edge_life_name(store, row.edge))
+}
+
+fn edge_life_name(store: &OracleStore, edge: u64) -> &'static str {
+    if oracle_edge_retired(store, edge) {
+        "retiredEdge"
+    } else {
+        "edge"
+    }
+}
+
+fn oracle_claim_type(store: &OracleStore, id: u64) -> Option<&'static str> {
+    if store.claims.iter().any(|row| row.claim == id) {
+        return Some(claim_life_name(store, id));
+    }
+    let row = store.claims.iter().find(|row| row.event_id == id)?;
+    Some(claim_life_name(store, row.claim))
+}
+
+fn claim_life_name(store: &OracleStore, claim: u64) -> &'static str {
+    if oracle_claim_retired(store, claim) {
+        "retiredClaim"
+    } else {
+        "claim"
+    }
+}
+
+fn oracle_entity_type(store: &OracleStore, id: u64) -> Option<&'static str> {
+    if !store.events.iter().any(|event| event.id == id) {
+        return None;
+    }
+    if id == 1 {
+        return Some("genesis");
+    }
+    oracle_kind_type(store, id)
+        .or_else(|| oracle_node_type(store, id))
+        .or_else(|| oracle_edge_type(store, id))
+        .or_else(|| oracle_claim_type(store, id))
+}
+
+fn assert_entity_types(state: &State, oracle_state: &OracleStore) {
+    let mut id = 0;
+    while id <= state.last_id() + 1 {
+        let got = flygraph_core::entity_type(state, flygraph_core::EventId::new(id))
+            .map(flygraph_core::EntityType::as_str);
+        assert_eq!(got, oracle_entity_type(oracle_state, id));
+        id += 1;
+    }
 }
 
 fn observe_times(last: i64) -> [i64; 4] {

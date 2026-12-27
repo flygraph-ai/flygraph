@@ -3,6 +3,21 @@ use flygraph_core::{Category, CoreError, Reason};
 
 pub type CliResult<T> = Result<T, Box<Fail>>;
 
+pub const BATCH_OPS: &[&str] = &[
+    "addKind",
+    "retireKind",
+    "createNode",
+    "setNodeKind",
+    "unsetNodeKind",
+    "retireNode",
+    "createEdge",
+    "labelEdge",
+    "retireEdge",
+    "acquireClaim",
+    "retireClaim",
+    "transferClaim",
+];
+
 pub struct Fail {
     pub exit: u8,
     pub category: &'static str,
@@ -15,10 +30,14 @@ pub struct Fail {
     pub damage: Option<String>,
     pub kind: Option<String>,
     pub id: Option<u64>,
+    pub key: Option<String>,
     pub actual_type: Option<&'static str>,
     pub valid_flags: Option<Vec<&'static str>>,
     pub hint: Option<String>,
     pub unknown_kinds: Option<Vec<String>>,
+    pub op_index: Option<u64>,
+    pub field: Option<String>,
+    pub valid_ops: Option<Vec<&'static str>>,
 }
 
 impl Fail {
@@ -38,6 +57,23 @@ impl Fail {
         Box::new(fail)
     }
 
+    pub fn batch_parse(
+        index: Option<usize>,
+        field: Option<&str>,
+        reason: &'static str,
+        message: &str,
+        valid_ops: bool,
+    ) -> Box<Self> {
+        let mut fail = Self::usage_inner("batch", message);
+        fail.reason = Some(String::from(reason));
+        fail.op_index = index.map(|value| value as u64);
+        fail.field = field.map(String::from);
+        if valid_ops {
+            fail.valid_ops = Some(BATCH_OPS.to_vec());
+        }
+        Box::new(fail)
+    }
+
     fn usage_inner(code: &'static str, message: &str) -> Self {
         Self {
             exit: Category::InvalidInput.exit_code() as u8,
@@ -51,10 +87,14 @@ impl Fail {
             damage: None,
             kind: None,
             id: None,
+            key: None,
             actual_type: None,
             valid_flags: None,
             hint: None,
             unknown_kinds: None,
+            op_index: None,
+            field: None,
+            valid_ops: None,
         }
     }
 
@@ -63,6 +103,24 @@ impl Fail {
             kind: "store",
             id: 0,
         })
+    }
+
+    pub fn missing_key(key: &str) -> Box<Self> {
+        let mut fail = Self::from_core_inner(CoreError::NotFound { kind: "key", id: 0 });
+        fail.id = None;
+        fail.kind = Some(String::from("key"));
+        fail.key = Some(String::from(key));
+        fail.message = format!("notFound key {key}");
+        Box::new(fail)
+    }
+
+    pub fn retired_key(key: &str, id: u64) -> Box<Self> {
+        let mut fail = Self::from_core_inner(CoreError::NotFound { kind: "key", id });
+        fail.kind = Some(String::from("key"));
+        fail.key = Some(String::from(key));
+        fail.message = format!("notFound key {key}");
+        fail.set_actual_type("retiredNode");
+        Box::new(fail)
     }
 
     pub fn from_core(error: CoreError) -> Box<Self> {
@@ -83,10 +141,14 @@ impl Fail {
             damage: None,
             kind: None,
             id: None,
+            key: None,
             actual_type: None,
             valid_flags: None,
             hint: None,
             unknown_kinds: None,
+            op_index: error.batch_index().map(|index| index as u64),
+            field: None,
+            valid_ops: None,
         };
         fill_core_fields(&mut fail, &error);
         fail
@@ -105,10 +167,14 @@ impl Fail {
             damage: None,
             kind: None,
             id: None,
+            key: None,
             actual_type: None,
             valid_flags: None,
             hint: None,
             unknown_kinds: Some(kinds),
+            op_index: None,
+            field: None,
+            valid_ops: None,
         })
     }
 
@@ -139,6 +205,7 @@ impl Fail {
         push_opt_str(&mut fields, "damage", self.damage.as_deref());
         push_opt_str(&mut fields, "kind", self.kind.as_deref());
         push_opt_u64(&mut fields, "id", self.id);
+        push_opt_str(&mut fields, "key", self.key.as_deref());
         push_opt_str(&mut fields, "actualType", self.actual_type);
         if let Some(flags) = &self.valid_flags {
             let items: Vec<String> = flags.iter().map(|flag| String::from(*flag)).collect();
@@ -147,6 +214,12 @@ impl Fail {
         push_opt_str(&mut fields, "hint", self.hint.as_deref());
         if let Some(kinds) = &self.unknown_kinds {
             fields.push(("unknownKinds", string_list(kinds)));
+        }
+        push_opt_u64(&mut fields, "opIndex", self.op_index);
+        push_opt_str(&mut fields, "field", self.field.as_deref());
+        if let Some(ops) = &self.valid_ops {
+            let items: Vec<String> = ops.iter().map(|op| String::from(*op)).collect();
+            fields.push(("validOps", string_list(&items)));
         }
         object(&fields)
     }
@@ -168,7 +241,7 @@ fn fill_core_fields(fail: &mut Fail, error: &CoreError) {
             fail.offset = Some(*offset);
             fail.damage = Some(String::from(damage.as_str()));
         }
-        CoreError::Rejected(reject) => {
+        CoreError::Rejected(reject) | CoreError::BatchRejected { reject, .. } => {
             fail.reject = Some(String::from(reject.as_str()));
         }
         _ => {}

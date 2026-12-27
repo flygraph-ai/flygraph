@@ -1,6 +1,6 @@
 {
   "name": "flygraph",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Agent skill for the flygraph 2.x append-only graph CLI.",
   "author": {
     "name": "flygraph-ai",

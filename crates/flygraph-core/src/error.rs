@@ -45,6 +45,7 @@ pub enum CoreError {
     InvalidInput { code: &'static str },
     NotFound { kind: &'static str, id: u64 },
     Rejected(Reject),
+    BatchRejected { index: usize, reject: Reject },
     Replay { expected_seq: u64, reason: Reason },
     Locked,
     BadVersion,
@@ -65,7 +66,7 @@ impl CoreError {
             Self::InvalidInput { .. } => Category::InvalidInput,
             Self::NotFound { .. } => Category::NotFound,
             Self::Locked => Category::Conflict,
-            Self::Rejected(reject) => reject_category(*reject),
+            Self::Rejected(reject) | Self::BatchRejected { reject, .. } => reject_category(*reject),
             Self::Replay { .. } | Self::Sequence { .. } | Self::SeqExhausted => Category::Invariant,
             Self::BadVersion
             | Self::CorruptHeader
@@ -82,7 +83,7 @@ impl CoreError {
         match self {
             Self::InvalidInput { code } => code,
             Self::NotFound { .. } => "notFound",
-            Self::Rejected(reject) => reject.as_str(),
+            Self::Rejected(reject) | Self::BatchRejected { reject, .. } => reject.as_str(),
             Self::Replay { reason, .. } => reason.as_str(),
             Self::Locked => "locked",
             Self::BadVersion => "badVersion",
@@ -109,8 +110,17 @@ impl CoreError {
     pub fn reason(&self) -> Option<Reason> {
         match self {
             Self::Replay { reason, .. } => Some(*reason),
-            Self::Rejected(reject) => Some(Reason::Rejected(*reject)),
+            Self::Rejected(reject) | Self::BatchRejected { reject, .. } => {
+                Some(Reason::Rejected(*reject))
+            }
             Self::Sequence { .. } => Some(Reason::WrongSeq),
+            _ => None,
+        }
+    }
+
+    pub fn batch_index(&self) -> Option<usize> {
+        match self {
+            Self::BatchRejected { index, .. } => Some(*index),
             _ => None,
         }
     }
@@ -122,6 +132,7 @@ impl Display for CoreError {
             Self::InvalidInput { code } => write!(f, "invalidInput {code}"),
             Self::NotFound { kind, id } => write!(f, "notFound {kind} {id}"),
             Self::Rejected(reject) => write!(f, "{reject}"),
+            Self::BatchRejected { index, reject } => write!(f, "batch {index} {reject}"),
             Self::Replay {
                 expected_seq,
                 reason,
@@ -146,7 +157,7 @@ impl Display for CoreError {
 impl std::error::Error for CoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Rejected(reject) => Some(reject),
+            Self::Rejected(reject) | Self::BatchRejected { reject, .. } => Some(reject),
             Self::Replay { reason, .. } => Some(reason),
             Self::Corrupt { damage, .. } => Some(damage),
             Self::Frame(error) => Some(error),

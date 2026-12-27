@@ -9,8 +9,8 @@ use crate::clock::CliClock;
 use crate::emit::{self, ListMeta};
 use crate::fail::{CliResult, Fail, io_fail};
 use flygraph_core::{
-    ClaimId, CoreError, EdgeId, EntityType, EventId, Graph, NodeId, NodeView, Op, State,
-    claims_filtered, edges_filtered, effective_time, entity_type, kinds_of, node_by_key, node_view,
+    ClaimId, CoreError, EdgeId, EntityType, EventId, Graph, KeyLookup, NodeId, NodeView, Op, State,
+    claims_filtered, edges_filtered, effective_time, entity_type, key_lookup, kinds_of, node_view,
     nodes_filtered, ready_filtered, unclaimed_filtered, unknown_kinds,
 };
 use std::fs;
@@ -18,8 +18,10 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 
 const LEGACY_DB: &str = "flygraph.db";
-const HINT_LEGACY: &str = "legacy flygraph.db store; v2 uses log";
-const HINT_V1: &str = "format version 1 is not supported; use a v2 store";
+const HINT_LEGACY: &str =
+    "legacy flygraph.db store; v2 uses log; read docs/guide.md for the 0.2.0 migration recipe";
+const HINT_V1: &str =
+    "format version 1 is not supported; use a v2 store; version 2 cannot read a version 1 log";
 
 pub fn main_exit() -> u8 {
     match utf8_args() {
@@ -266,7 +268,7 @@ fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> Cli
     let ops = write_ops(command, invocation, &graph)?;
     let ids = match graph.write_batch(&ops) {
         Ok(ids) => ids,
-        Err(error) => return Err(write_fail(&graph, command, error)),
+        Err(error) => return Err(write_fail(&graph, command, single_write_error(error))),
     };
     let id = match ids.first() {
         Some(id) => id.get(),
@@ -280,7 +282,7 @@ fn run_batch(invocation: &Invocation, graph: &mut Graph) -> CliResult<()> {
     let ops = parse_batch(&text)?;
     let ids = match graph.write_batch(&ops) {
         Ok(ids) => ids,
-        Err(error) => return Err(Fail::from_core(error)),
+        Err(error) => return Err(batch_write_fail(error)),
     };
     let raw: Vec<u64> = ids.iter().map(|id| id.get()).collect();
     write_ok(
@@ -290,10 +292,25 @@ fn run_batch(invocation: &Invocation, graph: &mut Graph) -> CliResult<()> {
     )
 }
 
+fn single_write_error(error: CoreError) -> CoreError {
+    match error {
+        CoreError::BatchRejected { reject, .. } => CoreError::Rejected(reject),
+        other => other,
+    }
+}
+
 fn write_fail(graph: &Graph, command: &Command, error: CoreError) -> Box<Fail> {
     let mut fail = Fail::from_core(error);
     if let Some(id) = write_lookup_id(graph.state(), command, &fail) {
         attach_actual(fail.as_mut(), graph.state(), id);
+    }
+    fail
+}
+
+fn batch_write_fail(error: CoreError) -> Box<Fail> {
+    let mut fail = Fail::from_core(error);
+    if let Some(index) = fail.op_index {
+        fail.message = format!("batch {index} {}", fail.code);
     }
     fail
 }
@@ -732,17 +749,32 @@ fn write_nodes(
     };
     if invocation.ids_only {
         let ids: Vec<u64> = nodes.iter().map(|view| view.node.get()).collect();
-        return write_ok(
+        write_ok(
             invocation.format,
             &emit::ids_json(&ids, meta),
             &emit::text_ids(&ids),
-        );
+        )?;
+        return warn_unknown(invocation, unknown);
     }
     write_ok(
         invocation.format,
         &emit::nodes_json(nodes, meta),
         &emit::text_nodes(nodes),
-    )
+    )?;
+    warn_unknown(invocation, unknown)
+}
+
+fn warn_unknown(invocation: &Invocation, unknown: &[String]) -> CliResult<()> {
+    if invocation.format != Format::Text || unknown.is_empty() {
+        return Ok(());
+    }
+    let mut body = String::from("unknownKinds ");
+    body.push_str(&unknown.join(" "));
+    body.push('\n');
+    body.push_str("use --strict to fail on unknown kinds\n");
+    io::stderr()
+        .write_all(body.as_bytes())
+        .map_err(|_| io_fail())
 }
 
 fn list_filter_kinds(invocation: &Invocation) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
@@ -812,7 +844,7 @@ fn read_node(invocation: &Invocation, graph: &Graph, node: Option<u64>) -> CliRe
             return Err(Fail::usage("exclusiveFlag", "id --key"));
         }
         (Some(id), None) => node_view(&state, NodeId::new(id)),
-        (None, Some(key)) => node_by_key(&state, key),
+        (None, Some(key)) => return read_node_key(invocation, &state, key),
         (None, None) => return Err(Fail::usage("missingArg", "id")),
     };
     match view {
@@ -823,11 +855,23 @@ fn read_node(invocation: &Invocation, graph: &Graph, node: Option<u64>) -> CliRe
         ),
         None => match node {
             Some(id) => Err(read_fail(&state, "node", id)),
-            None => Err(Fail::from_core(CoreError::NotFound {
-                kind: "node",
-                id: 0,
-            })),
+            None => Err(Fail::usage("missingArg", "id")),
         },
+    }
+}
+
+fn read_node_key(invocation: &Invocation, state: &State, key: &str) -> CliResult<()> {
+    match key_lookup(state, key) {
+        KeyLookup::Active(id) => match node_view(state, id) {
+            Some(view) => write_ok(
+                invocation.format,
+                &emit::node_get_json(&view),
+                &emit::text_node(&view),
+            ),
+            None => Err(Fail::missing_key(key)),
+        },
+        KeyLookup::Retired(id) => Err(Fail::retired_key(key, id.get())),
+        KeyLookup::Missing => Err(Fail::missing_key(key)),
     }
 }
 
@@ -877,7 +921,8 @@ fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
         invocation.format,
         &emit::edges_json(&edges, meta),
         &emit::text_edges(&edges),
-    )
+    )?;
+    warn_unknown(invocation, &unknown)
 }
 
 fn read_edge_history(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()> {
@@ -922,7 +967,8 @@ fn read_claims(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
         invocation.format,
         &emit::claims_json(&claims, &unknown),
         &emit::text_claims(&claims),
-    )
+    )?;
+    warn_unknown(invocation, &unknown)
 }
 
 fn claim_has_kind(state: &State, node: NodeId, kinds: &[String]) -> bool {
@@ -1002,7 +1048,8 @@ fn read_unknown_cmd(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
         invocation.format,
         &emit::kinds_json(&unknown),
         &emit::text_kinds(&unknown),
-    )
+    )?;
+    warn_unknown(invocation, &unknown)
 }
 
 fn write_ok(format: Format, json: &str, text: &str) -> CliResult<()> {

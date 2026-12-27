@@ -4,7 +4,7 @@ use flygraph_core::{ClaimId, EdgeId, NodeId, Op};
 pub fn parse_batch(text: &str) -> CliResult<Vec<Op>> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return Err(Fail::usage("batch", "empty"));
+        return Err(Fail::batch_parse(None, None, "empty", "empty", false));
     }
     if trimmed.starts_with('[') {
         parse_array(trimmed)
@@ -14,7 +14,7 @@ pub fn parse_batch(text: &str) -> CliResult<Vec<Op>> {
 }
 
 fn parse_array(text: &str) -> CliResult<Vec<Op>> {
-    let value = parse_json(text)?;
+    let value = parse_json(text, None)?;
     match value {
         Json::Array(items) => {
             let mut ops = Vec::new();
@@ -23,7 +23,7 @@ fn parse_array(text: &str) -> CliResult<Vec<Op>> {
             }
             Ok(ops)
         }
-        _ => Err(Fail::usage("batch", "array")),
+        _ => Err(Fail::batch_parse(None, None, "badType", "array", false)),
     }
 }
 
@@ -34,10 +34,10 @@ fn parse_lines(text: &str) -> CliResult<Vec<Op>> {
         if line.is_empty() {
             continue;
         }
-        ops.push(op_from_json(parse_json(line)?, index)?);
+        ops.push(op_from_json(parse_json(line, Some(index))?, index)?);
     }
     if ops.is_empty() {
-        return Err(Fail::usage("batch", "empty"));
+        return Err(Fail::batch_parse(None, None, "empty", "empty", false));
     }
     Ok(ops)
 }
@@ -45,11 +45,31 @@ fn parse_lines(text: &str) -> CliResult<Vec<Op>> {
 fn op_from_json(value: Json, index: usize) -> CliResult<Op> {
     let object = match value {
         Json::Object(fields) => fields,
-        _ => return Err(batch_item(index, "object")),
+        _ => {
+            return Err(Fail::batch_parse(
+                Some(index),
+                None,
+                "badType",
+                "object",
+                false,
+            ));
+        }
     };
-    let op = field_str(&object, "op").ok_or_else(|| batch_item(index, "op"))?;
+    let op = match field_str(&object, "op") {
+        Some(op) => op,
+        None if field(&object, "op").is_some() => {
+            return Err(batch_field(index, "op", "badType"));
+        }
+        None => return Err(batch_field(index, "op", "missingField")),
+    };
     if !known_op(op) {
-        return Err(batch_item(index, op));
+        return Err(Fail::batch_parse(
+            Some(index),
+            Some("op"),
+            "unknownOp",
+            op,
+            true,
+        ));
     }
     reject_unknown(&object, allowed_fields(op), index)?;
     match op {
@@ -101,7 +121,13 @@ fn op_from_json(value: Json, index: usize) -> CliResult<Op> {
             holder: need_str(&object, "holder", index)?,
             expires_at: need_i64(&object, "expiresAt", index)?,
         }),
-        other => Err(batch_item(index, other)),
+        other => Err(Fail::batch_parse(
+            Some(index),
+            Some("op"),
+            "unknownOp",
+            other,
+            true,
+        )),
     }
 }
 
@@ -146,7 +172,7 @@ fn reject_unknown(object: &[(String, Json)], allowed: &[&str], index: usize) -> 
             continue;
         }
         if !allowed.iter().any(|field| *field == name) {
-            return Err(batch_item(index, name));
+            return Err(batch_field(index, name, "unknownField"));
         }
     }
     Ok(())
@@ -156,8 +182,8 @@ fn envelope_field(name: &str) -> bool {
     matches!(name, "id" | "time" | "payload")
 }
 
-fn batch_item(index: usize, message: &str) -> Box<Fail> {
-    Fail::usage("batch", &format!("{index} {message}"))
+fn batch_field(index: usize, field: &str, reason: &'static str) -> Box<Fail> {
+    Fail::batch_parse(Some(index), Some(field), reason, field, false)
 }
 
 fn field<'a>(object: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
@@ -177,7 +203,8 @@ fn field_str<'a>(object: &'a [(String, Json)], key: &str) -> Option<&'a str> {
 fn need_str(object: &[(String, Json)], key: &str, index: usize) -> CliResult<String> {
     match field_str(object, key) {
         Some(text) => Ok(text.to_string()),
-        None => Err(batch_item(index, key)),
+        None if field(object, key).is_some() => Err(batch_field(index, key, "badType")),
+        None => Err(batch_field(index, key, "missingField")),
     }
 }
 
@@ -185,21 +212,27 @@ fn opt_str(object: &[(String, Json)], key: &str, index: usize) -> CliResult<Opti
     match field(object, key) {
         Some(Json::String(text)) => Ok(Some(text.clone())),
         Some(Json::Null) | None => Ok(None),
-        _ => Err(batch_item(index, key)),
+        _ => Err(batch_field(index, key, "badType")),
     }
 }
 
 fn need_u64(object: &[(String, Json)], key: &str, index: usize) -> CliResult<u64> {
     match field(object, key) {
-        Some(Json::Number(text)) => text.parse::<u64>().map_err(|_| batch_item(index, key)),
-        _ => Err(batch_item(index, key)),
+        Some(Json::Number(text)) => text
+            .parse::<u64>()
+            .map_err(|_| batch_field(index, key, "badType")),
+        Some(_) => Err(batch_field(index, key, "badType")),
+        None => Err(batch_field(index, key, "missingField")),
     }
 }
 
 fn need_i64(object: &[(String, Json)], key: &str, index: usize) -> CliResult<i64> {
     match field(object, key) {
-        Some(Json::Number(text)) => text.parse::<i64>().map_err(|_| batch_item(index, key)),
-        _ => Err(batch_item(index, key)),
+        Some(Json::Number(text)) => text
+            .parse::<i64>()
+            .map_err(|_| batch_field(index, key, "badType")),
+        Some(_) => Err(batch_field(index, key, "badType")),
+        None => Err(batch_field(index, key, "missingField")),
     }
 }
 
@@ -212,15 +245,16 @@ enum Json {
     Object(Vec<(String, Json)>),
 }
 
-fn parse_json(text: &str) -> CliResult<Json> {
+fn parse_json(text: &str, op_index: Option<usize>) -> CliResult<Json> {
     let mut parser = Parser {
         bytes: text.as_bytes(),
         index: 0,
+        op_index,
     };
     let value = parser.value()?;
     parser.skip_ws();
     if parser.index != parser.bytes.len() {
-        return Err(Fail::usage("batch", "json"));
+        return Err(parser.json_fail());
     }
     Ok(value)
 }
@@ -228,6 +262,13 @@ fn parse_json(text: &str) -> CliResult<Json> {
 struct Parser<'a> {
     bytes: &'a [u8],
     index: usize,
+    op_index: Option<usize>,
+}
+
+impl Parser<'_> {
+    fn json_fail(&self) -> Box<Fail> {
+        Fail::batch_parse(self.op_index, None, "json", "json", false)
+    }
 }
 
 impl Parser<'_> {
@@ -240,7 +281,7 @@ impl Parser<'_> {
             Some(b'[') => self.array(),
             Some(b'{') => self.object(),
             Some(b'-') | Some(b'0'..=b'9') => Ok(Json::Number(self.number()?)),
-            _ => Err(Fail::usage("batch", "json")),
+            _ => Err(self.json_fail()),
         }
     }
 
@@ -275,7 +316,7 @@ impl Parser<'_> {
                     self.index += 1;
                     return Ok(Json::Array(items));
                 }
-                _ => return Err(Fail::usage("batch", "json")),
+                _ => return Err(self.json_fail()),
             }
         }
     }
@@ -302,7 +343,7 @@ impl Parser<'_> {
                     self.index += 1;
                     return Ok(Json::Object(fields));
                 }
-                _ => return Err(Fail::usage("batch", "json")),
+                _ => return Err(self.json_fail()),
             }
         }
     }
@@ -318,12 +359,12 @@ impl Parser<'_> {
                 _ => {
                     let start = self.index - 1;
                     let width = utf8_width(byte);
-                    push_utf8(&mut out, self.bytes, start)?;
+                    push_utf8(&mut out, self.bytes, start, self.op_index)?;
                     self.index = start + width;
                 }
             }
         }
-        Err(Fail::usage("batch", "json"))
+        Err(self.json_fail())
     }
 
     fn escape(&mut self) -> CliResult<char> {
@@ -337,7 +378,7 @@ impl Parser<'_> {
             Some(b'r') => self.take_char('\r'),
             Some(b't') => self.take_char('\t'),
             Some(b'u') => self.unicode(),
-            _ => Err(Fail::usage("batch", "json")),
+            _ => Err(self.json_fail()),
         }
     }
 
@@ -352,19 +393,19 @@ impl Parser<'_> {
             return self.surrogate_pair(code);
         }
         if (0xDC00..=0xDFFF).contains(&code) {
-            return Err(Fail::usage("batch", "json"));
+            return Err(self.json_fail());
         }
-        char::from_u32(code).ok_or_else(|| Fail::usage("batch", "json"))
+        char::from_u32(code).ok_or_else(|| self.json_fail())
     }
 
     fn hex_escape(&mut self) -> CliResult<u32> {
         self.index += 1;
         if self.index + 4 > self.bytes.len() {
-            return Err(Fail::usage("batch", "json"));
+            return Err(self.json_fail());
         }
         let hex = std::str::from_utf8(&self.bytes[self.index..self.index + 4])
-            .map_err(|_| Fail::usage("batch", "json"))?;
-        let code = u32::from_str_radix(hex, 16).map_err(|_| Fail::usage("batch", "json"))?;
+            .map_err(|_| self.json_fail())?;
+        let code = u32::from_str_radix(hex, 16).map_err(|_| self.json_fail())?;
         self.index += 4;
         Ok(code)
     }
@@ -372,14 +413,14 @@ impl Parser<'_> {
     fn surrogate_pair(&mut self, high: u32) -> CliResult<char> {
         self.expect_byte(b'\\')?;
         if self.peek() != Some(b'u') {
-            return Err(Fail::usage("batch", "json"));
+            return Err(self.json_fail());
         }
         let low = self.hex_escape()?;
         if !(0xDC00..=0xDFFF).contains(&low) {
-            return Err(Fail::usage("batch", "json"));
+            return Err(self.json_fail());
         }
         let scalar = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
-        char::from_u32(scalar).ok_or_else(|| Fail::usage("batch", "json"))
+        char::from_u32(scalar).ok_or_else(|| self.json_fail())
     }
 
     fn number(&mut self) -> CliResult<String> {
@@ -392,11 +433,11 @@ impl Parser<'_> {
             self.index += 1;
         }
         if self.index == digits {
-            return Err(Fail::usage("batch", "json"));
+            return Err(self.json_fail());
         }
         match std::str::from_utf8(&self.bytes[start..self.index]) {
             Ok(text) => Ok(text.to_string()),
-            Err(_) => Err(Fail::usage("batch", "json")),
+            Err(_) => Err(self.json_fail()),
         }
     }
 
@@ -419,7 +460,7 @@ impl Parser<'_> {
             self.index += text.len();
             Ok(())
         } else {
-            Err(Fail::usage("batch", "json"))
+            Err(self.json_fail())
         }
     }
 
@@ -428,22 +469,27 @@ impl Parser<'_> {
             self.index += 1;
             Ok(())
         } else {
-            Err(Fail::usage("batch", "json"))
+            Err(self.json_fail())
         }
     }
 }
 
-fn push_utf8(out: &mut String, bytes: &[u8], start: usize) -> CliResult<()> {
+fn push_utf8(
+    out: &mut String,
+    bytes: &[u8],
+    start: usize,
+    op_index: Option<usize>,
+) -> CliResult<()> {
     let width = utf8_width(bytes[start]);
     if start + width > bytes.len() {
-        return Err(Fail::usage("batch", "json"));
+        return Err(Fail::batch_parse(op_index, None, "json", "json", false));
     }
     match std::str::from_utf8(&bytes[start..start + width]) {
         Ok(text) => {
             out.push_str(text);
             Ok(())
         }
-        Err(_) => Err(Fail::usage("batch", "json")),
+        Err(_) => Err(Fail::batch_parse(op_index, None, "json", "json", false)),
     }
 }
 

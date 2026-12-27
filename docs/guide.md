@@ -1,6 +1,6 @@
 # flygraph guide
 
-This guide describes the `flygraph` command for version 2.0.0.
+This guide describes the `flygraph` command for version 2.0.1.
 
 The program is not interactive.
 
@@ -45,6 +45,8 @@ If the store is absent, the exit code is 3.
 If the directory holds `flygraph.db` and does not hold `log`, `status` and other reads return exit code 3.
 
 The error object includes a hint that the directory holds a legacy `flygraph.db` store.
+
+The hint names `docs/guide.md` and the 0.2.0 migration recipe.
 
 `init` refuses that directory.
 
@@ -157,6 +159,12 @@ A value that starts with `--` needs `--value=--TEXT`.
 
 `--value-file -` reads the value from stdin.
 
+`--value-file` keeps a trailing newline when the file or stdin ends with a newline.
+
+`--value TEXT` does not add a newline.
+
+To store text without a trailing newline, write the file without that newline, or pass `--value TEXT`.
+
 `--format text` is not line-parseable when a value contains a newline.
 
 JSON is the parseable form.
@@ -215,7 +223,7 @@ The exit code is 5.
 
 ```
 flygraph node create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]
-flygraph node set-kind NODE --kind KIND [--value TEXT] [--value-file PATH]
+flygraph node set-kind NODE --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]
 flygraph node unset-kind NODE --kind KIND
 flygraph node retire NODE
 flygraph node get NODE
@@ -256,7 +264,25 @@ The exit code is 5.
 
 `node get --key KEY` returns the live node with that key.
 
+A missing key returns exit code 3.
+
+The error object writes `"kind":"key"` and the requested key.
+
+The error object does not write `"id":0`.
+
+A retired key returns exit code 3.
+
+The error object writes the key, the retired node id, and `"actualType":"retiredNode"`.
+
 A retired node is not found.
+
+`--key` is valid on `node create`, `node get`, and `node list`.
+
+If `--key` is present on `node set-kind`, `node unset-kind`, `node retire`, `node history`, `edge record`, or `claim acquire`, the exit code is 2.
+
+The code is `unexpectedFlag`.
+
+The error object writes `validFlags`.
 
 `node list` returns live nodes in node-id order.
 
@@ -285,6 +311,14 @@ A live node may have zero kinds after `unset-kind`.
 `node ready` and `node unclaimed` return live nodes that have no active claim.
 
 Bare `node ready` inspects every active edge kind.
+
+This rule differs from version 0.2.0 and from version 1.x.
+
+In those versions, bare `node ready` did not inspect edges.
+
+Pass `--depends-on KIND` to treat only that edge kind as a blocker.
+
+An empty `--depends-on` uses every active edge kind.
 
 `--depends-on KIND` on `node ready` treats an edge of that kind as a blocker.
 
@@ -321,6 +355,12 @@ The JSON object then appends `"unknownKinds"` with the sorted unique unknown nam
 The program omits `unknownKinds` when every filter kind is known.
 
 `--format text` stdout stays unchanged.
+
+When `--format text` is active and `unknownKinds` is not empty, the program writes a warning on stderr.
+
+The warning lists the unknown kinds and names `--strict`.
+
+The exit code stays 0.
 
 `--strict` on those commands fails when `unknownKinds` is not empty.
 
@@ -494,6 +534,39 @@ Each object needs `"op"` and the fields of that op.
 
 `batch` ignores `id`, `time`, and `payload`.
 
+Batch ops take integer ids only.
+
+A `node create` with `N` kinds is `N` ops and uses `N` ids.
+
+| CLI command | `op` | Fields |
+|---|---|---|
+| `vocab add` | `addKind` | `kind` |
+| `vocab retire` | `retireKind` | `kind` |
+| `node create` | `createNode` | `key`, `kind`, `value` |
+| `node set-kind` | `setNodeKind` | `node`, `kind`, `value` |
+| `node unset-kind` | `unsetNodeKind` | `node`, `kind` |
+| `node retire` | `retireNode` | `node` |
+| `edge record` | `createEdge` | `src`, `dst`, `kind` |
+| `edge label` | `labelEdge` | `edge`, `kind` |
+| `edge retire` | `retireEdge` | `edge` |
+| `claim acquire` | `acquireClaim` | `node`, `holder`, `expiresAt` |
+| `claim transfer` | `transferClaim` | `claim`, `holder`, `expiresAt` |
+| `claim retire` | `retireClaim` | `claim` |
+
+`key` and `value` on `createNode` may be `null` or absent.
+
+`value` on `setNodeKind` may be `null` or absent.
+
+If a batch op is rejected, the error object writes `opIndex`.
+
+`opIndex` is the zero-based index of the rejected op.
+
+If a batch parse fails, the error object writes `opIndex`, `field`, and `reason`.
+
+`reason` is `unknownOp`, `unknownField`, `missingField`, `badType`, `json`, or `empty`.
+
+If `reason` is `unknownOp`, the error object writes `validOps`.
+
 `batch` writes one frame.
 
 If any op is rejected, the store stays unchanged.
@@ -589,9 +662,17 @@ An error object has this form:
 
 `category` is `invalidInput`, `notFound`, `conflict`, `invariant`, or `storage`.
 
-On exit code 3, a `notFound` object writes `code` as `notFound`.
+On exit code 3, an id lookup writes `code` as `notFound`.
+
+A write reject with category `notFound` can write another `code`.
+
+Those codes include `nodeUnknown`, `endpointUnknown`, `claimUnknown`, and `claimNodeUnknown`.
+
+Match on `category` or `exit`.
 
 An id lookup writes `kind` as the expected entity type.
+
+A key lookup writes `kind` as `key` and writes the requested `key`.
 
 `kind` is `store`, `node`, `edge`, `claim`, or `event`.
 
@@ -720,6 +801,8 @@ The exit code is 6.
 
 The error object includes a hint.
 
+The hint states that version 2 cannot read a version 1 log.
+
 A 0.x store uses `flygraph.db`.
 
 Version 2 does not read `flygraph.db`.
@@ -732,13 +815,46 @@ Export a version 1 store with the version 1 program, then write the data into a 
 
 `batch` can import those ops.
 
+## Migration from version 0.2.0
+
+Version 2 does not convert a 0.2.0 `flygraph.db` store.
+
+Keep the 0.2.0 program.
+
+Run `event list` with the 0.2.0 program.
+
+Each 0.2.0 event maps to one version 2 batch op.
+
+| 0.2.0 event | Version 2 batch op |
+|---|---|
+| vocab add | `addKind` |
+| first node event for a node id | `createNode` with `key` equal to the old node id |
+| later node event with a kind and value | `setNodeKind` |
+| node kind `flygraph:retired` | `retireNode` |
+| edge | `createEdge` |
+| edge kind `flygraph:retired` | `retireEdge` |
+| claim `flygraph:lease` | `acquireClaim` with `expiresAt` equal to the old time times 1000 |
+| claim `flygraph:retired` | `retireClaim` |
+
+Skip a second record of a live edge id.
+
+A second live record is `edgeExists`.
+
+Write one batch per original `recorded_at`.
+
+Pass `--now` equal to `recorded_at` times 1000.
+
+Create a new empty version 2 store.
+
+Send each batch on stdin to `flygraph batch`.
+
 ## Agent pattern
 
 1. Run `flygraph init`.
 2. Add each kind with `vocab add`.
 3. Create nodes with `node create`. Pass `--key` when a stable caller key is needed. Repeat `--kind` for more than one kind.
 4. Record relations with `edge record`.
-5. Read work with `node ready`. Empty `--depends-on` uses every edge kind. Pass `--done-kind` when a live finished node must unblock dependants. Use `--strict` to fail on an unknown filter kind.
+5. Read work with `node ready`. Empty `--depends-on` uses every edge kind. This rule differs from version 0.2.0 and from version 1.x. Pass `--depends-on KIND` to treat only that edge kind as a blocker. Pass `--done-kind` when a live finished node must unblock dependants. Use `--strict` to fail on an unknown filter kind.
 6. Acquire a claim with `claim acquire`. Pass `--expires-at` or `--ttl-ms`.
 7. Change one node kind with `node set-kind`. Remove one kind with `node unset-kind`.
 8. Read the claim id with `claim list`.

@@ -1,10 +1,10 @@
 use crate::clock::{Clock, SystemClock};
 use crate::error::{CoreError, map_store};
 use crate::observe::{
-    EdgeView, EntityType, NodeView, Observation, active_claims, active_edges, active_nodes, as_of,
-    claim_of, claims_filtered, edge_view, edges_filtered, entity_type, event_of, kinds_of,
-    list_edges, list_nodes, node_by_key, node_view, nodes_by_value, nodes_filtered, observe, ready,
-    ready_filtered, unclaimed_filtered, unknown_kinds,
+    EdgeView, EntityType, KeyLookup, NodeView, Observation, active_claims, active_edges,
+    active_nodes, as_of, claim_of, claims_filtered, edge_view, edges_filtered, entity_type,
+    event_of, key_lookup, kinds_of, list_edges, list_nodes, node_by_key, node_view, nodes_by_value,
+    nodes_filtered, observe, ready, ready_filtered, unclaimed_filtered, unknown_kinds,
 };
 use crate::replay::{effective_time, genesis_event, replay, write_event};
 use crate::state::{ClaimRow, Event, State, genesis};
@@ -129,7 +129,13 @@ impl Graph {
     }
 
     pub fn write_at(&mut self, op: Op, now: i64) -> Result<EventId, CoreError> {
-        let ids = self.write_batch_at(std::slice::from_ref(&op), now)?;
+        let ids = match self.write_batch_at(std::slice::from_ref(&op), now) {
+            Ok(ids) => ids,
+            Err(CoreError::BatchRejected { reject, .. }) => {
+                return Err(CoreError::Rejected(reject));
+            }
+            Err(error) => return Err(error),
+        };
         match ids.first() {
             Some(id) => Ok(*id),
             None => Err(CoreError::InvalidInput { code: "write" }),
@@ -151,7 +157,7 @@ impl Graph {
         if ops.is_empty() {
             return Err(CoreError::InvalidInput { code: "batch" });
         }
-        let mut state = match &self.state {
+        let state = match &self.state {
             Some(state) => state.clone(),
             None => {
                 return Err(CoreError::Replay {
@@ -160,16 +166,9 @@ impl Graph {
                 });
             }
         };
-        let mut events = Vec::new();
-        let mut ids = Vec::new();
-        for op in ops {
-            let (event, next) = write_event(&state, now, op).map_err(CoreError::Rejected)?;
-            ids.push(EventId::new(event.seq));
-            events.push(event);
-            state = next;
-        }
+        let (events, ids, next) = apply_batch_ops(&state, now, ops)?;
         self.store.append(&events).map_err(map_store)?;
-        self.state = Some(state);
+        self.state = Some(next);
         Ok(ids)
     }
 
@@ -330,6 +329,13 @@ impl Graph {
             .and_then(|state| node_by_key(state, key))
     }
 
+    pub fn key_lookup(&self, key: &str) -> KeyLookup {
+        match &self.state {
+            Some(state) => key_lookup(state, key),
+            None => KeyLookup::Missing,
+        }
+    }
+
     pub fn unclaimed_filtered(
         &self,
         ts: i64,
@@ -443,9 +449,27 @@ impl Graph {
     }
 }
 
+fn apply_batch_ops(
+    state: &State,
+    now: i64,
+    ops: &[Op],
+) -> Result<(Vec<LogEvent>, Vec<EventId>, State), CoreError> {
+    let mut current = state.clone();
+    let mut events = Vec::new();
+    let mut ids = Vec::new();
+    for (index, op) in ops.iter().enumerate() {
+        let (event, next) = write_event(&current, now, op)
+            .map_err(|reject| CoreError::BatchRejected { index, reject })?;
+        ids.push(EventId::new(event.seq));
+        events.push(event);
+        current = next;
+    }
+    Ok((events, ids, current))
+}
+
 pub fn reject_of(error: &CoreError) -> Option<Reject> {
     match error {
-        CoreError::Rejected(reject) => Some(*reject),
+        CoreError::Rejected(reject) | CoreError::BatchRejected { reject, .. } => Some(*reject),
         CoreError::Replay {
             reason: crate::replay::Reason::Rejected(reject),
             ..

@@ -1231,6 +1231,20 @@ fn failed_write_does_not_commit_state() {
         Err(CoreError::Rejected(Reject::KindExists)) => {}
         other => panic!("expected reject, got {other:?}"),
     }
+    match graph.write_batch(&[
+        Op::AddKind {
+            kind: "m".to_string(),
+        },
+        Op::AddKind {
+            kind: "k".to_string(),
+        },
+    ]) {
+        Err(CoreError::BatchRejected {
+            index: 1,
+            reject: Reject::KindExists,
+        }) => {}
+        other => panic!("expected batch reject, got {other:?}"),
+    }
     assert_eq!(graph.last_id(), before);
     match Graph::try_open_with_clock(dir.path(), FixedClock::new(10)) {
         Err(CoreError::Locked) => {}

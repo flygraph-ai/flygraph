@@ -165,11 +165,32 @@ pub fn node_view(state: &State, node: NodeId) -> Option<NodeView> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyLookup {
+    Missing,
+    Retired(NodeId),
+    Active(NodeId),
+}
+
+pub fn key_lookup(state: &State, key: &str) -> KeyLookup {
+    for row in &state.nodes {
+        if let NodeAction::Create { key: Some(found) } = &row.action
+            && found == key
+        {
+            if node_retired(&state.nodes, row.node) {
+                return KeyLookup::Retired(row.node);
+            }
+            return KeyLookup::Active(row.node);
+        }
+    }
+    KeyLookup::Missing
+}
+
 pub fn node_by_key(state: &State, key: &str) -> Option<NodeView> {
-    state.nodes.iter().find_map(|row| match &row.action {
-        NodeAction::Create { key: Some(found) } if found == key => node_view(state, row.node),
-        _ => None,
-    })
+    match key_lookup(state, key) {
+        KeyLookup::Active(node) => node_view(state, node),
+        KeyLookup::Missing | KeyLookup::Retired(_) => None,
+    }
 }
 
 pub fn active_nodes(state: &State) -> Vec<NodeView> {

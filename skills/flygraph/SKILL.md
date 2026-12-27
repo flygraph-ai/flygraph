@@ -17,32 +17,32 @@ The examples below use `--now 1000` on a fresh store. The integer ids match that
 
 Install the `flygraph` binary from a GitHub Release archive. Open `https://github.com/flygraph-ai/flygraph/releases`. Download the archive for the host and `SHA256SUMS.txt` from the same release.
 
-Use these archive names for release `v2.0.0`:
+Use these archive names for release `v2.0.1`:
 
 | Host | Archive |
 |---|---|
-| Linux x86_64 GNU | `flygraph-v2.0.0-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux aarch64 GNU | `flygraph-v2.0.0-aarch64-unknown-linux-gnu.tar.gz` |
-| Linux x86_64 MUSL | `flygraph-v2.0.0-x86_64-unknown-linux-musl.tar.gz` |
-| Linux aarch64 MUSL | `flygraph-v2.0.0-aarch64-unknown-linux-musl.tar.gz` |
-| macOS x86_64 | `flygraph-v2.0.0-x86_64-apple-darwin.tar.gz` |
-| macOS aarch64 | `flygraph-v2.0.0-aarch64-apple-darwin.tar.gz` |
-| Windows x86_64 | `flygraph-v2.0.0-x86_64-pc-windows-msvc.zip` |
-| Windows aarch64 | `flygraph-v2.0.0-aarch64-pc-windows-msvc.zip` |
+| Linux x86_64 GNU | `flygraph-v2.0.1-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux aarch64 GNU | `flygraph-v2.0.1-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux x86_64 MUSL | `flygraph-v2.0.1-x86_64-unknown-linux-musl.tar.gz` |
+| Linux aarch64 MUSL | `flygraph-v2.0.1-aarch64-unknown-linux-musl.tar.gz` |
+| macOS x86_64 | `flygraph-v2.0.1-x86_64-apple-darwin.tar.gz` |
+| macOS aarch64 | `flygraph-v2.0.1-aarch64-apple-darwin.tar.gz` |
+| Windows x86_64 | `flygraph-v2.0.1-x86_64-pc-windows-msvc.zip` |
+| Windows aarch64 | `flygraph-v2.0.1-aarch64-pc-windows-msvc.zip` |
 
 Put the archive and `SHA256SUMS.txt` in one directory. Verify the archive checksum before extract.
 
 On Linux, run:
 
 ```
-grep '  flygraph-v2.0.0-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
+grep '  flygraph-v2.0.1-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
 sha256sum -c SHA256SUMS.local.txt
 ```
 
 On macOS, run:
 
 ```
-grep '  flygraph-v2.0.0-aarch64-apple-darwin.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
+grep '  flygraph-v2.0.1-aarch64-apple-darwin.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
 shasum -a 256 -c SHA256SUMS.local.txt
 ```
 
@@ -51,12 +51,12 @@ On Windows, run the matching `sha256sum -c` command in a shell that provides `sh
 Extract a verified `.tar.gz` archive:
 
 ```
-tar -xzf flygraph-v2.0.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf flygraph-v2.0.1-x86_64-unknown-linux-gnu.tar.gz
 ```
 
-The unpacked program path is `./flygraph-v2.0.0-x86_64-unknown-linux-gnu/flygraph`.
+The unpacked program path is `./flygraph-v2.0.1-x86_64-unknown-linux-gnu/flygraph`.
 
-Extract a verified `.zip` archive with the host unzip tool. The unpacked Windows program path is `.\flygraph-v2.0.0-x86_64-pc-windows-msvc\flygraph.exe`. The archive holds the `flygraph` executable, `LICENSE`, and `README.md`. Put the executable on `PATH`.
+Extract a verified `.zip` archive with the host unzip tool. The unpacked Windows program path is `.\flygraph-v2.0.1-x86_64-pc-windows-msvc\flygraph.exe`. The archive holds the `flygraph` executable, `LICENSE`, and `README.md`. Put the executable on `PATH`.
 
 Confirm the program version:
 
@@ -67,7 +67,7 @@ flygraph --version
 The program writes:
 
 ```
-{"ok":true,"name":"flygraph","version":"2.0.0"}
+{"ok":true,"name":"flygraph","version":"2.0.1"}
 ```
 
 Work in the project directory. Keep the store on a local disk. The default store directory is `.flygraph` in the current working directory.
@@ -98,7 +98,9 @@ flygraph --dir ./store --now 1000 init
 
 Stay inside the project directory. Use a relative `--dir` path or `$CWD/.flygraph/`. The later examples use the default `$CWD/.flygraph/` store.
 
-Version 2 does not open a version 1 log. The error code is `badVersion`. Version 2 does not open a 0.x `flygraph.db` store. `status` then returns `notFound` with a legacy hint. `init` refuses that directory with `legacyStore`. `--version` writes JSON.
+Version 2 does not open a version 1 log. The error code is `badVersion`. The hint states that version 2 cannot read a version 1 log. Version 2 does not open a 0.x `flygraph.db` store. `status` then returns `notFound` with a legacy hint that names `docs/guide.md`. `init` refuses that directory with `legacyStore`. `--version` writes JSON.
+
+To migrate a 0.2.0 store, keep the 0.2.0 program and run `event list`. Map each event to one version 2 batch op. Use the old node id as `key` on the first `createNode`. Multiply each `recorded_at` by 1000 and pass that value as `--now`. Send one batch per original `recorded_at`. Read the full recipe in `docs/guide.md`.
 
 ## Vocabulary
 
@@ -147,7 +149,7 @@ flygraph --now 1000 node create --key q1 --kind task --kind answered --value wri
 
 `--kind KIND=VALUE` sets that kind value. Repeat `--kind` to write more than one kind. A live node may later hold zero kinds after `unset-kind`.
 
-A value that starts with `--` needs `--value=--TEXT`. For a large or multiline value, use `--value-file PATH` or `--value-file -`.
+A value that starts with `--` needs `--value=--TEXT`. For a large or multiline value, use `--value-file PATH` or `--value-file -`. `--value-file` keeps a trailing newline. `--value TEXT` does not add a newline. To store text without a trailing newline, omit that newline from the file or pass `--value TEXT`.
 
 ## Graph rule
 
@@ -188,6 +190,10 @@ flygraph --now 1000 node get --key q1
 
 The program writes `node`, `key`, and `kinds`. Each kinds item has `kind` and `value`.
 
+A missing `--key` returns exit code 3. The error object writes `"kind":"key"` and the requested key. The error object does not write `"id":0`. A retired key returns the key, the retired node id, and `"actualType":"retiredNode"`.
+
+`--key` is valid on `node create`, `node get`, and `node list`. `--key` on `node set-kind`, `node unset-kind`, `node retire`, `node history`, `edge record`, or `claim acquire` returns `unexpectedFlag`.
+
 List live nodes:
 
 ```
@@ -204,11 +210,12 @@ flygraph --now 1000 node list --value write-spec --value-kind task
 
 `--limit N` keeps the first `N` matches. `--tail N` keeps the last `N` matches. Both keep ascending node-id order. JSON then includes `total` and `truncated`. `--ids-only` writes `ids` in place of `nodes`. `--format text --ids-only` writes one node id per line.
 
-`node set-kind` writes one kind. It does not remove other kinds. Pass `--value` to set that kind value:
+`node set-kind` writes one kind. It does not remove other kinds. Pass `--kind KIND[=VALUE]` or `--value` to set that kind value:
 
 ```
 flygraph --now 1000 node set-kind 8 --kind task --value write-spec-v2
 flygraph --now 1000 node set-kind 8 --kind answered
+flygraph --now 1000 node set-kind 8 --kind task=write-spec-v2
 ```
 
 `node unset-kind` removes one kind:
@@ -261,7 +268,7 @@ flygraph --now 1000 edge history EDGE
 
 ## Ready work
 
-`node ready` returns live nodes that have no active claim. Bare `node ready` treats every active edge kind as a blocker. `--depends-on KIND` treats an edge of that kind as a blocker. The `src` node depends on the `dst` node. An active edge blocks `src` when `--depends-on` is empty or contains that edge kind, `dst` is live, and `dst` has no `--done-kind`.
+`node ready` returns live nodes that have no active claim. Bare `node ready` treats every active edge kind as a blocker. This rule differs from version 0.2.0 and from version 1.x. In those versions, bare `node ready` did not inspect edges. Pass `--depends-on KIND` to treat only that edge kind as a blocker. The `src` node depends on the `dst` node. An active edge blocks `src` when `--depends-on` is empty or contains that edge kind, `dst` is live, and `dst` has no `--done-kind`.
 
 `--done-kind answered` lets a live node with kind `answered` unblock dependants. The finished node stays readable with `node get`.
 
@@ -273,7 +280,7 @@ flygraph --now 1000 node ready --all-of task --exclude-kind person
 
 Repeat `--depends-on`, `--done-kind`, `--all-of`, `--kind`, or `--exclude-kind` to name more than one kind. `--kind` keeps ready nodes of that kind. `--exclude-kind` drops ready nodes of that kind. `--exclude-kind` wins over `--kind`.
 
-A filter kind is known when the vocabulary registered that name. A retired kind stays known. A never-registered kind is unknown. By default an unknown filter kind keeps exit code 0. JSON then appends `unknownKinds`. `--format text` stdout stays unchanged. `--strict` fails with exit code 3 and code `notFound` when `unknownKinds` is not empty.
+A filter kind is known when the vocabulary registered that name. A retired kind stays known. A never-registered kind is unknown. By default an unknown filter kind keeps exit code 0. JSON then appends `unknownKinds`. `--format text` stdout stays unchanged. When `--format text` is active and `unknownKinds` is not empty, the program writes a warning on stderr. The warning lists the unknown kinds and names `--strict`. `--strict` fails with exit code 3 and code `notFound` when `unknownKinds` is not empty.
 
 `node unclaimed` returns live nodes that have no active claim. `node unclaimed` does not inspect edges. `node unclaimed` accepts `--all-of`, `--kind`, `--exclude-kind`, `--limit`, `--tail`, `--ids-only`, and `--strict`.
 
@@ -319,7 +326,24 @@ Write many ops as one frame:
 flygraph --now 1000 batch
 ```
 
-Send a JSON array or one JSON object per line on stdin. Each object needs `"op"` and the fields of that op. `batch` rejects an unknown field. `batch` decodes a UTF-16 surrogate-pair escape.
+Send a JSON array or one JSON object per line on stdin. Each object needs `"op"` and the fields of that op. `batch` rejects an unknown field. `batch` decodes a UTF-16 surrogate-pair escape. Batch ops take integer ids only. A `node create` with `N` kinds is `N` ops and uses `N` ids.
+
+| CLI command | `op` | Fields |
+|---|---|---|
+| `vocab add` | `addKind` | `kind` |
+| `vocab retire` | `retireKind` | `kind` |
+| `node create` | `createNode` | `key`, `kind`, `value` |
+| `node set-kind` | `setNodeKind` | `node`, `kind`, `value` |
+| `node unset-kind` | `unsetNodeKind` | `node`, `kind` |
+| `node retire` | `retireNode` | `node` |
+| `edge record` | `createEdge` | `src`, `dst`, `kind` |
+| `edge label` | `labelEdge` | `edge`, `kind` |
+| `edge retire` | `retireEdge` | `edge` |
+| `claim acquire` | `acquireClaim` | `node`, `holder`, `expiresAt` |
+| `claim transfer` | `transferClaim` | `claim`, `holder`, `expiresAt` |
+| `claim retire` | `retireClaim` | `claim` |
+
+If a batch op is rejected, the error object writes `opIndex`. If a batch parse fails, the error object writes `opIndex`, `field`, and `reason`. `reason` is `unknownOp`, `unknownField`, `missingField`, `badType`, `json`, or `empty`. If `reason` is `unknownOp`, the error object writes `validOps`.
 
 Use `--as-of ID` to read the state after event `ID`:
 
@@ -353,14 +377,14 @@ flygraph help --format text
 |---|---|
 | 0 | The command succeeds. |
 | 2 | The command line is not valid. Codes include `unexpectedArg`, `unexpectedFlag`, and `legacyStore`. |
-| 3 | The store or the id is not found. The error `code` is `notFound`. `--strict` also uses this code when a filter kind is unknown. |
+| 3 | The store or the id is not found. An id lookup writes `code` as `notFound`. A write reject can write `nodeUnknown`, `endpointUnknown`, `claimUnknown`, or `claimNodeUnknown`. Match on `category` or `exit`. `--strict` also uses this code when a filter kind is unknown. |
 | 4 | A conflict occurs. Codes include `locked`, `nodeHeld`, `claimExpired`, `keyExists`, and `edgeExists`. |
 | 5 | An invariant fails. Codes include `emptyKind`, `emptyKey`, `keyWasRetired`, `kindInactive`, and `nodeKindNotPresent`. |
 | 6 | A storage fault occurs. Codes include `badVersion`. |
 
 ## Typed id diagnostics
 
-On exit code 3, the error `code` is `notFound`. An id lookup writes `kind` as the expected entity type. `kind` is `store`, `node`, `edge`, `claim`, or `event`. `kind` is not a user vocabulary kind such as `person` or `task`. A `--strict` unknown-kind failure writes `unknownKinds` and omits `kind`.
+On exit code 3, an id lookup writes `code` as `notFound`. A write reject with category `notFound` can write another `code`. Match on `category` or `exit`. An id lookup writes `kind` as the expected entity type. `kind` is `store`, `node`, `edge`, `claim`, or `event`. A key lookup writes `kind` as `key`. `kind` is not a user vocabulary kind such as `person` or `task`. A `--strict` unknown-kind failure writes `unknownKinds` and omits `kind`.
 
 If an id lookup or write fails for a minted id, the error object writes `actualType` beside `kind`. `actualType` is `genesis`, `vocab`, `retiredVocab`, `node`, `retiredNode`, `edge`, `retiredEdge`, `claim`, `retiredClaim`, or `event`.
 
@@ -386,7 +410,7 @@ Read the live claim id from `claim list`. Retire that claim id. Mark the node fi
 2. Add each kind with `vocab add`.
 3. Create nodes with `node create`. Pass `--key` for a stable caller key. Repeat `--kind` for more than one kind.
 4. Record a typed edge at once when a node refers to another node. Keep related ids on that edge.
-5. Read work with `node ready --depends-on KIND`. Pass `--done-kind KIND` when a live finished node must unblock dependants. Pass `--strict` to fail on an unknown filter kind.
+5. Read work with `node ready --depends-on KIND`. Bare `node ready` treats every active edge kind as a blocker. Pass `--done-kind KIND` when a live finished node must unblock dependants. Pass `--strict` to fail on an unknown filter kind.
 6. Acquire a claim with `claim acquire NODE HOLDER` and exactly one of `--expires-at MS` or `--ttl-ms MS`. Pass `--wait MS` when another writer may hold the lock.
 7. Change one node kind with `node set-kind`. Remove one kind with `node unset-kind`.
 8. Read the claim id with `claim list --node NODE`.

@@ -211,7 +211,7 @@ fn assert_record_eq(bytes: &[u8]) {
             assert_eq!(encoded(&record), bytes);
             assert_eq!(oracle::encode_record(&oracle_record), bytes);
         }
-        (Err(_), None) => {}
+        (Err(error), None) => assert_codec_variant(error),
         _ => panic!("record mismatch"),
     }
 }
@@ -363,7 +363,8 @@ fn header_single_byte_flips_match_oracle() {
     while offset < HEADER_LEN {
         let damaged = flip(&golden, offset);
         match decode_header(&damaged) {
-            Err(HeaderError::CorruptHeader) | Err(HeaderError::BadVersion) => {}
+            Err(HeaderError::CorruptHeader) => {}
+            Err(HeaderError::BadVersion) => {}
             Ok(_) => panic!("flip accepted"),
         }
         assert_header_eq(&damaged);
@@ -406,6 +407,18 @@ fn payload_goldens_match_oracle() {
             Err(_) => panic!("decode"),
         }
         i += 1;
+    }
+}
+
+fn assert_codec_variant(error: CodecError) {
+    match error {
+        CodecError::TooLarge
+        | CodecError::Empty
+        | CodecError::InvalidTag
+        | CodecError::Truncated
+        | CodecError::InvalidUtf8
+        | CodecError::InvalidOption
+        | CodecError::TrailingBytes => {}
     }
 }
 
@@ -632,4 +645,80 @@ fn error_types_display() {
     let _: &dyn std::error::Error = &HeaderError::CorruptHeader;
     let _: &dyn std::error::Error = &Damage::BadBody;
     let _: &dyn std::error::Error = &CodecError::InvalidUtf8;
+}
+
+#[test]
+fn header_magic_and_legacy_bytes_are_pinned() {
+    assert_eq!(
+        flygraph_spec::MAGIC,
+        [0x46, 0x4C, 0x59, 0x47, 0x52, 0x41, 0x50, 0x48]
+    );
+    assert_eq!(
+        LEGACY_MAGIC,
+        [0x46, 0x4C, 0x59, 0x47, 0x5F, 0x4C, 0x4F, 0x47]
+    );
+    let golden = encode_header(log_header());
+    let mut offset = 0;
+    while offset < 8 {
+        let damaged = flip(&golden, offset);
+        assert_eq!(decode_header(&damaged), Err(HeaderError::CorruptHeader));
+        assert_header_eq(&damaged);
+        offset += 1;
+    }
+}
+
+#[test]
+fn header_first_seq_zero_and_bad_version_precede_checksum() {
+    let zero = encode_header(Header { first_seq: 0 });
+    assert_eq!(decode_header(&zero), Err(HeaderError::CorruptHeader));
+    let mut bad_version = encode_header_version(2, log_header()).to_vec();
+    bad_version[31] ^= 0xFF;
+    assert_eq!(decode_header(&bad_version), Err(HeaderError::BadVersion));
+    assert_eq!(
+        oracle::decode_header(&bad_version),
+        Err(OracleHeaderError::BadVersion)
+    );
+}
+
+#[test]
+fn truncated_and_invalid_utf8_payloads_name_codec_errors() {
+    refuse(&hex("11"), CodecError::Truncated);
+    refuse(&hex("1101000000"), CodecError::Truncated);
+    refuse(&hex("1101000000ff"), CodecError::InvalidUtf8);
+    refuse(&hex("1102000000c080"), CodecError::InvalidUtf8);
+    refuse(&hex("1103000000eda080"), CodecError::InvalidUtf8);
+    refuse(&hex("1102000000e282"), CodecError::InvalidUtf8);
+    let mut huge_len = vec![0x11];
+    huge_len.extend_from_slice(&u32::MAX.to_le_bytes());
+    huge_len.push(b'k');
+    refuse(&huge_len, CodecError::Truncated);
+}
+
+#[test]
+fn non_ascii_and_embedded_nul_roundtrip() {
+    let records = [
+        Record::Op(Op::AddKind {
+            kind: "日本語😀".to_string(),
+        }),
+        Record::Op(Op::AddKind {
+            kind: "k\0".to_string(),
+        }),
+        Record::Op(Op::CreateNode {
+            kind: "café".to_string(),
+            value: Some("naïve".to_string()),
+        }),
+        Record::Op(Op::TransferClaim {
+            old: ClaimId::new(7),
+            holder: String::new(),
+            expires_at: 20,
+        }),
+    ];
+    for record in records {
+        let bytes = encoded(&record);
+        assert_record_eq(&bytes);
+        match decode_record(&bytes) {
+            Ok(decoded) => assert_eq!(decoded, record),
+            Err(_) => panic!("decode"),
+        }
+    }
 }

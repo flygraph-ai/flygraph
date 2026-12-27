@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use flygraph_spec::LogEvent;
 use flygraph_store::{Store, StoreError};
 use std::fs;
@@ -36,6 +37,7 @@ impl Drop for TempDir {
     }
 }
 
+#[cfg(unix)]
 fn genesis() -> LogEvent {
     LogEvent {
         seq: 1,
@@ -44,6 +46,7 @@ fn genesis() -> LogEvent {
     }
 }
 
+#[cfg(unix)]
 fn add_kind() -> LogEvent {
     LogEvent {
         seq: 2,
@@ -52,6 +55,7 @@ fn add_kind() -> LogEvent {
     }
 }
 
+#[cfg(unix)]
 fn event(seq: u64, payload: &[u8]) -> LogEvent {
     LogEvent {
         seq,
@@ -60,6 +64,7 @@ fn event(seq: u64, payload: &[u8]) -> LogEvent {
     }
 }
 
+#[cfg(unix)]
 fn open_store(dir: &Path) -> Store {
     match Store::open(dir) {
         Ok(store) => store,
@@ -67,6 +72,7 @@ fn open_store(dir: &Path) -> Store {
     }
 }
 
+#[cfg(unix)]
 fn append(store: &mut Store, events: &[LogEvent]) {
     if let Err(error) = store.append(events) {
         panic!("append {error:?}");

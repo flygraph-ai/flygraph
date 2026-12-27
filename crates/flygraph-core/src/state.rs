@@ -171,8 +171,8 @@ pub fn node_held(state: &State, node: NodeId, ts: i64) -> bool {
     state.graph.claims.iter().any(|row| {
         row.node == node
             && row.status == ClaimStatus::Leased
-            && !claim_retired(&state.graph.claims, row.claim)
             && ts < row.expires_at
+            && !claim_retired(&state.graph.claims, row.claim)
     })
 }
 

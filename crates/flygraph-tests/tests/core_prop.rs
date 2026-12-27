@@ -203,13 +203,35 @@ fn assert_claims(state: &State, oracle_state: &OracleStore, ts: i64) {
     }
 }
 
-fn assert_ready(state: &State, ts: i64) {
-    let nodes = flygraph_core::active_nodes(state);
-    let claims = flygraph_core::active_claims(state, ts);
+fn oracle_ready(oracle_state: &OracleStore, ts: i64) -> Vec<oracle::NodeView> {
+    let held: Vec<u64> = oracle::active_claims(oracle_state, ts)
+        .into_iter()
+        .map(|claim| claim.node)
+        .collect();
+    oracle::active_nodes(oracle_state)
+        .into_iter()
+        .filter(|node| !held.contains(&node.node))
+        .collect()
+}
+
+fn assert_ready(state: &State, oracle_state: &OracleStore, ts: i64) {
     let ready = flygraph_core::ready(state, ts);
-    for view in &ready {
-        assert!(nodes.iter().any(|node| node.node == view.node));
-        assert!(!claims.iter().any(|claim| claim.node == view.node));
+    let expected = oracle_ready(oracle_state, ts);
+    prop_assert_eq_nodes(&ready, &expected);
+}
+
+fn assert_observe(state: &State, oracle_state: &OracleStore, ts: i64) {
+    let observation = flygraph_core::observe(state, ts);
+    assert_eq!(observation.kinds, oracle::kinds_of(oracle_state));
+    prop_assert_eq_nodes(&observation.nodes, &oracle::active_nodes(oracle_state));
+    prop_assert_eq_edges(&observation.edges, &oracle::active_edges(oracle_state));
+    let oracle_claims = oracle::active_claims(oracle_state, ts);
+    assert_eq!(observation.claims.len(), oracle_claims.len());
+    for (got, want) in observation.claims.iter().zip(oracle_claims.iter()) {
+        assert_eq!(got.claim.get(), want.claim);
+        assert_eq!(got.node.get(), want.node);
+        assert_eq!(got.holder, want.holder);
+        assert_eq!(got.expires_at, want.expires_at);
     }
 }
 
@@ -226,7 +248,12 @@ fn assert_observers(state: &State, oracle_state: &OracleStore, ts: i64) {
     let oracle_edges = oracle::active_edges(oracle_state);
     prop_assert_eq_edges(&edges, &oracle_edges);
     assert_claims(state, oracle_state, ts);
-    assert_ready(state, ts);
+    assert_ready(state, oracle_state, ts);
+    assert_observe(state, oracle_state, ts);
+}
+
+fn observe_times(last: i64) -> [i64; 4] {
+    [last.saturating_sub(1), last, last + 1, last + 25]
 }
 
 fn prop_assert_eq_nodes(got: &[flygraph_core::NodeView], want: &[oracle::NodeView]) {
@@ -453,7 +480,14 @@ proptest! {
                 Some(state) => state,
                 None => panic!("state"),
             };
-            assert_observers(state, &oracle_state, oracle_state.last_time());
+            for ts in observe_times(oracle_state.last_time()) {
+                assert_observers(state, &oracle_state, ts);
+                let observed = graph.observe(ts);
+                assert_eq!(observed.kinds, flygraph_core::kinds_of(state));
+                assert_eq!(observed.nodes, flygraph_core::active_nodes(state));
+                assert_eq!(observed.edges, flygraph_core::active_edges(state));
+                assert_eq!(observed.claims, flygraph_core::active_claims(state, ts));
+            }
             let mut id = 1;
             while id <= state.last_id() {
                 let slice = match graph.as_of(EventId::new(id)) {
@@ -474,7 +508,23 @@ proptest! {
             Some(state) => state,
             None => panic!("reopened state"),
         };
-        assert_observers(state, &oracle_state, oracle_state.last_time());
+        for ts in observe_times(oracle_state.last_time()) {
+            assert_observers(state, &oracle_state, ts);
+            let observed = reopened.observe(ts);
+            assert_eq!(observed.kinds, flygraph_core::kinds_of(state));
+            assert_eq!(observed.nodes, flygraph_core::active_nodes(state));
+            assert_eq!(observed.edges, flygraph_core::active_edges(state));
+            assert_eq!(observed.claims, flygraph_core::active_claims(state, ts));
+        }
+        let mut id = 1;
+        while id <= state.last_id() {
+            let slice = match reopened.as_of(EventId::new(id)) {
+                Ok(slice) => slice,
+                Err(_) => panic!("reopen as_of"),
+            };
+            assert_eq!(to_oracle_store(&slice), oracle::as_of(&oracle_state, id));
+            id += 1;
+        }
         drop(reopened);
         let log = match fs::read(log_path(dir.path())) {
             Ok(bytes) => bytes,

@@ -1,6 +1,6 @@
 use flygraph_spec::{
-    ClaimId, EdgeId, FrameRead, Header, LogEvent, NodeId, Op, Record, crc32c, decode_header,
-    decode_record, encode_frame, encode_header, encode_record, read_frame,
+    ClaimId, CodecError, EdgeId, FrameRead, Header, HeaderError, LogEvent, NodeId, Op, Record,
+    crc32c, decode_header, decode_record, encode_frame, encode_header, encode_record, read_frame,
 };
 use flygraph_tests::oracle::{
     self, LogEvent as OracleEvent, Op as OracleOp, Record as OracleRecord,
@@ -237,8 +237,14 @@ proptest! {
     fn header_byte_flip_refused(offset in 0usize..32, mask in 1u8..=255) {
         let mut bytes = encode_header(Header { first_seq: 1 }).to_vec();
         bytes[offset] ^= mask;
-        prop_assert!(decode_header(&bytes).is_err());
-        prop_assert!(oracle::decode_header(&bytes).is_err());
+        match decode_header(&bytes) {
+            Err(HeaderError::CorruptHeader) | Err(HeaderError::BadVersion) => {}
+            Ok(_) => prop_assert!(false),
+        }
+        match oracle::decode_header(&bytes) {
+            Err(oracle::HeaderError::CorruptHeader) | Err(oracle::HeaderError::BadVersion) => {}
+            Ok(_) => prop_assert!(false),
+        }
     }
 
     #[test]
@@ -259,7 +265,7 @@ proptest! {
     fn record_trailing_bytes_refused(record in arb_record(), extra in prop::collection::vec(any::<u8>(), 1..8)) {
         let mut bytes = encoded(&record);
         bytes.extend_from_slice(&extra);
-        prop_assert!(decode_record(&bytes).is_err());
+        prop_assert_eq!(decode_record(&bytes), Err(CodecError::TrailingBytes));
         prop_assert!(oracle::decode_record(&bytes).is_none());
     }
 
@@ -269,7 +275,15 @@ proptest! {
             (Ok(record), Some(oracle_record)) => {
                 prop_assert_eq!(record, from_oracle_record(&oracle_record));
             }
-            (Err(_), None) => {}
+            (Err(error), None) => match error {
+                CodecError::TooLarge
+                | CodecError::Empty
+                | CodecError::InvalidTag
+                | CodecError::Truncated
+                | CodecError::InvalidUtf8
+                | CodecError::InvalidOption
+                | CodecError::TrailingBytes => {}
+            },
             _ => prop_assert!(false),
         }
     }
@@ -280,7 +294,7 @@ proptest! {
         bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.push(b'k');
         bytes.push(tag);
-        prop_assert!(decode_record(&bytes).is_err());
+        prop_assert_eq!(decode_record(&bytes), Err(CodecError::InvalidOption));
         prop_assert!(oracle::decode_record(&bytes).is_none());
     }
 

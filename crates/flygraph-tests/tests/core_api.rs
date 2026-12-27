@@ -741,8 +741,7 @@ fn reject_cases() -> Vec<(Vec<Op>, Op, i64, Reject)> {
     ]
 }
 
-#[test]
-fn ids_exhausted_and_kind_bytes_and_retire_edge_after_endpoint() {
+fn assert_ids_exhausted_matches_oracle() {
     let mut exhausted = genesis(1);
     exhausted.events[0].id = EventId::new(MAX_EVENT_ID);
     assert_eq!(
@@ -755,6 +754,20 @@ fn ids_exhausted_and_kind_bytes_and_retire_edge_after_endpoint() {
         ),
         Some(Reject::IdsExhausted)
     );
+    let oracle_exhausted = OracleStore::with_last(MAX_EVENT_ID, 1);
+    assert_eq!(
+        oracle::check(
+            &oracle_exhausted,
+            2,
+            &OracleOp::AddKind {
+                kind: "k".to_string()
+            }
+        ),
+        Some(OracleReject::IdsExhausted)
+    );
+}
+
+fn assert_kind_bytes_are_distinct() {
     let mut state = genesis(1);
     state = match step(
         &state,
@@ -776,6 +789,9 @@ fn ids_exhausted_and_kind_bytes_and_retire_edge_after_endpoint() {
         ),
         None
     );
+}
+
+fn retire_edge_after_endpoint_state() -> State {
     let setup = [
         Op::AddKind {
             kind: "person".to_string(),
@@ -807,6 +823,14 @@ fn ids_exhausted_and_kind_bytes_and_retire_edge_after_endpoint() {
             Err(_) => panic!("setup retire edge"),
         };
     }
+    live
+}
+
+#[test]
+fn ids_exhausted_and_kind_bytes_and_retire_edge_after_endpoint() {
+    assert_ids_exhausted_matches_oracle();
+    assert_kind_bytes_are_distinct();
+    let mut live = retire_edge_after_endpoint_state();
     assert_eq!(
         check(
             &live,
@@ -814,6 +838,14 @@ fn ids_exhausted_and_kind_bytes_and_retire_edge_after_endpoint() {
             &Op::RetireEdge {
                 edge: EdgeId::new(6)
             }
+        ),
+        None
+    );
+    assert_eq!(
+        oracle::check(
+            &to_oracle_store(&live),
+            3,
+            &OracleOp::RetireEdge { edge: 6 }
         ),
         None
     );
@@ -830,8 +862,7 @@ fn ids_exhausted_and_kind_bytes_and_retire_edge_after_endpoint() {
     assert!(flygraph_core::active_edges(&live).is_empty());
 }
 
-#[test]
-fn claim_expiry_boundary_and_ready() {
+fn claim_expiry_state() -> State {
     let mut state = genesis(1);
     for op in [
         Op::AddKind {
@@ -852,16 +883,37 @@ fn claim_expiry_boundary_and_ready() {
             Err(_) => panic!("claim setup"),
         };
     }
+    state
+}
+
+#[test]
+fn claim_expiry_boundary_and_ready() {
+    let state = claim_expiry_state();
     assert_eq!(flygraph_core::active_claims(&state, 9).len(), 1);
     assert!(flygraph_core::active_claims(&state, 10).is_empty());
     assert!(flygraph_core::ready(&state, 9).is_empty());
     assert_eq!(flygraph_core::ready(&state, 10).len(), 1);
+    let oracle_state = to_oracle_store(&state);
+    assert_eq!(oracle::active_claims(&oracle_state, 9).len(), 1);
+    assert!(oracle::active_claims(&oracle_state, 10).is_empty());
     assert_eq!(
         check(
             &state,
             10,
             &Op::AcquireClaim {
                 node: NodeId::new(3),
+                holder: "n".to_string(),
+                expires_at: 20,
+            }
+        ),
+        None
+    );
+    assert_eq!(
+        oracle::check(
+            &oracle_state,
+            10,
+            &OracleOp::AcquireClaim {
+                node: 3,
                 holder: "n".to_string(),
                 expires_at: 20,
             }
@@ -1039,6 +1091,10 @@ fn failed_write_does_not_commit_state() {
         Err(error) => panic!("expected locked, got {error}"),
         Ok(_) => panic!("expected locked"),
     }
+    drop(graph);
+    let reopened = open_graph(dir.path());
+    assert_eq!(reopened.last_id(), before);
+    assert_eq!(reopened.kinds_of(), vec!["k".to_string()]);
 }
 
 #[test]
@@ -1065,7 +1121,9 @@ fn shared_open_is_read_only_and_clock_effective_time() {
             },
             20,
         ) {
-            Err(CoreError::ReadOnly) => {}
+            Err(CoreError::ReadOnly) => {
+                assert_eq!(CoreError::ReadOnly.to_string(), "readOnly");
+            }
             other => panic!("expected readonly, got {other:?}"),
         }
         assert_eq!(graph.kinds_of(), vec!["k".to_string()]);
@@ -1108,14 +1166,86 @@ fn assert_reject_and_replay() {
 fn assert_io_error() {
     let io = CoreError::Io { op: "read log" };
     assert_eq!(io.category(), Category::Storage);
+    assert_eq!(io.code(), "io");
     assert_eq!(io.to_string(), "io read log");
     assert!(!io.to_string().contains("os error"));
+    assert!(std::error::Error::source(&io).is_none());
+}
+
+fn assert_display_and_source(error: &CoreError, text: &str, source: Option<&str>) {
+    assert_eq!(error.to_string(), text);
+    match (std::error::Error::source(error), source) {
+        (None, None) => {}
+        (Some(inner), Some(want)) => assert_eq!(inner.to_string(), want),
+        _ => panic!("source {text}"),
+    }
+}
+
+fn assert_error_display_and_source() {
+    assert_display_and_source(
+        &CoreError::InvalidInput { code: "asOf" },
+        "invalidInput asOf",
+        None,
+    );
+    assert_display_and_source(
+        &CoreError::NotFound {
+            kind: "node",
+            id: 7,
+        },
+        "notFound node 7",
+        None,
+    );
+    assert_display_and_source(
+        &CoreError::Rejected(Reject::NodeHeld),
+        "nodeHeld",
+        Some("nodeHeld"),
+    );
+    assert_display_and_source(
+        &CoreError::Replay {
+            expected_seq: 4,
+            reason: Reason::WrongSeq,
+        },
+        "fault 4 wrongSeq",
+        Some("wrongSeq"),
+    );
+    assert_display_and_source(&CoreError::Locked, "locked", None);
+    assert_display_and_source(&CoreError::BadVersion, "badVersion", None);
+    assert_display_and_source(&CoreError::CorruptHeader, "corruptHeader", None);
+    assert_display_and_source(
+        &CoreError::Corrupt {
+            offset: 32,
+            damage: flygraph_core::Damage::BadChecksum,
+        },
+        "badChecksum at 32",
+        Some("badChecksum"),
+    );
+    assert_display_and_source(&CoreError::ReadOnly, "readOnly", None);
+    assert_eq!(CoreError::ReadOnly.code(), "readOnly");
+    assert_display_and_source(&CoreError::Poisoned, "poisoned", None);
+    assert_display_and_source(&CoreError::Torn, "torn", None);
+    assert_display_and_source(
+        &CoreError::Sequence {
+            expected: 2,
+            actual: 1,
+        },
+        "sequence 1 expected 2",
+        None,
+    );
+    assert_display_and_source(&CoreError::SeqExhausted, "sequence exhausted", None);
+    assert_display_and_source(
+        &CoreError::Frame(flygraph_core::FrameError::Empty),
+        "empty",
+        Some("empty"),
+    );
+    assert_eq!(Category::InvalidInput.to_string(), "invalidInput");
+    assert_eq!(Category::Storage.as_str(), "storage");
 }
 
 fn assert_error_fields() {
     assert_locked_and_missing();
     assert_reject_and_replay();
     assert_io_error();
+    assert_error_display_and_source();
 }
 
 fn assert_reject_category(reject: Reject, category: Category, exit_code: i32) {
@@ -1536,6 +1666,28 @@ fn failed_graph_append_poisons_and_keeps_state() {
 }
 
 #[cfg(unix)]
+fn assert_poisoned_writes(graph: &mut Graph) {
+    match graph.write_at(
+        Op::AddKind {
+            kind: "k".to_string(),
+        },
+        10,
+    ) {
+        Err(CoreError::Poisoned) => {}
+        other => panic!("expected poisoned before reject, got {other:?}"),
+    }
+    match graph.write_at(
+        Op::AddKind {
+            kind: "m".to_string(),
+        },
+        10,
+    ) {
+        Err(CoreError::Poisoned) => {}
+        other => panic!("expected poisoned, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
 fn poison_graph_child() {
     let dir = match std::env::var_os("FLYGRAPH_CORE_POISON_DIR") {
         Some(path) => PathBuf::from(path),
@@ -1562,15 +1714,7 @@ fn poison_graph_child() {
     }
     assert_eq!(graph.last_id(), before_id);
     assert_eq!(graph.kinds_of(), before_kinds);
-    match graph.write_at(
-        Op::AddKind {
-            kind: "m".to_string(),
-        },
-        10,
-    ) {
-        Err(CoreError::Poisoned) => {}
-        other => panic!("expected poisoned, got {other:?}"),
-    }
+    assert_poisoned_writes(&mut graph);
     assert_eq!(graph.last_id(), before_id);
     drop(graph);
     let graph = open_graph(&dir);
@@ -1606,8 +1750,130 @@ fn torn_tail_recovers_then_replays() {
             kind: "m".to_string(),
         }),
     )]);
-    append_log(dir.path(), &extra[..3]);
-    let graph = open_graph(dir.path());
-    assert_eq!(graph.last_id(), 2);
-    assert_eq!(graph.kinds_of(), vec!["k".to_string()]);
+    let mut cut = 1;
+    while cut < extra.len() {
+        let dir = TempDir::new();
+        {
+            let mut graph = open_graph(dir.path());
+            write_op(
+                &mut graph,
+                Op::AddKind {
+                    kind: "k".to_string(),
+                },
+            );
+        }
+        append_log(dir.path(), &extra[..cut]);
+        let graph = open_graph(dir.path());
+        assert_eq!(graph.last_id(), 2);
+        assert_eq!(graph.kinds_of(), vec!["k".to_string()]);
+        cut += 1;
+    }
+}
+
+#[test]
+fn retired_kind_and_label_edge_retired_match_oracle() {
+    let setup = [
+        person_kind(),
+        Op::RetireKind {
+            kind: "person".to_string(),
+        },
+    ];
+    assert_reject(
+        &setup,
+        Op::CreateNode {
+            kind: "person".to_string(),
+            value: None,
+        },
+        2,
+        Reject::KindInactive,
+    );
+    assert_reject(
+        &setup,
+        Op::LabelNode {
+            node: NodeId::new(3),
+            kind: "person".to_string(),
+            value: None,
+        },
+        2,
+        Reject::KindInactive,
+    );
+    let edge_setup = [
+        person_kind(),
+        knows_kind(),
+        person_node(),
+        person_node(),
+        Op::CreateEdge {
+            src: NodeId::new(4),
+            dst: NodeId::new(5),
+            kind: "knows".to_string(),
+        },
+        Op::RetireEdge {
+            edge: EdgeId::new(6),
+        },
+    ];
+    assert_reject(
+        &edge_setup,
+        Op::LabelEdge {
+            edge: EdgeId::new(6),
+            kind: "knows".to_string(),
+        },
+        2,
+        Reject::EdgeRetired,
+    );
+}
+
+fn oracle_ready_len(state: &State, ts: i64) -> usize {
+    let oracle_state = to_oracle_store(state);
+    oracle::active_nodes(&oracle_state)
+        .into_iter()
+        .filter(|node| {
+            !oracle::active_claims(&oracle_state, ts)
+                .iter()
+                .any(|claim| claim.node == node.node)
+        })
+        .count()
+}
+
+#[test]
+fn free_as_of_zero_and_graph_observe() {
+    let state = genesis(10);
+    let slice = as_of(&state, 0);
+    assert!(slice.events.is_empty());
+    assert!(slice.kinds.is_empty());
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    write_op(&mut graph, person_kind());
+    write_op(&mut graph, person_node());
+    write_op(
+        &mut graph,
+        Op::AcquireClaim {
+            node: NodeId::new(3),
+            holder: "h".to_string(),
+            expires_at: 40,
+        },
+    );
+    match graph.as_of(EventId::new(0)) {
+        Err(CoreError::InvalidInput { code: "asOf" }) => {}
+        _ => panic!("as_of zero"),
+    }
+    assert_observed_claim_boundary(&graph);
+}
+
+fn assert_observed_claim_boundary(graph: &Graph) {
+    let observed = graph.observe(10);
+    assert_eq!(observed.kinds, vec!["person".to_string()]);
+    assert_eq!(observed.nodes.len(), 1);
+    assert_eq!(observed.claims.len(), 1);
+    let later = graph.observe(40);
+    assert!(later.claims.is_empty());
+    assert_eq!(graph.ready(10).len(), 0);
+    assert_eq!(graph.ready(40).len(), 1);
+    let state = match graph.state() {
+        Some(state) => state,
+        None => panic!("state"),
+    };
+    assert_eq!(
+        flygraph_core::ready(state, 10).len(),
+        oracle_ready_len(state, 10)
+    );
 }

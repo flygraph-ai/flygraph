@@ -107,6 +107,10 @@ impl Store {
         self.halt
     }
 
+    pub fn poisoned(&self) -> bool {
+        self.poisoned
+    }
+
     pub fn len(&self) -> u64 {
         self.len
     }

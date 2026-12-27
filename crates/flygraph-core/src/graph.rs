@@ -91,6 +91,9 @@ impl Graph {
         if !self.writable {
             return Err(CoreError::ReadOnly);
         }
+        if self.store.poisoned() {
+            return Err(CoreError::Poisoned);
+        }
         let state = match &self.state {
             Some(state) => state,
             None => {

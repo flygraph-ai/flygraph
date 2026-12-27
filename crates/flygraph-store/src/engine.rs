@@ -38,6 +38,7 @@ enum Scan {
 
 impl Store {
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
+        require_dir(dir)?;
         fs::create_dir_all(dir).map_err(|source| StoreError::io("create dir", source))?;
         let lock = lock::open_lock_file(&dir.join(LOCK_NAME))?;
         lock::lock_exclusive(&lock)?;
@@ -45,6 +46,7 @@ impl Store {
     }
 
     pub fn try_open(dir: &Path) -> Result<Self, StoreError> {
+        require_dir(dir)?;
         fs::create_dir_all(dir).map_err(|source| StoreError::io("create dir", source))?;
         let lock = lock::open_lock_file(&dir.join(LOCK_NAME))?;
         lock::try_lock_exclusive(&lock)?;
@@ -52,6 +54,7 @@ impl Store {
     }
 
     pub fn open_shared(dir: &Path) -> Result<Self, StoreError> {
+        require_dir(dir)?;
         let lock = lock::open_lock_existing(&dir.join(LOCK_NAME))?;
         lock::lock_shared(&lock)?;
         Self::finish(dir, lock, false)
@@ -352,6 +355,17 @@ fn sync_dir(dir: &Path) -> Result<(), StoreError> {
 #[cfg(not(unix))]
 fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
     Ok(())
+}
+
+fn require_dir(dir: &Path) -> Result<(), StoreError> {
+    if dir.as_os_str().is_empty() {
+        Err(StoreError::io(
+            "open dir",
+            std::io::Error::from(ErrorKind::InvalidInput),
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 pub fn log_path(dir: &Path) -> PathBuf {

@@ -14,17 +14,27 @@ The default store directory is `.flygraph` in the current working directory.
 
 `--dir PATH` sets the store directory.
 
+If `--dir` is empty, the exit code is 2.
+
+The code is `emptyDir`.
+
+The command does not create files.
+
 `flygraph init` creates the store.
 
 Other commands do not create the store.
 
 If the store is absent, the exit code is 3.
 
+If the store directory is not readable, the exit code is 6.
+
+The code is `io`.
+
 ## Global flags
 
 | Flag | Function |
 |---|---|
-| `--dir PATH` | Set the store directory. |
+| `--dir PATH` | Set the store directory. An empty path is a usage error. |
 | `--format json` | Write JSON on stdout. This is the default. |
 | `--format text` | Write text on stdout. |
 | `--now MS` | Set the clock to Unix milliseconds. |
@@ -216,17 +226,35 @@ The error object does not contain raw operating-system error text.
 | Code | Category | Examples |
 |---|---|---|
 | 0 | ok | The command succeeds. |
-| 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. |
+| 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. `--dir` is empty. |
 | 3 | notFound | The store is absent. A `*Unknown` reject occurs. A live node is absent. |
 | 4 | conflict | `nodeHeld`. `claimExpired`. The store is locked. |
 | 5 | invariant | Other rejects. A replay halt. |
-| 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. A torn tail on a read. A 0-byte or damaged header. |
+| 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. A torn tail on a read. A 0-byte or damaged header. The store directory is not readable. The `lock` file is absent on a read. |
+
+The store directory holds a `lock` file.
+
+Read commands need the `lock` file.
+
+If the log file exists and the `lock` file is absent, a read command returns exit code 6.
+
+The code is `io`.
+
+The read command does not create the `lock` file.
+
+A write command, including `init`, creates the `lock` file when the file is absent.
 
 Write commands use a non-blocking exclusive lock.
 
-If another process holds the lock, the exit code is 4 and the code is `locked`.
+If another process holds the exclusive lock, a write command returns exit code 4.
+
+The code is `locked`.
+
+The write command does not wait.
 
 Read commands use a shared lock.
+
+If another process holds the exclusive lock, a read command waits until that process releases the lock.
 
 ## Crash recovery
 

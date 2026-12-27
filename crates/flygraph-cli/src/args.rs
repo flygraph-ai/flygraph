@@ -1023,7 +1023,7 @@ pub fn allows_value(command: &Command) -> bool {
 }
 
 pub fn allows_value_file(command: &Command) -> bool {
-    allows_value(command)
+    matches!(command, Command::NodeCreate | Command::NodeSetKind { .. })
 }
 
 pub fn allows_key(command: &Command) -> bool {
@@ -1395,6 +1395,8 @@ pub fn valid_flags(positionals: &[String]) -> Vec<&'static str> {
             flags.push("--key");
             if positionals.get(1).map(String::as_str) == Some("list") {
                 push_list_flags(&mut flags);
+                flags.push("--value");
+                flags.push("--value-kind");
             }
         }
         (Some("node"), Some("unclaimed")) => push_list_flags(&mut flags),
@@ -1439,6 +1441,4 @@ fn push_list_flags(flags: &mut Vec<&'static str>) {
     flags.push("--tail");
     flags.push("--ids-only");
     flags.push("--strict");
-    flags.push("--value");
-    flags.push("--value-kind");
 }

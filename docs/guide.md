@@ -358,7 +358,11 @@ The code is `kindInactive`.
 
 `node set-kind` does not remove other kinds.
 
-If `--value` and `--value-file` are absent, `node set-kind` sets that kind value to `null`.
+`node set-kind NODE --kind KIND=VALUE` sets that kind value.
+
+If `--value`, `--value-file`, and `KIND=VALUE` are absent, `node set-kind` sets that kind value to `null`.
+
+`--value-kind KIND` on `node list` needs `--value TEXT`.
 
 `node unset-kind` removes one kind.
 

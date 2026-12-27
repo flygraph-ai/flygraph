@@ -129,6 +129,9 @@ fn check_lookup_flags(invocation: &Invocation, command: &Command) -> CliResult<(
     if invocation.value_kind.is_some() && !allows_value_kind(command) {
         return Err(unexpected(command, "--value-kind"));
     }
+    if invocation.value_kind.is_some() && invocation.value.is_none() {
+        return Err(Fail::usage_flags("missingFlag", "--value", &["--value"]));
+    }
     Ok(())
 }
 
@@ -391,11 +394,14 @@ fn write_ops(command: &Command, invocation: &Invocation, graph: &Graph) -> CliRe
         Command::VocabAdd { kind } => Ok(vec![Op::AddKind { kind: kind.clone() }]),
         Command::VocabRetire { kind } => Ok(vec![Op::RetireKind { kind: kind.clone() }]),
         Command::NodeCreate => create_ops(invocation, graph),
-        Command::NodeSetKind { node } => Ok(vec![Op::SetNodeKind {
-            node: NodeId::new(*node),
-            kind: one_kind(invocation)?,
-            value: read_value(invocation)?,
-        }]),
+        Command::NodeSetKind { node } => {
+            let (kind, inline) = one_kind_pair(invocation)?;
+            Ok(vec![Op::SetNodeKind {
+                node: NodeId::new(*node),
+                kind,
+                value: set_kind_value(invocation, inline)?,
+            }])
+        }
         Command::NodeUnsetKind { node } => Ok(vec![Op::UnsetNodeKind {
             node: NodeId::new(*node),
             kind: one_kind(invocation)?,
@@ -482,17 +488,34 @@ fn split_kind(raw: &str) -> (String, Option<String>) {
 }
 
 fn one_kind(invocation: &Invocation) -> CliResult<String> {
+    let (kind, value) = one_kind_pair(invocation)?;
+    if value.is_some() {
+        return Err(Fail::usage("exclusiveFlag", "--kind KIND=VALUE"));
+    }
+    Ok(kind)
+}
+
+fn one_kind_pair(invocation: &Invocation) -> CliResult<(String, Option<String>)> {
     match invocation.kinds.as_slice() {
         [kind] => {
-            let (name, _) = split_kind(kind);
+            let (name, value) = split_kind(kind);
             if name.is_empty() {
                 Err(Fail::usage("emptyKind", "--kind"))
             } else {
-                Ok(name)
+                Ok((name, value))
             }
         }
         [] => Err(Fail::usage_flags("missingFlag", "--kind", &["--kind"])),
         _ => Err(Fail::usage("repeatedFlag", "--kind")),
+    }
+}
+
+fn set_kind_value(invocation: &Invocation, inline: Option<String>) -> CliResult<Option<String>> {
+    let flagged = read_value(invocation)?;
+    match (flagged, inline) {
+        (Some(_), Some(_)) => Err(Fail::usage("exclusiveFlag", "--value --kind KIND=VALUE")),
+        (Some(text), None) => Ok(Some(text)),
+        (None, inline) => Ok(inline),
     }
 }
 
@@ -507,15 +530,20 @@ fn read_value_file(path: &str) -> CliResult<String> {
     if path == "-" {
         return read_stdin();
     }
-    fs::read_to_string(path).map_err(|_| Fail::from_core(CoreError::Io { op: "value-file" }))
+    let bytes = fs::read(path).map_err(|_| Fail::from_core(CoreError::Io { op: "value-file" }))?;
+    utf8_text(bytes, "--value-file")
 }
 
 fn read_stdin() -> CliResult<String> {
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     io::stdin()
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(|_| Fail::from_core(CoreError::Io { op: "stdin" }))?;
-    Ok(text)
+    utf8_text(bytes, "stdin")
+}
+
+fn utf8_text(bytes: Vec<u8>, source: &str) -> CliResult<String> {
+    String::from_utf8(bytes).map_err(|_| Fail::usage("invalidUtf8", source))
 }
 
 fn claim_acquire(node: u64, holder: &str, invocation: &Invocation, graph: &Graph) -> CliResult<Op> {
@@ -890,10 +918,9 @@ fn read_claims(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     if !invocation.kinds.is_empty() {
         claims.retain(|row| claim_has_kind(&state, row.node, &invocation.kinds));
     }
-    let _ = unknown;
     write_ok(
         invocation.format,
-        &emit::claims_json(&claims),
+        &emit::claims_json(&claims, &unknown),
         &emit::text_claims(&claims),
     )
 }

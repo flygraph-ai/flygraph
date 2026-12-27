@@ -427,5 +427,15 @@ proptest! {
             let empty = run(&store, &["vocab", "add", ""]);
             prop_assert_eq!(empty.status.code(), Some(5));
         }
+        prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
+        let listed = run(&store, &["claim", "list", "--kind", "missing"]);
+        prop_assert_eq!(listed.status.code(), Some(0));
+        let listed_text = match String::from_utf8(listed.stdout) {
+            Ok(text) => text,
+            Err(_) => panic!("stdout"),
+        };
+        prop_assert!(listed_text.contains("unknownKinds"));
+        let value_file = run(&store, &["node", "list", "--value-file", "x"]);
+        prop_assert_eq!(value_file.status.code(), Some(2));
     }
 }

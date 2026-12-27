@@ -128,9 +128,13 @@ pub fn edge_get_json(view: &EdgeView) -> String {
     ])
 }
 
-pub fn claims_json(claims: &[ClaimRow]) -> String {
+pub fn claims_json(claims: &[ClaimRow], unknown_kinds: &[String]) -> String {
     let items: Vec<String> = claims.iter().map(claim_json).collect();
-    object(&[("ok", bool_text(true)), ("claims", array(&items))])
+    let mut fields = vec![("ok", bool_text(true)), ("claims", array(&items))];
+    if !unknown_kinds.is_empty() {
+        fields.push(("unknownKinds", string_list(unknown_kinds)));
+    }
+    object(&fields)
 }
 
 pub fn claim_json(row: &ClaimRow) -> String {

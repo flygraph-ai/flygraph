@@ -384,6 +384,11 @@ fn edge_and_claim_lookup_filters() {
     if !stdout_text(&claims).contains(&format!("\"claim\":{claim}")) {
         panic!("claim filter {}", stdout_text(&claims));
     }
+    let unknown = run(store.as_path(), &["claim", "list", "--kind", "missing"]);
+    assert_ok(&unknown);
+    if !stdout_text(&unknown).contains("\"unknownKinds\":[\"missing\"]") {
+        panic!("claim unknown {}", stdout_text(&unknown));
+    }
 }
 
 #[test]
@@ -627,4 +632,68 @@ fn help_documents_value_equals_and_ready_rule() {
     if !text.contains("--value=--TEXT") {
         panic!("help {text}");
     }
+}
+
+#[test]
+fn review_blockers_and_flag_nits() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed_kinds(store.as_path());
+    let node = json_id(&run(
+        store.as_path(),
+        &["node", "create", "--kind", "task", "--value", "one"],
+    ));
+    let value_path = temp.path.join("filter.txt");
+    if fs::write(&value_path, "one").is_err() {
+        panic!("filter file");
+    }
+    let value_file = run(
+        store.as_path(),
+        &[
+            "node",
+            "list",
+            "--value-file",
+            value_path.to_str().unwrap_or("filter.txt"),
+        ],
+    );
+    assert_fail(&value_file, 2, "unexpectedFlag");
+    if !stderr_text(&value_file).contains("\"validFlags\":") {
+        panic!("value-file flags {}", stderr_text(&value_file));
+    }
+    let missing_value = run(store.as_path(), &["node", "list", "--value-kind", "task"]);
+    assert_fail(&missing_value, 2, "missingFlag");
+    let ready_unknown = run(store.as_path(), &["node", "ready", "--nope"]);
+    assert_fail(&ready_unknown, 2, "unknownFlag");
+    let ready_flags = stderr_text(&ready_unknown);
+    if ready_flags.contains("--value-kind") || ready_flags.contains("\"--value\"") {
+        panic!("ready flags {ready_flags}");
+    }
+    assert_ok(&run(
+        store.as_path(),
+        &["node", "set-kind", &node.to_string(), "--kind", "done=yes"],
+    ));
+    let got = run(store.as_path(), &["node", "get", &node.to_string()]);
+    assert_ok(&got);
+    if !stdout_text(&got).contains("\"value\":\"yes\"") {
+        panic!("set-kind value {}", stdout_text(&got));
+    }
+    let bad_utf = temp.path.join("bad.bin");
+    if fs::write(&bad_utf, [0xff, 0xfe, 0xfd]).is_err() {
+        panic!("bad utf");
+    }
+    assert_fail(
+        &run(
+            store.as_path(),
+            &[
+                "node",
+                "create",
+                "--kind",
+                "task",
+                "--value-file",
+                bad_utf.to_str().unwrap_or("bad.bin"),
+            ],
+        ),
+        2,
+        "invalidUtf8",
+    );
 }

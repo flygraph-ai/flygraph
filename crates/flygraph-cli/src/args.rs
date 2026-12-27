@@ -30,6 +30,10 @@ pub struct Invocation {
     pub src: Option<u64>,
     pub dst: Option<u64>,
     pub node: Option<u64>,
+    pub src_key: Option<String>,
+    pub dst_key: Option<String>,
+    pub node_key: Option<String>,
+    pub expect_last_id: Option<u64>,
     pub wait_ms: Option<u64>,
     pub after: Option<u64>,
     pub limit: Option<usize>,
@@ -43,33 +47,74 @@ pub enum Command {
     Status,
     Store,
     Clock,
-    VocabAdd { kind: String },
-    VocabRetire { kind: String },
+    VocabAdd {
+        kind: String,
+    },
+    VocabRetire {
+        kind: String,
+    },
     VocabList,
     NodeCreate,
-    NodeSetKind { node: u64 },
-    NodeUnsetKind { node: u64 },
-    NodeRetire { node: u64 },
-    NodeGet { node: Option<u64> },
+    NodeSetKind {
+        node: Option<u64>,
+    },
+    NodeUnsetKind {
+        node: Option<u64>,
+    },
+    NodeRetire {
+        node: Option<u64>,
+    },
+    NodeGet {
+        node: Option<u64>,
+    },
     NodeList,
     NodeReady,
     NodeUnclaimed,
-    NodeHistory { node: u64 },
-    EdgeRecord { src: u64, dst: u64, kind: String },
-    EdgeLabel { edge: u64, kind: String },
-    EdgeRetire { edge: u64 },
-    EdgeGet { edge: u64 },
+    NodeHistory {
+        node: Option<u64>,
+    },
+    EdgeRecord {
+        src: Option<u64>,
+        dst: Option<u64>,
+        kind: Option<String>,
+    },
+    EdgeLabel {
+        edge: Option<u64>,
+        kind: Option<String>,
+    },
+    EdgeRetire {
+        edge: Option<u64>,
+    },
+    EdgeGet {
+        edge: Option<u64>,
+    },
     EdgeList,
-    EdgeHistory { edge: u64 },
-    ClaimAcquire { node: u64, holder: String },
-    ClaimTransfer { claim: u64, holder: String },
-    ClaimRetire { claim: u64 },
-    ClaimGet { claim: u64 },
+    EdgeHistory {
+        edge: Option<u64>,
+    },
+    ClaimAcquire {
+        node: Option<u64>,
+        holder: Option<String>,
+    },
+    ClaimTransfer {
+        claim: Option<u64>,
+        holder: Option<String>,
+    },
+    ClaimRetire {
+        claim: Option<u64>,
+    },
+    ClaimGet {
+        claim: Option<u64>,
+    },
     ClaimList,
-    ClaimHistory { claim: u64 },
+    ClaimHistory {
+        claim: Option<u64>,
+    },
     EventList,
     Batch,
-    Entity { id: u64 },
+    Entity {
+        id: Option<u64>,
+    },
     UnknownKinds,
 }
 
@@ -95,6 +140,10 @@ struct Parsed {
     src: Option<u64>,
     dst: Option<u64>,
     node: Option<u64>,
+    src_key: Option<String>,
+    dst_key: Option<String>,
+    node_key: Option<String>,
+    expect_last_id: Option<u64>,
     wait_ms: Option<u64>,
     after: Option<u64>,
     limit: Option<usize>,
@@ -111,6 +160,9 @@ pub fn parse(args: &[String]) -> CliResult<Invocation> {
     let command = if help || parsed.version {
         None
     } else {
+        if scanned_command_known(&parsed.positionals) {
+            reject_unexpected_scanned_flags(&parsed)?;
+        }
         Some(parse_command(&parsed)?)
     };
     let dir = if help || parsed.version {
@@ -141,6 +193,10 @@ pub fn parse(args: &[String]) -> CliResult<Invocation> {
         src: parsed.src,
         dst: parsed.dst,
         node: parsed.node,
+        src_key: parsed.src_key,
+        dst_key: parsed.dst_key,
+        node_key: parsed.node_key,
+        expect_last_id: parsed.expect_last_id,
         wait_ms: parsed.wait_ms,
         after: parsed.after,
         limit: parsed.limit,
@@ -275,6 +331,10 @@ fn empty_parsed() -> Parsed {
         src: None,
         dst: None,
         node: None,
+        src_key: None,
+        dst_key: None,
+        node_key: None,
+        expect_last_id: None,
         wait_ms: None,
         after: None,
         limit: None,
@@ -369,6 +429,10 @@ fn take_filter_flag(
         "--src" => Ok(Some(take_src(args, index, parsed, inline)?)),
         "--dst" => Ok(Some(take_dst(args, index, parsed, inline)?)),
         "--node" => Ok(Some(take_node_flag(args, index, parsed, inline)?)),
+        "--src-key" => Ok(Some(take_src_key(args, index, parsed, inline)?)),
+        "--dst-key" => Ok(Some(take_dst_key(args, index, parsed, inline)?)),
+        "--node-key" => Ok(Some(take_node_key(args, index, parsed, inline)?)),
+        "--expect-last-id" => Ok(Some(take_expect_last_id(args, index, parsed, inline)?)),
         "--after" => Ok(Some(take_after(args, index, parsed, inline)?)),
         "--limit" => Ok(Some(take_limit(args, index, parsed, inline)?)),
         "--tail" => Ok(Some(take_tail(args, index, parsed, inline)?)),
@@ -602,6 +666,49 @@ fn take_node_flag(
     Ok(next_index(index, inline))
 }
 
+fn take_src_key(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    parsed.src_key = Some(need_value(args, index, "--src-key", inline)?.to_string());
+    Ok(next_index(index, inline))
+}
+
+fn take_dst_key(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    parsed.dst_key = Some(need_value(args, index, "--dst-key", inline)?.to_string());
+    Ok(next_index(index, inline))
+}
+
+fn take_node_key(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    parsed.node_key = Some(need_value(args, index, "--node-key", inline)?.to_string());
+    Ok(next_index(index, inline))
+}
+
+fn take_expect_last_id(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    parsed.expect_last_id = Some(parse_u64(
+        need_value(args, index, "--expect-last-id", inline)?,
+        "expectLastId",
+    )?);
+    Ok(next_index(index, inline))
+}
+
 fn take_value_kind(
     args: &[String],
     index: usize,
@@ -796,6 +903,51 @@ fn parse_window(text: &str, code: &'static str) -> CliResult<usize> {
     }
 }
 
+fn scanned_command_known(positionals: &[String]) -> bool {
+    match (
+        positionals.first().map(String::as_str),
+        positionals.get(1).map(String::as_str),
+    ) {
+        (Some(head), None) => known_leaf(head),
+        (Some(head), Some(sub)) => known_subcommand(head, sub),
+        _ => false,
+    }
+}
+
+fn reject_unexpected_scanned_flags(parsed: &Parsed) -> CliResult<()> {
+    let flags = valid_flags(&parsed.positionals);
+    reject_scanned_flag(parsed.value.is_some(), "--value", &flags)?;
+    reject_scanned_flag(parsed.value_file.is_some(), "--value-file", &flags)?;
+    reject_scanned_flag(parsed.key.is_some(), "--key", &flags)?;
+    reject_scanned_flag(parsed.src_key.is_some(), "--src-key", &flags)?;
+    reject_scanned_flag(parsed.dst_key.is_some(), "--dst-key", &flags)?;
+    reject_scanned_flag(parsed.node_key.is_some(), "--node-key", &flags)?;
+    reject_scanned_flag(parsed.expect_last_id.is_some(), "--expect-last-id", &flags)?;
+    reject_scanned_flag(parsed.expires_at.is_some(), "--expires-at", &flags)?;
+    reject_scanned_flag(parsed.ttl_ms.is_some(), "--ttl-ms", &flags)?;
+    reject_scanned_flag(!parsed.depends_on.is_empty(), "--depends-on", &flags)?;
+    reject_scanned_flag(!parsed.done_kinds.is_empty(), "--done-kind", &flags)?;
+    reject_scanned_flag(!parsed.kinds.is_empty(), "--kind", &flags)?;
+    reject_scanned_flag(!parsed.all_of.is_empty(), "--all-of", &flags)?;
+    reject_scanned_flag(!parsed.exclude_kinds.is_empty(), "--exclude-kind", &flags)?;
+    reject_scanned_flag(parsed.value_kind.is_some(), "--value-kind", &flags)?;
+    reject_scanned_flag(parsed.src.is_some(), "--src", &flags)?;
+    reject_scanned_flag(parsed.dst.is_some(), "--dst", &flags)?;
+    reject_scanned_flag(parsed.node.is_some(), "--node", &flags)?;
+    reject_scanned_flag(parsed.after.is_some(), "--after", &flags)?;
+    reject_scanned_flag(parsed.limit.is_some(), "--limit", &flags)?;
+    reject_scanned_flag(parsed.tail.is_some(), "--tail", &flags)?;
+    reject_scanned_flag(parsed.ids_only, "--ids-only", &flags)?;
+    reject_scanned_flag(parsed.strict, "--strict", &flags)
+}
+
+fn reject_scanned_flag(present: bool, flag: &str, flags: &[&'static str]) -> CliResult<()> {
+    if present && !flags.contains(&flag) {
+        return Err(Fail::usage_flags("unexpectedFlag", flag, flags));
+    }
+    Ok(())
+}
+
 fn parse_command(parsed: &Parsed) -> CliResult<Command> {
     let head = match parsed.positionals.first() {
         Some(head) => head.as_str(),
@@ -847,14 +999,14 @@ fn parse_node(parsed: &Parsed) -> CliResult<Command> {
     let positionals = &parsed.positionals;
     match positionals.get(1).map(String::as_str) {
         Some("create") => leaf(positionals, 2, Command::NodeCreate),
-        Some("set-kind") => one_id_or_key(parsed, |node| Command::NodeSetKind { node }),
-        Some("unset-kind") => one_id_or_key(parsed, |node| Command::NodeUnsetKind { node }),
-        Some("retire") => one_id_or_key(parsed, |node| Command::NodeRetire { node }),
+        Some("set-kind") => optional_id(positionals, |node| Command::NodeSetKind { node }),
+        Some("unset-kind") => optional_id(positionals, |node| Command::NodeUnsetKind { node }),
+        Some("retire") => optional_id(positionals, |node| Command::NodeRetire { node }),
         Some("get") => parse_node_get(positionals),
         Some("list") => leaf(positionals, 2, Command::NodeList),
         Some("ready") => leaf(positionals, 2, Command::NodeReady),
         Some("unclaimed") => leaf(positionals, 2, Command::NodeUnclaimed),
-        Some("history") => one_id_or_key(parsed, |node| Command::NodeHistory { node }),
+        Some("history") => optional_id(positionals, |node| Command::NodeHistory { node }),
         Some(other) => Err(unknown_command(
             other,
             "create set-kind unset-kind retire get list ready unclaimed history",
@@ -870,7 +1022,7 @@ fn parse_node_get(positionals: &[String]) -> CliResult<Command> {
             node: Some(parse_u64(&positionals[2], "id")?),
         }),
         n if n > 3 => Err(Fail::usage("unexpectedArg", &positionals[3])),
-        _ => Err(Fail::usage("missingArg", "id")),
+        _ => Ok(Command::NodeGet { node: None }),
     }
 }
 
@@ -879,10 +1031,10 @@ fn parse_edge(parsed: &Parsed) -> CliResult<Command> {
     match positionals.get(1).map(String::as_str) {
         Some("record") => parse_edge_record(parsed),
         Some("label") => parse_edge_label(positionals),
-        Some("retire") => one_id(positionals, |edge| Command::EdgeRetire { edge }),
-        Some("get") => one_id(positionals, |edge| Command::EdgeGet { edge }),
+        Some("retire") => optional_id(positionals, |edge| Command::EdgeRetire { edge }),
+        Some("get") => optional_id(positionals, |edge| Command::EdgeGet { edge }),
         Some("list") => leaf(positionals, 2, Command::EdgeList),
-        Some("history") => one_id(positionals, |edge| Command::EdgeHistory { edge }),
+        Some("history") => optional_id(positionals, |edge| Command::EdgeHistory { edge }),
         Some(other) => Err(unknown_command(
             other,
             "record label retire get list history",
@@ -892,31 +1044,72 @@ fn parse_edge(parsed: &Parsed) -> CliResult<Command> {
 }
 
 fn parse_edge_record(parsed: &Parsed) -> CliResult<Command> {
-    let positionals = &parsed.positionals;
-    match positionals.len() {
-        5 => Ok(Command::EdgeRecord {
-            src: parse_u64(&positionals[2], "src")?,
-            dst: parse_u64(&positionals[3], "dst")?,
-            kind: positionals[4].clone(),
+    let rest = match parsed.positionals.get(2..) {
+        Some(rest) => rest,
+        None => &[],
+    };
+    let src_key = parsed.src_key.is_some();
+    let dst_key = parsed.dst_key.is_some();
+    match (src_key, dst_key, rest) {
+        (false, false, [src, dst, kind]) => Ok(Command::EdgeRecord {
+            src: Some(parse_u64(src, "src")?),
+            dst: Some(parse_u64(dst, "dst")?),
+            kind: Some(kind.clone()),
         }),
-        n if n > 5 => Err(Fail::usage("unexpectedArg", &positionals[5])),
-        _ if parsed.key.is_some() => Ok(Command::EdgeRecord {
-            src: 0,
-            dst: 0,
-            kind: String::new(),
+        (true, false, [dst, kind]) => Ok(Command::EdgeRecord {
+            src: None,
+            dst: Some(parse_u64(dst, "dst")?),
+            kind: Some(kind.clone()),
         }),
-        _ => Err(Fail::usage("missingArg", "edge record")),
+        (false, true, [src, kind]) => Ok(Command::EdgeRecord {
+            src: Some(parse_u64(src, "src")?),
+            dst: None,
+            kind: Some(kind.clone()),
+        }),
+        (true, true, [kind]) => Ok(Command::EdgeRecord {
+            src: None,
+            dst: None,
+            kind: Some(kind.clone()),
+        }),
+        (_, _, extra) if extra.len() > edge_record_arity(src_key, dst_key) => Err(Fail::usage(
+            "unexpectedArg",
+            &extra[edge_record_arity(src_key, dst_key)],
+        )),
+        _ => Ok(Command::EdgeRecord {
+            src: None,
+            dst: None,
+            kind: rest.last().cloned(),
+        }),
+    }
+}
+
+fn edge_record_arity(src_key: bool, dst_key: bool) -> usize {
+    match (src_key, dst_key) {
+        (false, false) => 3,
+        (true, true) => 1,
+        _ => 2,
     }
 }
 
 fn parse_edge_label(positionals: &[String]) -> CliResult<Command> {
     match positionals.len() {
+        2 => Ok(Command::EdgeLabel {
+            edge: None,
+            kind: None,
+        }),
+        3 => Ok(Command::EdgeLabel {
+            edge: Some(parse_u64(&positionals[2], "edge")?),
+            kind: None,
+        }),
         4 => Ok(Command::EdgeLabel {
-            edge: parse_u64(&positionals[2], "edge")?,
-            kind: positionals[3].clone(),
+            edge: Some(parse_u64(&positionals[2], "edge")?),
+            kind: Some(positionals[3].clone()),
         }),
         n if n > 4 => Err(Fail::usage("unexpectedArg", &positionals[4])),
-        _ => Err(Fail::usage("missingArg", "edge label")),
+        _ => Ok(Command::EdgeLabel {
+            edge: None,
+            kind: None,
+        }),
     }
 }
 
@@ -925,10 +1118,10 @@ fn parse_claim(parsed: &Parsed) -> CliResult<Command> {
     match positionals.get(1).map(String::as_str) {
         Some("acquire") => parse_claim_acquire(parsed),
         Some("transfer") => parse_claim_transfer(positionals),
-        Some("retire") => one_id(positionals, |claim| Command::ClaimRetire { claim }),
-        Some("get") => one_id(positionals, |claim| Command::ClaimGet { claim }),
+        Some("retire") => optional_id(positionals, |claim| Command::ClaimRetire { claim }),
+        Some("get") => optional_id(positionals, |claim| Command::ClaimGet { claim }),
         Some("list") => leaf(positionals, 2, Command::ClaimList),
-        Some("history") => one_id(positionals, |claim| Command::ClaimHistory { claim }),
+        Some("history") => optional_id(positionals, |claim| Command::ClaimHistory { claim }),
         Some(other) => Err(unknown_command(
             other,
             "acquire transfer retire get list history",
@@ -939,38 +1132,74 @@ fn parse_claim(parsed: &Parsed) -> CliResult<Command> {
 
 fn parse_claim_acquire(parsed: &Parsed) -> CliResult<Command> {
     let positionals = &parsed.positionals;
+    if parsed.node_key.is_some() {
+        return match positionals.len() {
+            2 => Ok(Command::ClaimAcquire {
+                node: None,
+                holder: None,
+            }),
+            3 => Ok(Command::ClaimAcquire {
+                node: None,
+                holder: Some(positionals[2].clone()),
+            }),
+            n if n > 3 => Err(Fail::usage("unexpectedArg", &positionals[3])),
+            _ => Ok(Command::ClaimAcquire {
+                node: None,
+                holder: None,
+            }),
+        };
+    }
     match positionals.len() {
+        2 => Ok(Command::ClaimAcquire {
+            node: None,
+            holder: None,
+        }),
+        3 => Ok(Command::ClaimAcquire {
+            node: Some(parse_u64(&positionals[2], "node")?),
+            holder: None,
+        }),
         4 => Ok(Command::ClaimAcquire {
-            node: parse_u64(&positionals[2], "node")?,
-            holder: positionals[3].clone(),
+            node: Some(parse_u64(&positionals[2], "node")?),
+            holder: Some(positionals[3].clone()),
         }),
         n if n > 4 => Err(Fail::usage("unexpectedArg", &positionals[4])),
-        _ if parsed.key.is_some() => Ok(Command::ClaimAcquire {
-            node: 0,
-            holder: String::new(),
+        _ => Ok(Command::ClaimAcquire {
+            node: None,
+            holder: None,
         }),
-        _ => Err(Fail::usage("missingArg", "claim acquire")),
     }
 }
 
 fn parse_claim_transfer(positionals: &[String]) -> CliResult<Command> {
     match positionals.len() {
+        2 => Ok(Command::ClaimTransfer {
+            claim: None,
+            holder: None,
+        }),
+        3 => Ok(Command::ClaimTransfer {
+            claim: Some(parse_u64(&positionals[2], "claim")?),
+            holder: None,
+        }),
         4 => Ok(Command::ClaimTransfer {
-            claim: parse_u64(&positionals[2], "claim")?,
-            holder: positionals[3].clone(),
+            claim: Some(parse_u64(&positionals[2], "claim")?),
+            holder: Some(positionals[3].clone()),
         }),
         n if n > 4 => Err(Fail::usage("unexpectedArg", &positionals[4])),
-        _ => Err(Fail::usage("missingArg", "claim transfer")),
+        _ => Ok(Command::ClaimTransfer {
+            claim: None,
+            holder: None,
+        }),
     }
 }
 
 fn parse_entity(positionals: &[String]) -> CliResult<Command> {
     match positionals.len() {
+        1 => Ok(Command::Entity { id: None }),
         2 => Ok(Command::Entity {
-            id: parse_u64(&positionals[1], "id")?,
+            id: Some(parse_u64(&positionals[1], "id")?),
         }),
         n if n > 2 => Err(Fail::usage("unexpectedArg", &positionals[2])),
-        _ => Err(Fail::usage("missingArg", "id")),
+        _ => Ok(Command::Entity { id: None }),
     }
 }
 
@@ -990,19 +1219,13 @@ fn one_text(positionals: &[String], make: fn(String) -> Command) -> CliResult<Co
     }
 }
 
-fn one_id(positionals: &[String], make: fn(u64) -> Command) -> CliResult<Command> {
+fn optional_id(positionals: &[String], make: fn(Option<u64>) -> Command) -> CliResult<Command> {
     match positionals.len() {
-        3 => Ok(make(parse_u64(&positionals[2], "id")?)),
+        2 => Ok(make(None)),
+        3 => Ok(make(Some(parse_u64(&positionals[2], "id")?))),
         n if n > 3 => Err(Fail::usage("unexpectedArg", &positionals[3])),
-        _ => Err(Fail::usage("missingArg", "id")),
+        _ => Ok(make(None)),
     }
-}
-
-fn one_id_or_key(parsed: &Parsed, make: fn(u64) -> Command) -> CliResult<Command> {
-    if parsed.key.is_some() && parsed.positionals.len() < 3 {
-        return Ok(make(0));
-    }
-    one_id(&parsed.positionals, make)
 }
 
 pub fn is_write(command: &Command) -> bool {
@@ -1050,8 +1273,30 @@ pub fn allows_value_file(command: &Command) -> bool {
 pub fn allows_key(command: &Command) -> bool {
     matches!(
         command,
-        Command::NodeCreate | Command::NodeGet { .. } | Command::NodeList
+        Command::NodeCreate
+            | Command::NodeGet { .. }
+            | Command::NodeList
+            | Command::NodeSetKind { .. }
+            | Command::NodeUnsetKind { .. }
+            | Command::NodeRetire { .. }
+            | Command::NodeHistory { .. }
     )
+}
+
+pub fn allows_src_key(command: &Command) -> bool {
+    matches!(command, Command::EdgeRecord { .. } | Command::EdgeList)
+}
+
+pub fn allows_dst_key(command: &Command) -> bool {
+    matches!(command, Command::EdgeRecord { .. } | Command::EdgeList)
+}
+
+pub fn allows_node_key(command: &Command) -> bool {
+    matches!(command, Command::ClaimAcquire { .. } | Command::ClaimList)
+}
+
+pub fn allows_expect_last_id(command: &Command) -> bool {
+    matches!(command, Command::Batch)
 }
 
 pub fn allows_kind(command: &Command) -> bool {
@@ -1156,6 +1401,18 @@ fn push_command_flags(command: &Command, flags: &mut Vec<&'static str>) {
     if allows_key(command) {
         flags.push("--key");
     }
+    if allows_src_key(command) {
+        flags.push("--src-key");
+    }
+    if allows_dst_key(command) {
+        flags.push("--dst-key");
+    }
+    if allows_node_key(command) {
+        flags.push("--node-key");
+    }
+    if allows_expect_last_id(command) {
+        flags.push("--expect-last-id");
+    }
     if allows_kind(command) {
         flags.push("--kind");
     }
@@ -1227,7 +1484,7 @@ pub fn help_for(topic: &[String]) -> String {
 
 fn global_help() -> String {
     let mut text = String::from(
-        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] [--wait MS] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]\nnode set-kind <node> --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nnode unset-kind <node> --kind KIND\nnode retire <node>\nnode get <node>|--key KEY\nnode list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict]\nnode ready [--depends-on KIND]... [--done-kind KIND]... [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode history <node>\nedge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]... [--src ID] [--dst ID] [--strict]\nedge history <edge>\nclaim acquire <node> <holder> --expires-at MS|--ttl-ms MS\nclaim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nclaim retire <claim>\nclaim get <claim>\nclaim list [--node ID] [--kind KIND]... [--strict]\nclaim history <claim>\nevent list [--after ID] [--limit N]\nbatch\nentity <id>\nunknown-kinds [--kind KIND]... [--strict]\nhelp [<group> [<subcommand>]]\n",
+        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] [--wait MS] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]\nnode set-kind <node>|--key KEY --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nnode unset-kind <node>|--key KEY --kind KIND\nnode retire <node>|--key KEY\nnode get <node>|--key KEY\nnode list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict]\nnode ready [--depends-on KIND]... [--done-kind KIND]... [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode history <node>|--key KEY\nedge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--strict]\nedge history <edge>\nclaim acquire <node>|--node-key KEY <holder> --expires-at MS|--ttl-ms MS\nclaim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nclaim retire <claim>\nclaim get <claim>\nclaim list [--node ID] [--node-key KEY] [--kind KIND]... [--strict]\nclaim history <claim>\nevent list [--after ID] [--limit N]\nbatch [--expect-last-id N]\nentity <id>\nunknown-kinds [--kind KIND]... [--strict]\nhelp [<group> [<subcommand>]]\n",
     );
     text.push_str(alias_help());
     text.push_str(flag_repeat_help());
@@ -1243,7 +1500,7 @@ fn group_help(group: &str) -> String {
         "store" => status_store_help("flygraph store [--as-of ID] [--wait MS]\n"),
         "clock" => String::from("flygraph clock [--as-of ID] [--wait MS]\n"),
         "batch" => String::from(
-            "flygraph batch [--wait MS]\nbatch reads a JSON array or JSON lines from stdin\n",
+            "flygraph batch [--expect-last-id N] [--wait MS]\nbatch reads a JSON array or JSON lines from stdin\n",
         ),
         "entity" => String::from("entity <id> [--as-of ID]\n"),
         "unknown-kinds" => String::from("unknown-kinds [--kind KIND]... [--strict] [--as-of ID]\n"),
@@ -1251,7 +1508,7 @@ fn group_help(group: &str) -> String {
         "node" => node_group_help(),
         "edge" => edge_group_help(),
         "claim" => String::from(
-            "claim acquire <node> <holder> --expires-at MS|--ttl-ms MS\nclaim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nclaim retire <claim>\nclaim get <claim> [--as-of ID]\nclaim list [--node ID] [--kind KIND]... [--strict] [--as-of ID]\nclaim history <claim> [--as-of ID]\nrequired flags: --expires-at MS or --ttl-ms MS\n",
+            "claim acquire <node>|--node-key KEY <holder> --expires-at MS|--ttl-ms MS\nclaim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nclaim retire <claim>\nclaim get <claim> [--as-of ID]\nclaim list [--node ID] [--node-key KEY] [--kind KIND]... [--strict] [--as-of ID]\nclaim history <claim> [--as-of ID]\nrequired flags: --expires-at MS or --ttl-ms MS\n",
         ),
         "event" => String::from("event list [--after ID] [--limit N] [--as-of ID]\n"),
         _ => global_help(),
@@ -1265,12 +1522,12 @@ fn command_help(group: &str, sub: &str) -> String {
         ("vocab", "list") => String::from("vocab list [--as-of ID]\n"),
         ("node", "create") => node_create_help(),
         ("node", "set-kind") => String::from(
-            "node set-kind <node> --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nset-kind writes one kind and does not remove other kinds\n--kind KIND=VALUE sets that kind value\n",
+            "node set-kind <node>|--key KEY --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nset-kind writes one kind and does not remove other kinds\n--kind KIND=VALUE sets that kind value\n",
         ),
-        ("node", "unset-kind") => {
-            String::from("node unset-kind <node> --kind KIND\na live node may keep zero kinds\n")
-        }
-        ("node", "retire") => String::from("node retire <node>\n"),
+        ("node", "unset-kind") => String::from(
+            "node unset-kind <node>|--key KEY --kind KIND\na live node may keep zero kinds\n",
+        ),
+        ("node", "retire") => String::from("node retire <node>|--key KEY\n"),
         ("node", "get") => String::from("node get <node>|--key KEY [--as-of ID]\n"),
         ("node", "list") => node_window_help(
             "node list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\n",
@@ -1279,26 +1536,28 @@ fn command_help(group: &str, sub: &str) -> String {
         ("node", "unclaimed") => node_window_help(
             "node unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\n",
         ),
-        ("node", "history") => String::from("node history <node> [--as-of ID]\n"),
-        ("edge", "record") => String::from("edge record <src> <dst> <kind>\n"),
+        ("node", "history") => String::from("node history <node>|--key KEY [--as-of ID]\n"),
+        ("edge", "record") => {
+            String::from("edge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\n")
+        }
         ("edge", "label") => String::from("edge label <edge> <kind>\n"),
         ("edge", "retire") => String::from("edge retire <edge>\n"),
         ("edge", "get") => String::from("edge get <edge> [--as-of ID]\n"),
         ("edge", "list") => kind_list_help(
-            "edge list [--kind KIND]... [--src ID] [--dst ID] [--strict] [--as-of ID]\n",
+            "edge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--strict] [--as-of ID]\n",
         ),
         ("edge", "history") => String::from("edge history <edge> [--as-of ID]\n"),
         ("claim", "acquire") => String::from(
-            "claim acquire <node> <holder> --expires-at MS|--ttl-ms MS\nrequired flags: --expires-at MS or --ttl-ms MS\n",
+            "claim acquire <node>|--node-key KEY <holder> --expires-at MS|--ttl-ms MS\nrequired flags: --expires-at MS or --ttl-ms MS\n",
         ),
         ("claim", "transfer") => String::from(
             "claim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nrequired flags: --expires-at MS or --ttl-ms MS\n",
         ),
         ("claim", "retire") => String::from("claim retire <claim>\n"),
         ("claim", "get") => String::from("claim get <claim> [--as-of ID]\n"),
-        ("claim", "list") => {
-            String::from("claim list [--node ID] [--kind KIND]... [--strict] [--as-of ID]\n")
-        }
+        ("claim", "list") => String::from(
+            "claim list [--node ID] [--node-key KEY] [--kind KIND]... [--strict] [--as-of ID]\n",
+        ),
         ("claim", "history") => String::from("claim history <claim> [--as-of ID]\n"),
         ("event", "list") => String::from("event list [--after ID] [--limit N] [--as-of ID]\n"),
         _ => group_help(group),
@@ -1321,7 +1580,7 @@ fn status_store_help(line: &str) -> String {
 
 fn node_group_help() -> String {
     let mut text = String::from(
-        "node create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]\nnode set-kind <node> --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nnode unset-kind <node> --kind KIND\nnode retire <node>\nnode get <node>|--key KEY [--as-of ID]\nnode list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\nnode ready [--depends-on KIND]... [--done-kind KIND]... [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\nnode unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\nnode history <node> [--as-of ID]\n",
+        "node create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]\nnode set-kind <node>|--key KEY --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nnode unset-kind <node>|--key KEY --kind KIND\nnode retire <node>|--key KEY\nnode get <node>|--key KEY [--as-of ID]\nnode list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\nnode ready [--depends-on KIND]... [--done-kind KIND]... [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\nnode unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\nnode history <node>|--key KEY [--as-of ID]\n",
     );
     text.push_str(flag_repeat_help());
     text.push_str(depends_on_help());
@@ -1331,7 +1590,7 @@ fn node_group_help() -> String {
 
 fn edge_group_help() -> String {
     let mut text = String::from(
-        "edge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND]... [--src ID] [--dst ID] [--strict] [--as-of ID]\nedge history <edge> [--as-of ID]\n",
+        "edge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--strict] [--as-of ID]\nedge history <edge> [--as-of ID]\n",
     );
     text.push_str("repeatable flags: --kind\n");
     text.push_str(repeated_flag_help());
@@ -1407,11 +1666,14 @@ pub fn valid_flags(positionals: &[String]) -> Vec<&'static str> {
             flags.push("--kind");
             flags.push("--value");
             flags.push("--value-file");
-            if positionals.get(1).map(String::as_str) == Some("create") {
-                flags.push("--key");
+            flags.push("--key");
+        }
+        (Some("node"), Some("unset-kind" | "retire" | "history")) => {
+            flags.push("--key");
+            if positionals.get(1).map(String::as_str) == Some("unset-kind") {
+                flags.push("--kind");
             }
         }
-        (Some("node"), Some("unset-kind")) => flags.push("--kind"),
         (Some("node"), Some("get" | "list")) => {
             flags.push("--key");
             if positionals.get(1).map(String::as_str) == Some("list") {
@@ -1426,21 +1688,34 @@ pub fn valid_flags(positionals: &[String]) -> Vec<&'static str> {
             flags.push("--done-kind");
             push_list_flags(&mut flags);
         }
+        (Some("edge"), Some("record")) => {
+            flags.push("--src-key");
+            flags.push("--dst-key");
+        }
         (Some("edge"), Some("list")) => {
             flags.push("--kind");
             flags.push("--src");
             flags.push("--dst");
+            flags.push("--src-key");
+            flags.push("--dst-key");
             flags.push("--strict");
         }
-        (Some("claim"), Some("acquire" | "transfer")) => {
+        (Some("claim"), Some("acquire")) => {
+            flags.push("--node-key");
+            flags.push("--expires-at");
+            flags.push("--ttl-ms");
+        }
+        (Some("claim"), Some("transfer")) => {
             flags.push("--expires-at");
             flags.push("--ttl-ms");
         }
         (Some("claim"), Some("list")) => {
             flags.push("--node");
+            flags.push("--node-key");
             flags.push("--kind");
             flags.push("--strict");
         }
+        (Some("batch"), _) => flags.push("--expect-last-id"),
         (Some("event"), Some("list")) => {
             flags.push("--after");
             flags.push("--limit");
@@ -1462,4 +1737,91 @@ fn push_list_flags(flags: &mut Vec<&'static str>) {
     flags.push("--tail");
     flags.push("--ids-only");
     flags.push("--strict");
+}
+
+pub fn require_command_args(invocation: &Invocation, command: &Command) -> CliResult<()> {
+    match command {
+        Command::NodeSetKind { node }
+        | Command::NodeUnsetKind { node }
+        | Command::NodeRetire { node }
+        | Command::NodeHistory { node } => require_node_or_key(*node, invocation.key.as_deref()),
+        Command::NodeGet { node } => require_node_or_key(*node, invocation.key.as_deref()),
+        Command::EdgeRecord { src, dst, kind } => {
+            require_edge_record(*src, *dst, kind.as_deref(), invocation)
+        }
+        Command::EdgeLabel { edge, kind } => {
+            require_id(*edge, "edge")?;
+            require_text(kind.as_deref(), "edge label")
+        }
+        Command::EdgeRetire { edge }
+        | Command::EdgeGet { edge }
+        | Command::EdgeHistory { edge } => require_id(*edge, "id"),
+        Command::ClaimAcquire { node, holder } => {
+            require_claim_node(*node, invocation.node_key.as_deref())?;
+            require_text(holder.as_deref(), "claim acquire")
+        }
+        Command::ClaimTransfer { claim, holder } => {
+            require_id(*claim, "id")?;
+            require_text(holder.as_deref(), "claim transfer")
+        }
+        Command::ClaimRetire { claim }
+        | Command::ClaimGet { claim }
+        | Command::ClaimHistory { claim } => require_id(*claim, "id"),
+        Command::Entity { id } => require_id(*id, "id"),
+        _ => Ok(()),
+    }
+}
+
+fn require_node_or_key(node: Option<u64>, key: Option<&str>) -> CliResult<()> {
+    match (node, key) {
+        (Some(_), Some(_)) => Err(Fail::usage("exclusiveFlag", "id --key")),
+        (Some(_), None) | (None, Some(_)) => Ok(()),
+        (None, None) => Err(Fail::usage("missingArg", "id")),
+    }
+}
+
+fn require_claim_node(node: Option<u64>, key: Option<&str>) -> CliResult<()> {
+    match (node, key) {
+        (Some(_), Some(_)) => Err(Fail::usage("exclusiveFlag", "node --node-key")),
+        (Some(_), None) | (None, Some(_)) => Ok(()),
+        (None, None) => Err(Fail::usage("missingArg", "claim acquire")),
+    }
+}
+
+fn require_edge_record(
+    src: Option<u64>,
+    dst: Option<u64>,
+    kind: Option<&str>,
+    invocation: &Invocation,
+) -> CliResult<()> {
+    require_endpoint(src, invocation.src_key.as_deref(), "src", "--src-key")?;
+    require_endpoint(dst, invocation.dst_key.as_deref(), "dst", "--dst-key")?;
+    require_text(kind, "edge record")
+}
+
+fn require_endpoint(
+    id: Option<u64>,
+    key: Option<&str>,
+    missing: &'static str,
+    flag: &'static str,
+) -> CliResult<()> {
+    match (id, key) {
+        (Some(_), Some(_)) => Err(Fail::usage("exclusiveFlag", &format!("{missing} {flag}"))),
+        (Some(_), None) | (None, Some(_)) => Ok(()),
+        (None, None) => Err(Fail::usage("missingArg", missing)),
+    }
+}
+
+fn require_id(id: Option<u64>, missing: &'static str) -> CliResult<()> {
+    match id {
+        Some(_) => Ok(()),
+        None => Err(Fail::usage("missingArg", missing)),
+    }
+}
+
+fn require_text(value: Option<&str>, missing: &'static str) -> CliResult<()> {
+    match value {
+        Some(_) => Ok(()),
+        None => Err(Fail::usage("missingArg", missing)),
+    }
 }

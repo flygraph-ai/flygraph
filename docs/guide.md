@@ -81,7 +81,7 @@ The code is `repeatedFlag`.
 
 `--depends-on`, `--done-kind`, `--all-of`, `--kind`, and `--exclude-kind` can repeat. Help marks those flags with `...`.
 
-If `--now`, `--as-of`, `--value`, `--value-file`, `--key`, `--expires-at`, `--ttl-ms`, `--limit`, `--tail`, `--wait`, `--after`, `--src`, `--dst`, or `--node` is repeated, the program uses the last value.
+If `--now`, `--as-of`, `--value`, `--value-file`, `--key`, `--src-key`, `--dst-key`, `--node-key`, `--expect-last-id`, `--expires-at`, `--ttl-ms`, `--limit`, `--tail`, `--wait`, `--after`, `--src`, `--dst`, or `--node` is repeated, the program uses the last value.
 
 `--help`, `-h`, `help`, `--version`, and `-V` return at once.
 
@@ -223,15 +223,15 @@ The exit code is 5.
 
 ```
 flygraph node create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]
-flygraph node set-kind NODE --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]
-flygraph node unset-kind NODE --kind KIND
-flygraph node retire NODE
+flygraph node set-kind NODE|--key KEY --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]
+flygraph node unset-kind NODE|--key KEY --kind KIND
+flygraph node retire NODE|--key KEY
 flygraph node get NODE
 flygraph node get --key KEY
 flygraph node list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict]
 flygraph node ready [--depends-on KIND]... [--done-kind KIND]... [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]
 flygraph node unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]
-flygraph node history NODE
+flygraph node history NODE|--key KEY
 ```
 
 A new node id is the event id of the create command.
@@ -276,9 +276,25 @@ The error object writes the key, the retired node id, and `"actualType":"retired
 
 A retired node is not found.
 
-`--key` is valid on `node create`, `node get`, and `node list`.
+`--key` is valid on `node create`, `node get`, `node list`, `node set-kind`, `node unset-kind`, `node retire`, and `node history`.
 
-If `--key` is present on `node set-kind`, `node unset-kind`, `node retire`, `node history`, `edge record`, or `claim acquire`, the exit code is 2.
+`--key KEY` on those write and history commands names the node in place of the positional id.
+
+`--key` and a positional node id together are `exclusiveFlag`.
+
+`node history --key KEY` returns history for a live key or a retired key.
+
+A missing key on those commands returns exit code 3.
+
+The error object writes `"kind":"key"` and the requested key.
+
+The error object does not write `"id":0`.
+
+A retired key on a write command returns exit code 3.
+
+The error object writes the key, the retired node id, and `"actualType":"retiredNode"`.
+
+If `--key` is present on `edge record` or `claim acquire`, the exit code is 2.
 
 The code is `unexpectedFlag`.
 
@@ -390,6 +406,8 @@ The program omits those fields when the result is unbounded.
 
 `node history` returns the stored node rows and node-kind rows for one node.
 
+`node history --key KEY` uses the node id of that key.
+
 If the kind is unknown or retired, `node create` and `node set-kind` return exit code 5.
 
 The code is `kindInactive`.
@@ -413,11 +431,11 @@ The log keeps each prior kind row.
 ### Edges
 
 ```
-flygraph edge record SRC DST KIND
+flygraph edge record SRC|--src-key KEY DST|--dst-key KEY KIND
 flygraph edge label EDGE KIND
 flygraph edge retire EDGE
 flygraph edge get EDGE
-flygraph edge list [--kind KIND]... [--src ID] [--dst ID] [--strict]
+flygraph edge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--strict]
 flygraph edge history EDGE
 ```
 
@@ -432,6 +450,18 @@ Repeat `--kind` to keep more than one kind.
 `--src ID` keeps edges with that source.
 
 `--dst ID` keeps edges with that destination.
+
+`--src-key KEY` keeps edges whose source has that key.
+
+`--dst-key KEY` keeps edges whose destination has that key.
+
+`--src` and `--src-key` together are `exclusiveFlag`.
+
+`--dst` and `--dst-key` together are `exclusiveFlag`.
+
+`edge record --src-key KEY` names the source in place of `SRC`.
+
+`edge record --dst-key KEY` names the destination in place of `DST`.
 
 Bare `edge list` returns every live edge with two live endpoints.
 
@@ -454,13 +484,13 @@ The new kind replaces the prior kind.
 ### Claims
 
 ```
-flygraph claim acquire NODE HOLDER --expires-at MS
-flygraph claim acquire NODE HOLDER --ttl-ms MS
+flygraph claim acquire NODE|--node-key KEY HOLDER --expires-at MS
+flygraph claim acquire NODE|--node-key KEY HOLDER --ttl-ms MS
 flygraph claim transfer CLAIM HOLDER --expires-at MS
 flygraph claim transfer CLAIM HOLDER --ttl-ms MS
 flygraph claim retire CLAIM
 flygraph claim get CLAIM
-flygraph claim list [--node ID] [--kind KIND]... [--strict]
+flygraph claim list [--node ID] [--node-key KEY] [--kind KIND]... [--strict]
 flygraph claim history CLAIM
 ```
 
@@ -481,6 +511,12 @@ If both flags are absent or both flags are present, the exit code is 2.
 `claim list` returns leases that are not retired and that satisfy `effectiveTime < expiresAt`.
 
 `--node ID` keeps leases on that node.
+
+`--node-key KEY` keeps leases on the node with that key.
+
+`--node` and `--node-key` together are `exclusiveFlag`.
+
+`claim acquire --node-key KEY` names the node in place of `NODE`.
 
 `--kind KIND` keeps leases whose live node has that kind.
 
@@ -521,7 +557,7 @@ flygraph event list [--after ID] [--limit N]
 ### Batch
 
 ```
-flygraph batch
+flygraph batch [--expect-last-id N]
 ```
 
 `batch` reads stdin.
@@ -534,7 +570,27 @@ Each object needs `"op"` and the fields of that op.
 
 `batch` ignores `id`, `time`, and `payload`.
 
-Batch ops take integer ids only.
+A batch op can name a node by integer id, by key, or by an earlier `createNode` index in the same batch.
+
+`setNodeKind`, `unsetNodeKind`, `retireNode`, and `acquireClaim` take `node`, `nodeKey`, or `nodeOp`.
+
+Those three fields are mutually exclusive.
+
+`createEdge` takes `src`, `srcKey`, or `srcOp`, and `dst`, `dstKey`, or `dstOp`.
+
+`nodeOp`, `srcOp`, and `dstOp` are zero-based indexes of an earlier op.
+
+The earlier op must be `createNode`.
+
+The program resolves keys and batch indexes while it holds the write lock.
+
+`--expect-last-id N` refuses the batch when the last event id is not `N`.
+
+The exit code is 4.
+
+The code is `expectLastId`.
+
+The error object writes `expectedLastId` and `lastId`.
 
 A `node create` with `N` kinds is `N` ops and uses `N` ids.
 
@@ -543,13 +599,13 @@ A `node create` with `N` kinds is `N` ops and uses `N` ids.
 | `vocab add` | `addKind` | `kind` |
 | `vocab retire` | `retireKind` | `kind` |
 | `node create` | `createNode` | `key`, `kind`, `value` |
-| `node set-kind` | `setNodeKind` | `node`, `kind`, `value` |
-| `node unset-kind` | `unsetNodeKind` | `node`, `kind` |
-| `node retire` | `retireNode` | `node` |
-| `edge record` | `createEdge` | `src`, `dst`, `kind` |
+| `node set-kind` | `setNodeKind` | `node` or `nodeKey` or `nodeOp`, `kind`, `value` |
+| `node unset-kind` | `unsetNodeKind` | `node` or `nodeKey` or `nodeOp`, `kind` |
+| `node retire` | `retireNode` | `node` or `nodeKey` or `nodeOp` |
+| `edge record` | `createEdge` | `src` or `srcKey` or `srcOp`, `dst` or `dstKey` or `dstOp`, `kind` |
 | `edge label` | `labelEdge` | `edge`, `kind` |
 | `edge retire` | `retireEdge` | `edge` |
-| `claim acquire` | `acquireClaim` | `node`, `holder`, `expiresAt` |
+| `claim acquire` | `acquireClaim` | `node` or `nodeKey` or `nodeOp`, `holder`, `expiresAt` |
 | `claim transfer` | `transferClaim` | `claim`, `holder`, `expiresAt` |
 | `claim retire` | `retireClaim` | `claim` |
 
@@ -571,9 +627,15 @@ Empty stdin writes `reason` `empty` and omits `opIndex` and `field`.
 
 A JSON syntax error on a whole array writes `reason` `json` and omits `opIndex` and `field`.
 
+A truncated `[...]` JSON array omits `opIndex`.
+
+A bare non-JSON NDJSON line reports `opIndex` `0` when it is the first parsed op.
+
 An empty array `[]` is a usage error. That error omits `opIndex` and `field`.
 
-`reason` is `unknownOp`, `unknownField`, `missingField`, `badType`, `json`, or `empty`.
+`reason` is `unknownOp`, `unknownField`, `missingField`, `exclusiveField`, `badType`, `batchOpRange`, `batchOpKind`, `json`, or `empty`.
+
+If a batch node reference is missing, exclusive, or invalid, the error object writes `opIndex`, `field`, `reason`, and `validOps`.
 
 If `reason` is `unknownOp`, the error object writes `validOps`.
 
@@ -733,7 +795,7 @@ v2 reject codes include `emptyKind`, `emptyKey`, `keyWasRetired`, `keyExists`, `
 | 0 | ok | The command succeeds. |
 | 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. `--dir` is empty. A surplus positional argument. A legacy `flygraph.db` on `init`. |
 | 3 | notFound | The store is absent. A `*Unknown` reject occurs. A live node is absent. `--strict` finds an unknown filter kind. |
-| 4 | conflict | `nodeHeld`. `claimExpired`. `keyExists`. `edgeExists`. The store is locked. |
+| 4 | conflict | `nodeHeld`. `claimExpired`. `keyExists`. `edgeExists`. `expectLastId`. The store is locked. |
 | 5 | invariant | Other rejects, including `emptyKind`, `emptyKey`, `keyWasRetired`, and `nodeKindNotPresent`. A replay halt. |
 | 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. A torn tail on a read. A 0-byte or damaged header. The store directory is not accessible. The `lock` file is absent on a read. |
 

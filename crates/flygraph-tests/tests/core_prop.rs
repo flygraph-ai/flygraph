@@ -1,6 +1,6 @@
 use flygraph_core::{
-    ClaimId, CoreError, EdgeId, EventId, FixedClock, Graph, NodeId, Op, Reject, State, check,
-    replay, step,
+    ClaimId, CoreError, EdgeId, EventId, FixedClock, Graph, NodeId, NodeRef, Op, Reject, State,
+    WriteOp, check, replay, step,
 };
 use flygraph_store::{Store, log_path};
 use flygraph_tests::oracle::{
@@ -1349,6 +1349,126 @@ fn assert_key_rejects(graph: &mut Graph) {
         Err(CoreError::Rejected(Reject::EmptyKey)) => {}
         other => panic!("empty key precedence {other:?}"),
     }
+}
+
+#[test]
+fn node_ref_batch_matches_oracle() {
+    for use_key in [false, true] {
+        for retire in [false, true] {
+            assert_node_ref_batch(use_key, retire);
+        }
+    }
+}
+
+fn assert_node_ref_batch(use_key: bool, retire: bool) {
+    let dir = TempDir::new();
+    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("open"),
+    };
+    write_ok_prop(
+        &mut graph,
+        Op::AddKind {
+            kind: "n".to_string(),
+        },
+    );
+    write_ok_prop(
+        &mut graph,
+        Op::AddKind {
+            kind: "t".to_string(),
+        },
+    );
+    let node_ref = if use_key {
+        NodeRef::Key("alpha".to_string())
+    } else {
+        NodeRef::BatchOp(0)
+    };
+    let ids = match graph.write_batch_ref(&[
+        WriteOp::CreateNode {
+            key: Some("alpha".to_string()),
+            kind: "n".to_string(),
+            value: Some("v".to_string()),
+        },
+        WriteOp::SetNodeKind {
+            node: node_ref,
+            kind: "t".to_string(),
+            value: Some("w".to_string()),
+        },
+    ]) {
+        Ok(ids) => ids,
+        Err(_) => panic!("ref batch"),
+    };
+    assert_eq!(ids.len(), 2);
+    let created = ids[0].get();
+    let state = match graph.state() {
+        Some(state) => state.clone(),
+        None => panic!("state"),
+    };
+    let oracle_state = replay_oracle_ops(&[
+        OracleOp::AddKind {
+            kind: "n".to_string(),
+        },
+        OracleOp::AddKind {
+            kind: "t".to_string(),
+        },
+        OracleOp::CreateNode {
+            key: Some("alpha".to_string()),
+            kind: "n".to_string(),
+            value: Some("v".to_string()),
+        },
+        OracleOp::SetNodeKind {
+            node: created,
+            kind: "t".to_string(),
+            value: Some("w".to_string()),
+        },
+    ]);
+    assert_eq!(to_oracle_store(&state), oracle_state);
+    if retire {
+        assert_retired_key_ref(&mut graph, created);
+    }
+    assert_expect_last_id_mismatch(&mut graph);
+}
+
+fn assert_retired_key_ref(graph: &mut Graph, created: u64) {
+    write_ok_prop(
+        graph,
+        Op::RetireNode {
+            node: NodeId::new(created),
+        },
+    );
+    match graph.write_batch_ref(&[WriteOp::RetireNode {
+        node: NodeRef::Key("alpha".to_string()),
+    }]) {
+        Err(CoreError::KeyRetired { id, .. }) => assert_eq!(id, created),
+        other => panic!("retired {other:?}"),
+    }
+}
+
+fn assert_expect_last_id_mismatch(graph: &mut Graph) {
+    let last = graph.last_id();
+    match graph.write_batch_ref_expect(
+        &[WriteOp::AddKind {
+            kind: "z".to_string(),
+        }],
+        Some(last.saturating_sub(1)),
+    ) {
+        Err(CoreError::LastIdMismatch { actual, .. }) => assert_eq!(actual, last),
+        other => panic!("mismatch {other:?}"),
+    }
+}
+
+fn write_ok_prop(graph: &mut Graph, op: Op) {
+    if graph.write_at(op, 5).is_err() {
+        panic!("write");
+    }
+}
+
+fn replay_oracle_ops(ops: &[OracleOp]) -> OracleStore {
+    let mut store = oracle::genesis(5);
+    for op in ops {
+        store = oracle::apply(&store, 5, op);
+    }
+    store
 }
 
 #[test]

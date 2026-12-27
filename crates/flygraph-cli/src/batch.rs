@@ -1,7 +1,7 @@
 use crate::fail::{CliResult, Fail};
-use flygraph_core::{ClaimId, EdgeId, NodeId, Op};
+use flygraph_core::{ClaimId, EdgeId, NodeId, NodeRef, WriteOp};
 
-pub fn parse_batch(text: &str) -> CliResult<Vec<Op>> {
+pub fn parse_batch(text: &str) -> CliResult<Vec<WriteOp>> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(Fail::batch_parse(None, None, "empty", "empty", false));
@@ -13,7 +13,7 @@ pub fn parse_batch(text: &str) -> CliResult<Vec<Op>> {
     }
 }
 
-fn parse_array(text: &str) -> CliResult<Vec<Op>> {
+fn parse_array(text: &str) -> CliResult<Vec<WriteOp>> {
     let value = parse_json(text, None)?;
     match value {
         Json::Array(items) => {
@@ -27,7 +27,7 @@ fn parse_array(text: &str) -> CliResult<Vec<Op>> {
     }
 }
 
-fn parse_lines(text: &str) -> CliResult<Vec<Op>> {
+fn parse_lines(text: &str) -> CliResult<Vec<WriteOp>> {
     let mut ops = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -43,7 +43,7 @@ fn parse_lines(text: &str) -> CliResult<Vec<Op>> {
     Ok(ops)
 }
 
-fn op_from_json(value: Json, index: usize) -> CliResult<Op> {
+fn op_from_json(value: Json, index: usize) -> CliResult<WriteOp> {
     let object = match value {
         Json::Object(fields) => fields,
         _ => {
@@ -74,50 +74,50 @@ fn op_from_json(value: Json, index: usize) -> CliResult<Op> {
     }
     reject_unknown(&object, allowed_fields(op), index)?;
     match op {
-        "addKind" => Ok(Op::AddKind {
+        "addKind" => Ok(WriteOp::AddKind {
             kind: need_str(&object, "kind", index)?,
         }),
-        "retireKind" => Ok(Op::RetireKind {
+        "retireKind" => Ok(WriteOp::RetireKind {
             kind: need_str(&object, "kind", index)?,
         }),
-        "createNode" => Ok(Op::CreateNode {
+        "createNode" => Ok(WriteOp::CreateNode {
             key: opt_str(&object, "key", index)?,
             kind: need_str(&object, "kind", index)?,
             value: opt_str(&object, "value", index)?,
         }),
-        "setNodeKind" => Ok(Op::SetNodeKind {
-            node: NodeId::new(need_u64(&object, "node", index)?),
+        "setNodeKind" => Ok(WriteOp::SetNodeKind {
+            node: need_node_ref(&object, index, "node", "nodeKey", "nodeOp")?,
             kind: need_str(&object, "kind", index)?,
             value: opt_str(&object, "value", index)?,
         }),
-        "unsetNodeKind" => Ok(Op::UnsetNodeKind {
-            node: NodeId::new(need_u64(&object, "node", index)?),
+        "unsetNodeKind" => Ok(WriteOp::UnsetNodeKind {
+            node: need_node_ref(&object, index, "node", "nodeKey", "nodeOp")?,
             kind: need_str(&object, "kind", index)?,
         }),
-        "retireNode" => Ok(Op::RetireNode {
-            node: NodeId::new(need_u64(&object, "node", index)?),
+        "retireNode" => Ok(WriteOp::RetireNode {
+            node: need_node_ref(&object, index, "node", "nodeKey", "nodeOp")?,
         }),
-        "createEdge" => Ok(Op::CreateEdge {
-            src: NodeId::new(need_u64(&object, "src", index)?),
-            dst: NodeId::new(need_u64(&object, "dst", index)?),
+        "createEdge" => Ok(WriteOp::CreateEdge {
+            src: need_node_ref(&object, index, "src", "srcKey", "srcOp")?,
+            dst: need_node_ref(&object, index, "dst", "dstKey", "dstOp")?,
             kind: need_str(&object, "kind", index)?,
         }),
-        "labelEdge" => Ok(Op::LabelEdge {
+        "labelEdge" => Ok(WriteOp::LabelEdge {
             edge: EdgeId::new(need_u64(&object, "edge", index)?),
             kind: need_str(&object, "kind", index)?,
         }),
-        "retireEdge" => Ok(Op::RetireEdge {
+        "retireEdge" => Ok(WriteOp::RetireEdge {
             edge: EdgeId::new(need_u64(&object, "edge", index)?),
         }),
-        "acquireClaim" => Ok(Op::AcquireClaim {
-            node: NodeId::new(need_u64(&object, "node", index)?),
+        "acquireClaim" => Ok(WriteOp::AcquireClaim {
+            node: need_node_ref(&object, index, "node", "nodeKey", "nodeOp")?,
             holder: need_str(&object, "holder", index)?,
             expires_at: need_i64(&object, "expiresAt", index)?,
         }),
-        "retireClaim" => Ok(Op::RetireClaim {
+        "retireClaim" => Ok(WriteOp::RetireClaim {
             claim: ClaimId::new(need_u64(&object, "claim", index)?),
         }),
-        "transferClaim" => Ok(Op::TransferClaim {
+        "transferClaim" => Ok(WriteOp::TransferClaim {
             old: ClaimId::new(need_u64(&object, "claim", index)?),
             holder: need_str(&object, "holder", index)?,
             expires_at: need_i64(&object, "expiresAt", index)?,
@@ -154,13 +154,15 @@ fn allowed_fields(op: &str) -> &'static [&'static str] {
     match op {
         "addKind" | "retireKind" => &["op", "kind"],
         "createNode" => &["op", "key", "kind", "value"],
-        "setNodeKind" => &["op", "node", "kind", "value"],
-        "unsetNodeKind" => &["op", "node", "kind"],
-        "retireNode" => &["op", "node"],
-        "createEdge" => &["op", "src", "dst", "kind"],
+        "setNodeKind" => &["op", "node", "nodeKey", "nodeOp", "kind", "value"],
+        "unsetNodeKind" => &["op", "node", "nodeKey", "nodeOp", "kind"],
+        "retireNode" => &["op", "node", "nodeKey", "nodeOp"],
+        "createEdge" => &[
+            "op", "src", "srcKey", "srcOp", "dst", "dstKey", "dstOp", "kind",
+        ],
         "labelEdge" => &["op", "edge", "kind"],
         "retireEdge" => &["op", "edge"],
-        "acquireClaim" => &["op", "node", "holder", "expiresAt"],
+        "acquireClaim" => &["op", "node", "nodeKey", "nodeOp", "holder", "expiresAt"],
         "retireClaim" => &["op", "claim"],
         "transferClaim" => &["op", "claim", "holder", "expiresAt"],
         _ => &["op"],
@@ -215,6 +217,36 @@ fn opt_str(object: &[(String, Json)], key: &str, index: usize) -> CliResult<Opti
         Some(Json::Null) | None => Ok(None),
         _ => Err(batch_field(index, key, "badType")),
     }
+}
+
+fn need_node_ref(
+    object: &[(String, Json)],
+    index: usize,
+    id_field: &'static str,
+    key_field: &'static str,
+    op_field: &'static str,
+) -> CliResult<NodeRef> {
+    let has_id = field(object, id_field).is_some();
+    let has_key = field(object, key_field).is_some();
+    let has_op = field(object, op_field).is_some();
+    match (has_id, has_key, has_op) {
+        (true, false, false) => Ok(NodeRef::Id(NodeId::new(need_u64(object, id_field, index)?))),
+        (false, true, false) => Ok(NodeRef::Key(need_str(object, key_field, index)?)),
+        (false, false, true) => Ok(NodeRef::BatchOp(need_batch_op(object, op_field, index)?)),
+        (false, false, false) => Err(batch_ref_fail(index, id_field, "missingField")),
+        (true, true, _) => Err(batch_ref_fail(index, key_field, "exclusiveField")),
+        (true, false, true) => Err(batch_ref_fail(index, op_field, "exclusiveField")),
+        (false, true, true) => Err(batch_ref_fail(index, op_field, "exclusiveField")),
+    }
+}
+
+fn need_batch_op(object: &[(String, Json)], key: &str, index: usize) -> CliResult<usize> {
+    let value = need_u64(object, key, index)?;
+    usize::try_from(value).map_err(|_| batch_ref_fail(index, key, "badType"))
+}
+
+fn batch_ref_fail(index: usize, field: &str, reason: &'static str) -> Box<Fail> {
+    Fail::batch_parse(Some(index), Some(field), reason, field, true)
 }
 
 fn need_u64(object: &[(String, Json)], key: &str, index: usize) -> CliResult<u64> {

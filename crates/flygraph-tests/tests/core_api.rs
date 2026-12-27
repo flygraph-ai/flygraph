@@ -1,7 +1,7 @@
 use flygraph_core::{
     Category, ClaimId, CoreError, EdgeId, EventId, FixedClock, Graph, LogEvent, MAX_EVENT_ID,
-    MAX_PAYLOAD, NodeId, Op, Reason, Record, Reject, State, as_of, check, effective_time,
-    encode_record, genesis, reject_category, replay, step, write_event,
+    MAX_PAYLOAD, NodeId, NodeRef, Op, Reason, Record, Reject, State, WriteOp, as_of, check,
+    effective_time, encode_record, genesis, reject_category, replay, step, write_event,
 };
 use flygraph_spec::{encode_frame, encode_header, log_header};
 use flygraph_store::{Store, log_path};
@@ -2192,4 +2192,150 @@ fn graph_ready_filtered_honors_all_of() {
     );
     assert_eq!(both.len(), oracle_both.len());
     assert_eq!(both[0].node.get(), oracle_both[0].node);
+}
+
+#[test]
+fn locked_node_ref_and_expect_last_id() {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    seed_ref_kinds(&mut graph);
+    write_ref_batch(&mut graph);
+    assert_mine_title(&graph);
+    assert_expect_mismatch(&mut graph);
+    assert_missing_key_ref(&mut graph);
+    assert_batch_op_errors(&mut graph);
+    retire_mine_and_reject_key(&mut graph);
+}
+
+fn seed_ref_kinds(graph: &mut Graph) {
+    write_op(
+        graph,
+        Op::AddKind {
+            kind: "task".to_string(),
+        },
+    );
+    write_op(
+        graph,
+        Op::AddKind {
+            kind: "title".to_string(),
+        },
+    );
+}
+
+fn write_ref_batch(graph: &mut Graph) {
+    let ids = match graph.write_batch_ref(&[
+        WriteOp::CreateNode {
+            key: Some("mine".to_string()),
+            kind: "task".to_string(),
+            value: None,
+        },
+        WriteOp::SetNodeKind {
+            node: NodeRef::Key("mine".to_string()),
+            kind: "title".to_string(),
+            value: Some("ok".to_string()),
+        },
+        WriteOp::SetNodeKind {
+            node: NodeRef::BatchOp(0),
+            kind: "task".to_string(),
+            value: Some("again".to_string()),
+        },
+    ]) {
+        Ok(ids) => ids,
+        Err(_) => panic!("ref batch"),
+    };
+    assert_eq!(ids.len(), 3);
+}
+
+fn assert_mine_title(graph: &Graph) {
+    match graph.node_by_key("mine") {
+        Some(view) => {
+            assert!(
+                view.kinds
+                    .iter()
+                    .any(|pair| pair.0 == "title" && pair.1.as_deref() == Some("ok"))
+            );
+        }
+        None => panic!("mine"),
+    }
+}
+
+fn assert_expect_mismatch(graph: &mut Graph) {
+    let last = graph.last_id();
+    match graph.write_batch_ref_expect(
+        &[WriteOp::AddKind {
+            kind: "other".to_string(),
+        }],
+        Some(last + 1),
+    ) {
+        Err(CoreError::LastIdMismatch { expected, actual }) => {
+            assert_eq!(expected, last + 1);
+            assert_eq!(actual, last);
+            assert_eq!(
+                CoreError::LastIdMismatch { expected, actual }.category(),
+                Category::Conflict
+            );
+        }
+        other => panic!("expect last id {other:?}"),
+    }
+}
+
+fn assert_missing_key_ref(graph: &mut Graph) {
+    match graph.write_batch_ref(&[WriteOp::SetNodeKind {
+        node: NodeRef::Key("missing".to_string()),
+        kind: "title".to_string(),
+        value: None,
+    }]) {
+        Err(CoreError::KeyMissing { key, index }) => {
+            assert_eq!(key, "missing");
+            assert_eq!(index, Some(0));
+        }
+        other => panic!("missing key {other:?}"),
+    }
+}
+
+fn assert_batch_op_errors(graph: &mut Graph) {
+    match graph.write_batch_ref(&[
+        WriteOp::AddKind {
+            kind: "skip".to_string(),
+        },
+        WriteOp::RetireNode {
+            node: NodeRef::BatchOp(0),
+        },
+    ]) {
+        Err(CoreError::BatchRef {
+            index: 1,
+            code: "batchOpKind",
+            ..
+        }) => {}
+        other => panic!("batch op kind {other:?}"),
+    }
+    match graph.write_batch_ref(&[WriteOp::RetireNode {
+        node: NodeRef::BatchOp(0),
+    }]) {
+        Err(CoreError::BatchRef {
+            index: 0,
+            code: "batchOpRange",
+            ..
+        }) => {}
+        other => panic!("batch op range {other:?}"),
+    }
+}
+
+fn retire_mine_and_reject_key(graph: &mut Graph) {
+    let mine = match graph.node_by_key("mine") {
+        Some(view) => view.node,
+        None => panic!("mine id"),
+    };
+    write_op(graph, Op::RetireNode { node: mine });
+    match graph.write_batch_ref(&[WriteOp::SetNodeKind {
+        node: NodeRef::Key("mine".to_string()),
+        kind: "title".to_string(),
+        value: None,
+    }]) {
+        Err(CoreError::KeyRetired { key, id, .. }) => {
+            assert_eq!(key, "mine");
+            assert_ne!(id, 0);
+        }
+        other => panic!("retired key {other:?}"),
+    }
 }

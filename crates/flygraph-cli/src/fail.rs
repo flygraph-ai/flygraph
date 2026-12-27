@@ -38,6 +38,8 @@ pub struct Fail {
     pub op_index: Option<u64>,
     pub field: Option<String>,
     pub valid_ops: Option<Vec<&'static str>>,
+    pub expected_last_id: Option<u64>,
+    pub last_id: Option<u64>,
 }
 
 impl Fail {
@@ -95,6 +97,8 @@ impl Fail {
             op_index: None,
             field: None,
             valid_ops: None,
+            expected_last_id: None,
+            last_id: None,
         }
     }
 
@@ -128,6 +132,17 @@ impl Fail {
     }
 
     fn from_core_inner(error: CoreError) -> Self {
+        if let Some((key, retired)) = error.key_error() {
+            let mut fail = match retired {
+                Some(id) => Self::retired_key(key, id),
+                None => Self::missing_key(key),
+            };
+            fail.op_index = error.batch_index().map(|index| index as u64);
+            return *fail;
+        }
+        if let CoreError::BatchRef { index, field, code } = error {
+            return *Self::batch_parse(Some(index), Some(field), code, field, true);
+        }
         let category = error.category();
         let mut fail = Self {
             exit: category.exit_code() as u8,
@@ -147,8 +162,10 @@ impl Fail {
             hint: None,
             unknown_kinds: None,
             op_index: error.batch_index().map(|index| index as u64),
-            field: None,
+            field: error.batch_ref_field().map(String::from),
             valid_ops: None,
+            expected_last_id: None,
+            last_id: None,
         };
         fill_core_fields(&mut fail, &error);
         fail
@@ -175,6 +192,8 @@ impl Fail {
             op_index: None,
             field: None,
             valid_ops: None,
+            expected_last_id: None,
+            last_id: None,
         })
     }
 
@@ -221,6 +240,8 @@ impl Fail {
             let items: Vec<String> = ops.iter().map(|op| String::from(*op)).collect();
             fields.push(("validOps", string_list(&items)));
         }
+        push_opt_u64(&mut fields, "expectedLastId", self.expected_last_id);
+        push_opt_u64(&mut fields, "lastId", self.last_id);
         object(&fields)
     }
 }
@@ -243,6 +264,15 @@ fn fill_core_fields(fail: &mut Fail, error: &CoreError) {
         }
         CoreError::Rejected(reject) | CoreError::BatchRejected { reject, .. } => {
             fail.reject = Some(String::from(reject.as_str()));
+        }
+        CoreError::LastIdMismatch { expected, actual } => {
+            fail.expected_last_id = Some(*expected);
+            fail.last_id = Some(*actual);
+        }
+        CoreError::BatchRef { code, field, .. } => {
+            fail.reason = Some(String::from(*code));
+            fail.field = Some(String::from(*field));
+            fail.valid_ops = Some(BATCH_OPS.to_vec());
         }
         _ => {}
     }

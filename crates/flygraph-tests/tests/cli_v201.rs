@@ -437,15 +437,25 @@ fn key_flag_on_id_commands_is_unexpected() {
     let temp = TempDir::new();
     let store = temp.store();
     seed(store.as_path());
-    let cases = [
+    let missing = [
         vec!["node", "set-kind", "--key", "mine", "--kind", "done"],
         vec!["node", "unset-kind", "--key", "mine", "--kind", "task"],
         vec!["node", "retire", "--key", "mine"],
         vec!["node", "history", "--key", "mine"],
+    ];
+    for args in missing {
+        let output = run(store.as_path(), &args);
+        assert_fail(&output, 3, "notFound");
+        let err = stderr_text(&output);
+        if err.contains("\"id\":0") || !err.contains("\"key\":\"mine\"") {
+            panic!("missing write key {err}");
+        }
+    }
+    let unexpected = [
         vec!["edge", "record", "--key", "mine"],
         vec!["claim", "acquire", "--key", "mine"],
     ];
-    for args in cases {
+    for args in unexpected {
         let output = run(store.as_path(), &args);
         assert_fail(&output, 2, "unexpectedFlag");
         let err = stderr_text(&output);

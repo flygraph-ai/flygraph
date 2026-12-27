@@ -102,6 +102,9 @@ fn header_short_legacy_and_versions() {
     assert_eq!(decode_header(&v0), Err(HeaderError::BadVersion));
     let v1 = encode_header_v(1, 1);
     assert_eq!(decode_header(&v1), Err(HeaderError::BadVersion));
+    let v1_golden = hex("464c5947524150480100000000000000010000000000000000000000f08042ed");
+    assert_eq!(v1.as_slice(), v1_golden.as_slice());
+    assert_eq!(decode_header(&v1_golden), Err(HeaderError::BadVersion));
     assert_eq!(FORMAT_VERSION, 2);
 }
 

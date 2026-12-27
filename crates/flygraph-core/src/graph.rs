@@ -36,6 +36,10 @@ impl Graph {
         Self::open_shared_with_clock(dir, SystemClock)
     }
 
+    pub fn open_shared_wait(dir: &Path, wait_ms: u64) -> Result<Self, CoreError> {
+        Self::open_shared_wait_with_clock(dir, wait_ms, SystemClock)
+    }
+
     pub fn open_with_clock(dir: &Path, clock: impl Clock + 'static) -> Result<Self, CoreError> {
         let store = Store::open(dir).map_err(map_store)?;
         Self::finish(store, Box::new(clock), true)
@@ -60,6 +64,15 @@ impl Graph {
         clock: impl Clock + 'static,
     ) -> Result<Self, CoreError> {
         let store = Store::open_shared(dir).map_err(map_store)?;
+        Self::finish(store, Box::new(clock), false)
+    }
+
+    pub fn open_shared_wait_with_clock(
+        dir: &Path,
+        wait_ms: u64,
+        clock: impl Clock + 'static,
+    ) -> Result<Self, CoreError> {
+        let store = Store::open_shared_wait(dir, wait_ms).map_err(map_store)?;
         Self::finish(store, Box::new(clock), false)
     }
 
@@ -258,19 +271,14 @@ impl Graph {
         ts: i64,
         depends_on: &[&str],
         done_kinds: &[&str],
-        include_kinds: &[&str],
-        exclude_kinds: &[&str],
+        all_of: &[&str],
+        any_of: &[&str],
+        none_of: &[&str],
     ) -> Vec<NodeView> {
         match &self.state {
-            Some(state) => ready_filtered(
-                state,
-                ts,
-                depends_on,
-                done_kinds,
-                &[],
-                include_kinds,
-                exclude_kinds,
-            ),
+            Some(state) => {
+                ready_filtered(state, ts, depends_on, done_kinds, all_of, any_of, none_of)
+            }
             None => Vec::new(),
         }
     }

@@ -768,6 +768,119 @@ fn reject_cases() -> Vec<(Vec<Op>, Op, i64, Reject)> {
             1,
             Reject::ClockRewind,
         ),
+        (
+            Vec::new(),
+            Op::AddKind {
+                kind: String::new(),
+            },
+            2,
+            Reject::EmptyKind,
+        ),
+        (
+            vec![person.clone()],
+            Op::CreateNode {
+                key: Some(String::new()),
+                kind: "missing".to_string(),
+                value: None,
+            },
+            2,
+            Reject::EmptyKey,
+        ),
+        (
+            vec![
+                person.clone(),
+                Op::CreateNode {
+                    key: Some("alpha".to_string()),
+                    kind: "person".to_string(),
+                    value: None,
+                },
+                Op::RetireNode {
+                    node: NodeId::new(3),
+                },
+            ],
+            Op::CreateNode {
+                key: Some("alpha".to_string()),
+                kind: "missing".to_string(),
+                value: None,
+            },
+            2,
+            Reject::KeyWasRetired,
+        ),
+        (
+            vec![
+                person.clone(),
+                Op::CreateNode {
+                    key: Some("alpha".to_string()),
+                    kind: "person".to_string(),
+                    value: None,
+                },
+            ],
+            Op::CreateNode {
+                key: Some("alpha".to_string()),
+                kind: "missing".to_string(),
+                value: None,
+            },
+            2,
+            Reject::KeyExists,
+        ),
+        (
+            vec![person.clone()],
+            Op::CreateNode {
+                key: Some("beta".to_string()),
+                kind: String::new(),
+                value: None,
+            },
+            2,
+            Reject::KindInactive,
+        ),
+        (
+            vec![person.clone(), node_a.clone()],
+            Op::UnsetNodeKind {
+                node: NodeId::new(3),
+                kind: "knows".to_string(),
+            },
+            2,
+            Reject::NodeKindNotPresent,
+        ),
+        (
+            vec![
+                person.clone(),
+                knows.clone(),
+                node_a.clone(),
+                node_b.clone(),
+                Op::CreateEdge {
+                    src: NodeId::new(4),
+                    dst: NodeId::new(5),
+                    kind: "knows".to_string(),
+                },
+            ],
+            Op::CreateEdge {
+                src: NodeId::new(4),
+                dst: NodeId::new(5),
+                kind: "knows".to_string(),
+            },
+            2,
+            Reject::EdgeExists,
+        ),
+        (
+            vec![
+                person.clone(),
+                knows.clone(),
+                node_a.clone(),
+                node_b.clone(),
+                Op::CreateEdge {
+                    src: NodeId::new(4),
+                    dst: NodeId::new(5),
+                    kind: "knows".to_string(),
+                },
+            ],
+            Op::LabelEdge {
+                edge: EdgeId::new(6),
+                kind: "knows".to_string(),
+            },
+            2,
+            Reject::EdgeExists,
+        ),
     ]
 }
 
@@ -1304,6 +1417,8 @@ fn assert_not_found_rejects() {
 fn assert_conflict_rejects() {
     assert_reject_category(Reject::NodeHeld, Category::Conflict, 4);
     assert_reject_category(Reject::ClaimExpired, Category::Conflict, 4);
+    assert_reject_category(Reject::KeyExists, Category::Conflict, 4);
+    assert_reject_category(Reject::EdgeExists, Category::Conflict, 4);
 }
 
 fn assert_invariant_rejects() {
@@ -1311,11 +1426,15 @@ fn assert_invariant_rejects() {
         Reject::TooLarge,
         Reject::IdsExhausted,
         Reject::ClockRewind,
+        Reject::EmptyKind,
         Reject::KindWasRetired,
         Reject::KindExists,
         Reject::KindAlreadyRetired,
+        Reject::EmptyKey,
+        Reject::KeyWasRetired,
         Reject::KindInactive,
         Reject::NodeRetired,
+        Reject::NodeKindNotPresent,
         Reject::EdgeRetired,
         Reject::EndpointRetired,
         Reject::ClaimNodeRetired,

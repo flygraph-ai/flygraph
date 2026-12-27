@@ -309,8 +309,14 @@ pub fn nodes_by_value(state: &State, kind: Option<&str>, value: &str) -> Vec<Nod
     nodes_filtered(state, &[], &[], &[], kind, Some(value))
 }
 
-fn blocked_by(state: &State, node: NodeId, depends_on: &[&str], done_kinds: &[&str]) -> bool {
-    active_edges(state).iter().any(|edge| {
+fn blocked_by(
+    state: &State,
+    edges: &[EdgeView],
+    node: NodeId,
+    depends_on: &[&str],
+    done_kinds: &[&str],
+) -> bool {
+    edges.iter().any(|edge| {
         edge.src == node
             && (depends_on.is_empty() || depends_on.contains(&edge.kind.as_str()))
             && node_live(state, edge.dst)
@@ -329,13 +335,14 @@ pub fn ready_filtered(
     any_of: &[&str],
     none_of: &[&str],
 ) -> Vec<NodeView> {
+    let edges = active_edges(state);
     ready(state, ts)
         .into_iter()
         .filter(|view| {
             has_all(view, all_of)
                 && has_any(view, any_of)
                 && has_none(view, none_of)
-                && !blocked_by(state, view.node, depends_on, done_kinds)
+                && !blocked_by(state, &edges, view.node, depends_on, done_kinds)
         })
         .collect()
 }

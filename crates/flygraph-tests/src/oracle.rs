@@ -1622,8 +1622,14 @@ pub fn ready(store: &Store, ts: i64) -> Vec<NodeView> {
         .collect()
 }
 
-fn blocked_by(store: &Store, node: u64, depends_on: &[String], done_kinds: &[String]) -> bool {
-    active_edges(store).iter().any(|edge| {
+fn blocked_by(
+    store: &Store,
+    edges: &[EdgeView],
+    node: u64,
+    depends_on: &[String],
+    done_kinds: &[String],
+) -> bool {
+    edges.iter().any(|edge| {
         edge.src == node
             && (depends_on.is_empty() || depends_on.iter().any(|kind| kind == &edge.kind))
             && node_live(store, edge.dst)
@@ -1642,13 +1648,14 @@ pub fn ready_filtered(
     any_of: &[String],
     none_of: &[String],
 ) -> Vec<NodeView> {
+    let edges = active_edges(store);
     ready(store, ts)
         .into_iter()
         .filter(|view| {
             has_all(view, all_of)
                 && has_any(view, any_of)
                 && has_none(view, none_of)
-                && !blocked_by(store, view.node, depends_on, done_kinds)
+                && !blocked_by(store, &edges, view.node, depends_on, done_kinds)
         })
         .collect()
 }

@@ -344,6 +344,20 @@ fn header_golden_matches_oracle() {
     }
 }
 
+fn assert_v1_header_golden() {
+    let v1 = encode_header_version(1, log_header());
+    let v1_golden = hex("464c5947524150480100000000000000010000000000000000000000f08042ed");
+    assert_eq!(v1.as_slice(), v1_golden.as_slice());
+    assert_eq!(
+        oracle::encode_header_v(1, 1).as_slice(),
+        v1_golden.as_slice()
+    );
+    assert_eq!(decode_header(&v1), Err(HeaderError::BadVersion));
+    assert_eq!(decode_header(&v1_golden), Err(HeaderError::BadVersion));
+    assert_header_eq(&v1);
+    assert_header_eq(&v1_golden);
+}
+
 #[test]
 fn header_refusals_match_oracle() {
     let golden = encode_header(log_header());
@@ -353,11 +367,9 @@ fn header_refusals_match_oracle() {
     assert_eq!(decode_header(&legacy), Err(HeaderError::CorruptHeader));
     assert_header_eq(&legacy);
     let v0 = encode_header_version(0, log_header());
-    let v1 = encode_header_version(1, log_header());
     assert_eq!(decode_header(&v0), Err(HeaderError::BadVersion));
-    assert_eq!(decode_header(&v1), Err(HeaderError::BadVersion));
     assert_header_eq(&v0);
-    assert_header_eq(&v1);
+    assert_v1_header_golden();
     assert_eq!(FORMAT_VERSION, 2);
     let zero = encode_header(Header { first_seq: 0 });
     assert_eq!(decode_header(&zero), Err(HeaderError::CorruptHeader));

@@ -22,10 +22,11 @@ pub use flygraph_spec::{
 };
 pub use graph::{Graph, reject_of};
 pub use observe::{
-    EdgeView, EntityType, NodeView, Observation, active_claims, active_edges, active_nodes, as_of,
-    claim_of, claims_filtered, edge_view, edges_filtered, entity_type, event_of, filter_nodes,
-    kinds_of, list_edges, list_nodes, node_by_key, node_kind_rows, node_view, nodes_by_value,
-    nodes_filtered, observe, ready, ready_filtered, unclaimed_filtered, unknown_kinds,
+    EdgeView, EntityType, KeyLookup, NodeView, Observation, active_claims, active_edges,
+    active_nodes, as_of, claim_of, claims_filtered, edge_view, edges_filtered, entity_type,
+    event_of, filter_nodes, key_lookup, kinds_of, list_edges, list_nodes, node_by_key,
+    node_kind_rows, node_view, nodes_by_value, nodes_filtered, observe, ready, ready_filtered,
+    unclaimed_filtered, unknown_kinds,
 };
 pub use replay::{
     Outcome, Reason, effective_time, expected_seq, genesis_event, replay, write_event,

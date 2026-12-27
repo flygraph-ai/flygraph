@@ -296,15 +296,18 @@ fn assert_base_observers(state: &State, oracle_state: &OracleStore, ts: i64) {
 }
 
 fn pick_filter<'a>(kinds: &'a [&'a str], seed: u64, salt: u64) -> Vec<&'a str> {
-    if kinds.is_empty() || seed.wrapping_add(salt).is_multiple_of(3) {
+    if kinds.is_empty() || seed.wrapping_add(salt).is_multiple_of(4) {
         return Vec::new();
     }
-    let index = (seed.wrapping_add(salt) as usize) % kinds.len();
-    if seed.wrapping_add(salt).is_multiple_of(2) {
-        vec![kinds[index]]
-    } else {
-        kinds.iter().copied().take(2).collect()
-    }
+    let start = (seed.wrapping_add(salt) as usize) % kinds.len();
+    let take = 1 + ((seed.wrapping_add(salt.wrapping_mul(3)) as usize) % kinds.len());
+    kinds
+        .iter()
+        .copied()
+        .cycle()
+        .skip(start)
+        .take(take)
+        .collect()
 }
 
 fn sample_value(state: &State) -> String {
@@ -329,9 +332,15 @@ fn assert_claim_rows(got: &[flygraph_core::ClaimRow], want: &[oracle::ClaimRow])
     }
 }
 
-fn assert_filtered_observers(state: &State, oracle_state: &OracleStore, ts: i64, kinds: &[String]) {
+fn assert_filtered_observers(
+    state: &State,
+    oracle_state: &OracleStore,
+    ts: i64,
+    kinds: &[String],
+    filter_seed: u64,
+) {
     let kind_refs = refs(kinds);
-    let seed = state.last_id();
+    let seed = state.last_id() ^ filter_seed;
     let all_of = pick_filter(&kind_refs, seed, 1);
     let any_of = pick_filter(&kind_refs, seed, 2);
     let none_of = pick_filter(&kind_refs, seed, 3);
@@ -403,6 +412,26 @@ fn assert_ready_filters(
             oracle_state,
             ts,
             &[],
+            &owned(filters.any_of),
+            &owned(filters.none_of),
+        ),
+    );
+    let mut unclaimed_all =
+        flygraph_core::unclaimed_filtered(state, ts, filters.any_of, filters.none_of);
+    if !filters.all_of.is_empty() {
+        unclaimed_all.retain(|view| {
+            filters
+                .all_of
+                .iter()
+                .all(|kind| view.kinds.iter().any(|pair| pair.0 == *kind))
+        });
+    }
+    assert_nodes(
+        &unclaimed_all,
+        &oracle::unclaimed_filtered(
+            oracle_state,
+            ts,
+            &owned(filters.all_of),
             &owned(filters.any_of),
             &owned(filters.none_of),
         ),
@@ -487,14 +516,45 @@ fn assert_unknown_and_types(state: &State, oracle_state: &OracleStore, kinds: &[
     }
 }
 
-fn assert_observers(state: &State, oracle_state: &OracleStore, ts: i64, kinds: &[String]) {
+fn assert_observers(
+    state: &State,
+    oracle_state: &OracleStore,
+    ts: i64,
+    kinds: &[String],
+    filter_seed: u64,
+) {
     assert_base_observers(state, oracle_state, ts);
-    assert_filtered_observers(state, oracle_state, ts, kinds);
+    assert_filtered_observers(state, oracle_state, ts, kinds, filter_seed);
     assert_unknown_and_types(state, oracle_state, kinds);
     for row in &state.nodes {
         if let flygraph_core::NodeAction::Create { key: Some(key) } = &row.action {
             assert_node_by_key(state, oracle_state, key);
+            assert_key_lookup(state, key);
         }
+    }
+    assert_eq!(
+        flygraph_core::key_lookup(state, "missing-key"),
+        flygraph_core::KeyLookup::Missing
+    );
+}
+
+fn assert_key_lookup(state: &State, key: &str) {
+    match flygraph_core::key_lookup(state, key) {
+        flygraph_core::KeyLookup::Active(node) => {
+            assert!(flygraph_core::node_by_key(state, key).is_some());
+            assert_eq!(
+                flygraph_core::node_by_key(state, key).map(|view| view.node),
+                Some(node)
+            );
+        }
+        flygraph_core::KeyLookup::Retired(node) => {
+            assert!(flygraph_core::node_by_key(state, key).is_none());
+            assert_eq!(
+                flygraph_core::entity_type(state, flygraph_core::EventId::new(node.get())),
+                flygraph_core::EntityType::RetiredNode
+            );
+        }
+        flygraph_core::KeyLookup::Missing => panic!("key lookup"),
     }
 }
 
@@ -738,7 +798,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[test]
-    fn random_ops_match_oracle(choices in prop::collection::vec(arb_choice(), 8..28), times in prop::collection::vec(0i64..16, 8..28)) {
+    fn random_ops_match_oracle(choices in prop::collection::vec(arb_choice(), 8..28), times in prop::collection::vec(0i64..16, 8..28), filter_seed in any::<u64>()) {
         let dir = TempDir::new();
         let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
             Ok(graph) => graph,
@@ -779,7 +839,7 @@ proptest! {
             };
             let kinds = oracle::kinds_of(&oracle_state);
             for ts in observe_times(oracle_state.last_time()) {
-                assert_observers(state, &oracle_state, ts, &kinds);
+                assert_observers(state, &oracle_state, ts, &kinds, filter_seed);
             }
             let mut id = 1;
             while id <= state.last_id() {
@@ -803,7 +863,7 @@ proptest! {
         };
         let kinds = oracle::kinds_of(&oracle_state);
         for ts in observe_times(oracle_state.last_time()) {
-            assert_observers(state, &oracle_state, ts, &kinds);
+            assert_observers(state, &oracle_state, ts, &kinds, filter_seed);
         }
         let log_events = reopened.log_events();
         let state_events = reopened.events();
@@ -937,7 +997,10 @@ fn reject_partial_batch(graph: &mut Graph) {
             kind: "n".to_string(),
         },
     ]) {
-        Err(CoreError::Rejected(Reject::KindExists)) => {}
+        Err(CoreError::BatchRejected {
+            index: 1,
+            reject: Reject::KindExists,
+        }) => {}
         other => panic!("batch reject {other:?}"),
     }
     assert_eq!(graph.last_id(), before);
@@ -1228,6 +1291,22 @@ fn assert_claims_and_keys(graph: &mut Graph) {
         },
     );
     assert!(graph.node_by_key("alpha").is_none());
+    assert_retired_and_missing_keys(graph);
+    assert_key_rejects(graph);
+}
+
+fn assert_retired_and_missing_keys(graph: &Graph) {
+    assert_eq!(
+        graph.key_lookup("alpha"),
+        flygraph_core::KeyLookup::Retired(NodeId::new(5))
+    );
+    assert_eq!(
+        graph.key_lookup("missing"),
+        flygraph_core::KeyLookup::Missing
+    );
+}
+
+fn assert_key_rejects(graph: &mut Graph) {
     match graph.write_at(
         Op::CreateNode {
             key: Some("alpha".to_string()),

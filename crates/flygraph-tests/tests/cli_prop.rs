@@ -664,7 +664,11 @@ fn seed_nodes(store: &Path, node_count: usize) -> Vec<u64> {
     while index < node_count {
         let key = format!("k{index}");
         let value = format!("v{index}");
-        let kind = if index % 2 == 0 { "task" } else { "done" };
+        let kind = if index.is_multiple_of(2) {
+            "task"
+        } else {
+            "done"
+        };
         let created = ok(
             store,
             &[
@@ -683,7 +687,11 @@ fn seed_edges(store: &Path, nodes: &[u64], edge_count: usize) -> Vec<u64> {
     while index < edge_count && nodes.len() >= 2 {
         let src = nodes[index % nodes.len()];
         let dst = nodes[(index + 1) % nodes.len()];
-        let kind = if index % 2 == 0 { "depends" } else { "knows" };
+        let kind = if index.is_multiple_of(2) {
+            "depends"
+        } else {
+            "knows"
+        };
         let recorded = ok(
             store,
             &["edge", "record", &src.to_string(), &dst.to_string(), kind],
@@ -948,6 +956,35 @@ proptest! {
         let mut kind_args = prefix.clone();
         kind_args.extend_from_slice(&["node", "list", "--kind", "task"]);
         assert_nodes(&store, &kind_args, &kinded, &[]);
+        let excluded = oracle::nodes_filtered(
+            &state,
+            &[],
+            &[],
+            &["done".to_string()],
+            None,
+            None,
+        );
+        let mut exclude_args = prefix.clone();
+        exclude_args.extend_from_slice(&["node", "list", "--exclude-kind", "done"]);
+        assert_nodes(&store, &exclude_args, &excluded, &[]);
+        let kind_excluded = oracle::nodes_filtered(
+            &state,
+            &[],
+            &["task".to_string()],
+            &["done".to_string()],
+            None,
+            None,
+        );
+        let mut kind_exclude_args = prefix.clone();
+        kind_exclude_args.extend_from_slice(&[
+            "node",
+            "list",
+            "--kind",
+            "task",
+            "--exclude-kind",
+            "done",
+        ]);
+        assert_nodes(&store, &kind_exclude_args, &kind_excluded, &[]);
         let all_of = oracle::nodes_filtered(
             &state,
             &["task".to_string()],
@@ -1013,10 +1050,32 @@ proptest! {
             "done",
         ]);
         assert_nodes(&store, &done_args, &ready_done, &[]);
+        let ready_excluded = oracle::ready_filtered(
+            &state,
+            ts,
+            &[],
+            &[],
+            &[],
+            &[],
+            &["done".to_string()],
+        );
+        let mut ready_exclude_args = prefix.clone();
+        ready_exclude_args.extend_from_slice(&["node", "ready", "--exclude-kind", "done"]);
+        assert_nodes(&store, &ready_exclude_args, &ready_excluded, &[]);
         let unclaimed = oracle::unclaimed_filtered(&state, ts, &[], &[], &[]);
         let mut unclaimed_args = prefix.clone();
         unclaimed_args.extend_from_slice(&["node", "unclaimed"]);
         assert_nodes(&store, &unclaimed_args, &unclaimed, &[]);
+        let unclaimed_excluded = oracle::unclaimed_filtered(
+            &state,
+            ts,
+            &[],
+            &[],
+            &["done".to_string()],
+        );
+        let mut unclaimed_exclude_args = prefix.clone();
+        unclaimed_exclude_args.extend_from_slice(&["node", "unclaimed", "--exclude-kind", "done"]);
+        assert_nodes(&store, &unclaimed_exclude_args, &unclaimed_excluded, &[]);
         let edges = oracle::edges_filtered(&state, Some(String::from("depends")), None, None);
         let mut edge_args = prefix.clone();
         edge_args.extend_from_slice(&["edge", "list", "--kind", "depends"]);
@@ -1250,7 +1309,7 @@ proptest! {
             ],
         );
         prop_assert_eq!(overflow.status.code(), Some(2));
-        prop_assert_eq!(stderr_text(&overflow), usage_json("ttlMs", "--ttl-ms"));
+        prop_assert_eq!(stderr_text(&overflow), usage_json("ttlMs", "1"));
     }
 
     #[test]

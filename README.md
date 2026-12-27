@@ -46,6 +46,12 @@ Read the node list.
 flygraph node list
 ```
 
+Bare `node ready` treats every active edge kind as a blocker.
+
+This rule differs from version 0.2.0 and from version 1.x.
+
+Pass `--depends-on KIND` to treat only that edge kind as a blocker.
+
 The program writes JSON on stdout.
 
 Use `--format text` for text output.

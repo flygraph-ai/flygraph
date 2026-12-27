@@ -405,7 +405,7 @@ fn bad_magic_and_unsupported_version_refuse() {
         Err(StoreError::CorruptHeader) => {}
         _ => panic!("magic"),
     }
-    let bad_version = encode_header_version(2, log_header());
+    let bad_version = encode_header_version(1, log_header());
     write_log(&dir, &bad_version);
     match Store::open(&dir) {
         Err(StoreError::BadVersion) => {}

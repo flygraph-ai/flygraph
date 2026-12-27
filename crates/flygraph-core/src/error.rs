@@ -173,15 +173,21 @@ pub fn reject_category(reject: Reject) -> Category {
         | Reject::EndpointUnknown
         | Reject::ClaimNodeUnknown
         | Reject::ClaimUnknown => Category::NotFound,
-        Reject::NodeHeld | Reject::ClaimExpired => Category::Conflict,
+        Reject::NodeHeld | Reject::ClaimExpired | Reject::KeyExists | Reject::EdgeExists => {
+            Category::Conflict
+        }
         Reject::TooLarge
         | Reject::IdsExhausted
         | Reject::ClockRewind
+        | Reject::EmptyKind
         | Reject::KindWasRetired
         | Reject::KindExists
         | Reject::KindAlreadyRetired
+        | Reject::EmptyKey
+        | Reject::KeyWasRetired
         | Reject::KindInactive
         | Reject::NodeRetired
+        | Reject::NodeKindNotPresent
         | Reject::EdgeRetired
         | Reject::EndpointRetired
         | Reject::ClaimNodeRetired

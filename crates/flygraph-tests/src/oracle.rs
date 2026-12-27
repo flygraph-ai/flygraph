@@ -1,4 +1,4 @@
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 pub const HEADER_LEN: usize = 32;
 pub const MAX_FRAME_LEN: usize = 16_777_216;
 pub const MAX_PAYLOAD: usize = 16_777_171;
@@ -52,13 +52,18 @@ pub enum Op {
         kind: String,
     },
     CreateNode {
+        key: Option<String>,
         kind: String,
         value: Option<String>,
     },
-    LabelNode {
+    SetNodeKind {
         node: u64,
         kind: String,
         value: Option<String>,
+    },
+    UnsetNodeKind {
+        node: u64,
+        kind: String,
     },
     RetireNode {
         node: u64,
@@ -101,17 +106,23 @@ pub enum Reject {
     TooLarge,
     IdsExhausted,
     ClockRewind,
+    EmptyKind,
     KindWasRetired,
     KindExists,
     KindUnknown,
     KindAlreadyRetired,
+    EmptyKey,
+    KeyWasRetired,
+    KeyExists,
     KindInactive,
     NodeUnknown,
     NodeRetired,
+    NodeKindNotPresent,
     EdgeUnknown,
     EdgeRetired,
     EndpointUnknown,
     EndpointRetired,
+    EdgeExists,
     ClaimNodeUnknown,
     ClaimNodeRetired,
     ExpiryNotFuture,
@@ -151,9 +162,15 @@ pub struct KindRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NodeEntry {
-    Labeled { kind: String, value: Option<String> },
-    Retired,
+pub enum NodeAction {
+    Create { key: Option<String> },
+    Retire,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NodeKindAction {
+    Set { value: Option<String> },
+    Unset,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,7 +189,15 @@ pub enum ClaimStatus {
 pub struct NodeRow {
     pub event_id: u64,
     pub node: u64,
-    pub entry: NodeEntry,
+    pub action: NodeAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeKindRow {
+    pub event_id: u64,
+    pub node: u64,
+    pub kind: String,
+    pub action: NodeKindAction,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,6 +224,7 @@ pub struct Store {
     pub events: Vec<Event>,
     pub kinds: Vec<KindRow>,
     pub nodes: Vec<NodeRow>,
+    pub node_kinds: Vec<NodeKindRow>,
     pub edges: Vec<EdgeRow>,
     pub claims: Vec<ClaimRow>,
 }
@@ -212,8 +238,8 @@ pub struct Outcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeView {
     pub node: u64,
-    pub kind: String,
-    pub value: Option<String>,
+    pub key: Option<String>,
+    pub kinds: Vec<(String, Option<String>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,6 +248,21 @@ pub struct EdgeView {
     pub src: u64,
     pub dst: u64,
     pub kind: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityType {
+    Genesis,
+    Vocab,
+    RetiredVocab,
+    Node,
+    RetiredNode,
+    Edge,
+    RetiredEdge,
+    Claim,
+    RetiredClaim,
+    Event,
+    Unknown,
 }
 
 pub fn crc32c(bytes: &[u8]) -> u32 {
@@ -309,24 +350,28 @@ pub fn encode_header_v(version: u32, first_seq: u64) -> [u8; 32] {
 }
 
 pub fn decode_header(bytes: &[u8]) -> Result<(u64, &[u8]), HeaderError> {
+    decode_header_v(FORMAT_VERSION, bytes)
+}
+
+pub fn decode_header_v(version: u32, bytes: &[u8]) -> Result<(u64, &[u8]), HeaderError> {
     if bytes.len() < HEADER_LEN {
         return Err(HeaderError::CorruptHeader);
     }
     if bytes[..8] != MAGIC {
         return Err(HeaderError::CorruptHeader);
     }
-    let version = match read_u32(&bytes[8..]) {
+    let found = match read_u32(&bytes[8..]) {
         Some((v, _)) => v,
         None => return Err(HeaderError::CorruptHeader),
     };
-    if version != FORMAT_VERSION {
+    if found != version {
         return Err(HeaderError::BadVersion);
     }
     let first_seq = match read_u64(&bytes[16..]) {
         Some((seq, _)) => seq,
         None => return Err(HeaderError::CorruptHeader),
     };
-    if first_seq == 0 || bytes[..HEADER_LEN] != encode_header_v(FORMAT_VERSION, first_seq) {
+    if first_seq == 0 || bytes[..HEADER_LEN] != encode_header_v(version, first_seq) {
         return Err(HeaderError::CorruptHeader);
     }
     Ok((first_seq, &bytes[HEADER_LEN..]))
@@ -386,41 +431,63 @@ fn encode_op(op: &Op) -> Vec<u8> {
     match op {
         Op::AddKind { kind } => tagged_string(0x11, kind),
         Op::RetireKind { kind } => tagged_string(0x12, kind),
-        Op::CreateNode { kind, value } => tagged_kind_value(0x13, kind, value),
-        Op::LabelNode { node, kind, value } => {
-            let mut out = vec![0x14];
-            out.extend_from_slice(&encode_u64(*node));
-            out.extend(encode_string(kind));
-            out.extend(encode_opt_string(value));
-            out
-        }
-        Op::RetireNode { node } => tagged_id(0x15, *node),
-        Op::CreateEdge { src, dst, kind } => {
-            let mut out = vec![0x16];
-            out.extend_from_slice(&encode_u64(*src));
-            out.extend_from_slice(&encode_u64(*dst));
-            out.extend(encode_string(kind));
-            out
-        }
-        Op::LabelEdge { edge, kind } => {
-            let mut out = vec![0x17];
-            out.extend_from_slice(&encode_u64(*edge));
-            out.extend(encode_string(kind));
-            out
-        }
-        Op::RetireEdge { edge } => tagged_id(0x18, *edge),
+        Op::CreateNode { key, kind, value } => encode_create_node(key, kind, value),
+        Op::SetNodeKind { node, kind, value } => encode_set_node_kind(*node, kind, value),
+        Op::UnsetNodeKind { node, kind } => encode_unset_node_kind(*node, kind),
+        Op::RetireNode { node } => tagged_id(0x16, *node),
+        Op::CreateEdge { src, dst, kind } => encode_create_edge(*src, *dst, kind),
+        Op::LabelEdge { edge, kind } => encode_label_edge(*edge, kind),
+        Op::RetireEdge { edge } => tagged_id(0x19, *edge),
         Op::AcquireClaim {
             node,
             holder,
             expires_at,
-        } => tagged_claim(0x19, *node, holder, *expires_at),
-        Op::RetireClaim { claim } => tagged_id(0x1A, *claim),
+        } => tagged_claim(0x1A, *node, holder, *expires_at),
+        Op::RetireClaim { claim } => tagged_id(0x1B, *claim),
         Op::TransferClaim {
             old,
             holder,
             expires_at,
-        } => tagged_claim(0x1B, *old, holder, *expires_at),
+        } => tagged_claim(0x1C, *old, holder, *expires_at),
     }
+}
+
+fn encode_create_node(key: &Option<String>, kind: &str, value: &Option<String>) -> Vec<u8> {
+    let mut out = vec![0x13];
+    out.extend(encode_opt_string(key));
+    out.extend(encode_string(kind));
+    out.extend(encode_opt_string(value));
+    out
+}
+
+fn encode_set_node_kind(node: u64, kind: &str, value: &Option<String>) -> Vec<u8> {
+    let mut out = vec![0x14];
+    out.extend_from_slice(&encode_u64(node));
+    out.extend(encode_string(kind));
+    out.extend(encode_opt_string(value));
+    out
+}
+
+fn encode_unset_node_kind(node: u64, kind: &str) -> Vec<u8> {
+    let mut out = vec![0x15];
+    out.extend_from_slice(&encode_u64(node));
+    out.extend(encode_string(kind));
+    out
+}
+
+fn encode_create_edge(src: u64, dst: u64, kind: &str) -> Vec<u8> {
+    let mut out = vec![0x17];
+    out.extend_from_slice(&encode_u64(src));
+    out.extend_from_slice(&encode_u64(dst));
+    out.extend(encode_string(kind));
+    out
+}
+
+fn encode_label_edge(edge: u64, kind: &str) -> Vec<u8> {
+    let mut out = vec![0x18];
+    out.extend_from_slice(&encode_u64(edge));
+    out.extend(encode_string(kind));
+    out
 }
 
 fn tagged_string(tag: u8, text: &str) -> Vec<u8> {
@@ -432,13 +499,6 @@ fn tagged_string(tag: u8, text: &str) -> Vec<u8> {
 fn tagged_id(tag: u8, id: u64) -> Vec<u8> {
     let mut out = vec![tag];
     out.extend_from_slice(&encode_u64(id));
-    out
-}
-
-fn tagged_kind_value(tag: u8, kind: &str, value: &Option<String>) -> Vec<u8> {
-    let mut out = vec![tag];
-    out.extend(encode_string(kind));
-    out.extend(encode_opt_string(value));
     out
 }
 
@@ -467,14 +527,15 @@ fn decode_body(tag: u8, rest: &[u8]) -> Option<(Record, &[u8])> {
         0x11 => decode_kind_op(rest, true),
         0x12 => decode_kind_op(rest, false),
         0x13 => decode_create_node(rest),
-        0x14 => decode_label_node(rest),
-        0x15 => decode_id_op(rest, true),
-        0x16 => decode_create_edge(rest),
-        0x17 => decode_label_edge(rest),
-        0x18 => decode_id_op(rest, false),
-        0x19 => decode_claim_op(rest, true),
-        0x1A => decode_retire_claim(rest),
-        0x1B => decode_claim_op(rest, false),
+        0x14 => decode_set_node_kind(rest),
+        0x15 => decode_unset_node_kind(rest),
+        0x16 => decode_retire_node(rest),
+        0x17 => decode_create_edge(rest),
+        0x18 => decode_label_edge(rest),
+        0x19 => decode_retire_edge(rest),
+        0x1A => decode_claim_op(rest, true),
+        0x1B => decode_retire_claim(rest),
+        0x1C => decode_claim_op(rest, false),
         _ => None,
     }
 }
@@ -490,26 +551,33 @@ fn decode_kind_op(rest: &[u8], add: bool) -> Option<(Record, &[u8])> {
 }
 
 fn decode_create_node(rest: &[u8]) -> Option<(Record, &[u8])> {
-    let (kind, after_kind) = decode_string(rest)?;
+    let (key, after_key) = decode_opt_string(rest)?;
+    let (kind, after_kind) = decode_string(after_key)?;
     let (value, leftover) = decode_opt_string(after_kind)?;
-    Some((Record::Op(Op::CreateNode { kind, value }), leftover))
+    Some((Record::Op(Op::CreateNode { key, kind, value }), leftover))
 }
 
-fn decode_label_node(rest: &[u8]) -> Option<(Record, &[u8])> {
+fn decode_set_node_kind(rest: &[u8]) -> Option<(Record, &[u8])> {
     let (node, after_node) = read_u64(rest)?;
     let (kind, after_kind) = decode_string(after_node)?;
     let (value, leftover) = decode_opt_string(after_kind)?;
-    Some((Record::Op(Op::LabelNode { node, kind, value }), leftover))
+    Some((Record::Op(Op::SetNodeKind { node, kind, value }), leftover))
 }
 
-fn decode_id_op(rest: &[u8], node: bool) -> Option<(Record, &[u8])> {
-    let (id, leftover) = read_u64(rest)?;
-    let op = if node {
-        Op::RetireNode { node: id }
-    } else {
-        Op::RetireEdge { edge: id }
-    };
-    Some((Record::Op(op), leftover))
+fn decode_unset_node_kind(rest: &[u8]) -> Option<(Record, &[u8])> {
+    let (node, after_node) = read_u64(rest)?;
+    let (kind, leftover) = decode_string(after_node)?;
+    Some((Record::Op(Op::UnsetNodeKind { node, kind }), leftover))
+}
+
+fn decode_retire_node(rest: &[u8]) -> Option<(Record, &[u8])> {
+    let (node, leftover) = read_u64(rest)?;
+    Some((Record::Op(Op::RetireNode { node }), leftover))
+}
+
+fn decode_retire_edge(rest: &[u8]) -> Option<(Record, &[u8])> {
+    let (edge, leftover) = read_u64(rest)?;
+    Some((Record::Op(Op::RetireEdge { edge }), leftover))
 }
 
 fn decode_create_edge(rest: &[u8]) -> Option<(Record, &[u8])> {
@@ -564,11 +632,13 @@ pub fn value_size(value: &Option<String>) -> usize {
 pub fn op_size(op: &Op) -> usize {
     match op {
         Op::AddKind { kind } | Op::RetireKind { kind } => 1 + text_size(kind),
-        Op::CreateNode { kind, value } => 1 + text_size(kind) + value_size(value),
-        Op::LabelNode { kind, value, .. } => 1 + 8 + text_size(kind) + value_size(value),
+        Op::CreateNode { key, kind, value } => {
+            1 + value_size(key) + text_size(kind) + value_size(value)
+        }
+        Op::SetNodeKind { kind, value, .. } => 1 + 8 + text_size(kind) + value_size(value),
+        Op::UnsetNodeKind { kind, .. } | Op::LabelEdge { kind, .. } => 1 + 8 + text_size(kind),
         Op::RetireNode { .. } | Op::RetireEdge { .. } | Op::RetireClaim { .. } => 1 + 8,
         Op::CreateEdge { kind, .. } => 1 + 8 + 8 + text_size(kind),
-        Op::LabelEdge { kind, .. } => 1 + 8 + text_size(kind),
         Op::AcquireClaim { holder, .. } | Op::TransferClaim { holder, .. } => {
             1 + 8 + text_size(holder) + 8
         }
@@ -776,6 +846,7 @@ impl Store {
             events: vec![Event { id, time }],
             kinds: Vec::new(),
             nodes: Vec::new(),
+            node_kinds: Vec::new(),
             edges: Vec::new(),
             claims: Vec::new(),
         }
@@ -787,8 +858,20 @@ pub fn genesis(t0: i64) -> Store {
         events: vec![Event { id: 1, time: t0 }],
         kinds: Vec::new(),
         nodes: Vec::new(),
+        node_kinds: Vec::new(),
         edges: Vec::new(),
         claims: Vec::new(),
+    }
+}
+
+fn valid_kind(kind: &str) -> bool {
+    !kind.is_empty()
+}
+
+fn empty_key(key: &Option<String>) -> bool {
+    match key {
+        Some(text) => text.is_empty(),
+        None => false,
     }
 }
 
@@ -802,6 +885,10 @@ fn kind_retired(kinds: &[KindRow], kind: &str) -> bool {
         .any(|row| row.kind == kind && row.action == KindAction::Retire)
 }
 
+fn kind_active(kinds: &[KindRow], kind: &str) -> bool {
+    kind_known(kinds, kind) && !kind_retired(kinds, kind)
+}
+
 fn node_known(nodes: &[NodeRow], node: u64) -> bool {
     nodes.iter().any(|row| row.node == node)
 }
@@ -809,7 +896,39 @@ fn node_known(nodes: &[NodeRow], node: u64) -> bool {
 fn node_retired(nodes: &[NodeRow], node: u64) -> bool {
     nodes
         .iter()
-        .any(|row| row.node == node && matches!(row.entry, NodeEntry::Retired))
+        .any(|row| row.node == node && matches!(row.action, NodeAction::Retire))
+}
+
+fn node_live(store: &Store, node: u64) -> bool {
+    node_known(&store.nodes, node) && !node_retired(&store.nodes, node)
+}
+
+fn key_known(nodes: &[NodeRow], key: &str) -> bool {
+    nodes.iter().any(|row| match &row.action {
+        NodeAction::Create { key: Some(found) } => found == key,
+        _ => false,
+    })
+}
+
+fn key_retired(nodes: &[NodeRow], key: &str) -> bool {
+    nodes.iter().any(|row| match &row.action {
+        NodeAction::Create { key: Some(found) } if found == key => node_retired(nodes, row.node),
+        _ => false,
+    })
+}
+
+fn latest_node_kind<'a>(rows: &'a [NodeKindRow], node: u64, kind: &str) -> Option<&'a NodeKindRow> {
+    rows.iter()
+        .rev()
+        .find(|row| row.node == node && row.kind == kind)
+}
+
+fn node_has_kind(store: &Store, node: u64, kind: &str) -> bool {
+    node_live(store, node)
+        && match latest_node_kind(&store.node_kinds, node, kind) {
+            Some(row) => matches!(row.action, NodeKindAction::Set { .. }),
+            None => false,
+        }
 }
 
 fn edge_known(edges: &[EdgeRow], edge: u64) -> bool {
@@ -825,6 +944,7 @@ fn edge_retired(edges: &[EdgeRow], edge: u64) -> bool {
 fn edge_endpoints(edges: &[EdgeRow], edge: u64) -> Option<(u64, u64)> {
     edges
         .iter()
+        .rev()
         .find(|row| row.edge == edge)
         .map(|row| (row.src, row.dst))
 }
@@ -834,6 +954,25 @@ fn stored_endpoint_retired(store: &Store, edge: u64) -> bool {
         None => false,
         Some((a, b)) => node_retired(&store.nodes, a) || node_retired(&store.nodes, b),
     }
+}
+
+fn current_edge_kind(store: &Store, edge: u64) -> Option<String> {
+    match store.edges.iter().rev().find(|row| row.edge == edge) {
+        Some(row) => match &row.entry {
+            EdgeEntry::Linked { kind } if !edge_retired(&store.edges, edge) => Some(kind.clone()),
+            _ => None,
+        },
+        None => None,
+    }
+}
+
+fn edge_triple_active(store: &Store, src: u64, dst: u64, kind: &str) -> bool {
+    store.edges.iter().any(|row| {
+        row.event_id == row.edge
+            && row.src == src
+            && row.dst == dst
+            && current_edge_kind(store, row.edge).as_deref() == Some(kind)
+    })
 }
 
 fn claim_retired(claims: &[ClaimRow], claim: u64) -> bool {
@@ -870,27 +1009,45 @@ pub fn check(store: &Store, ts: i64, op: &Op) -> Option<Reject> {
     rules.push((Reject::TooLarge, op_size(op) > MAX_PAYLOAD));
     rules.push((Reject::IdsExhausted, store.last_id() >= MAX_EVENT_ID));
     rules.push((Reject::ClockRewind, ts < store.last_time()));
+    push_key_rules(&mut rules, store, op);
     push_kind_rules(&mut rules, store, op);
     push_graph_rules(&mut rules, store, ts, op);
     first_broken(&rules)
 }
 
+fn push_key_rules(rules: &mut Vec<(Reject, bool)>, store: &Store, op: &Op) {
+    if let Op::CreateNode { key, .. } = op {
+        rules.push((Reject::EmptyKey, empty_key(key)));
+        let retired = match key {
+            Some(name) => key_retired(&store.nodes, name),
+            None => false,
+        };
+        let exists = match key {
+            Some(name) => key_known(&store.nodes, name),
+            None => false,
+        };
+        rules.push((Reject::KeyWasRetired, retired));
+        rules.push((Reject::KeyExists, exists));
+    }
+}
+
 fn push_kind_rules(rules: &mut Vec<(Reject, bool)>, store: &Store, op: &Op) {
     match op {
         Op::AddKind { kind } => {
+            rules.push((Reject::EmptyKind, !valid_kind(kind)));
             rules.push((Reject::KindWasRetired, kind_retired(&store.kinds, kind)));
             rules.push((Reject::KindExists, kind_known(&store.kinds, kind)));
         }
         Op::RetireKind { kind } => {
+            rules.push((Reject::EmptyKind, !valid_kind(kind)));
             rules.push((Reject::KindUnknown, !kind_known(&store.kinds, kind)));
             rules.push((Reject::KindAlreadyRetired, kind_retired(&store.kinds, kind)));
         }
         Op::CreateNode { kind, .. }
-        | Op::LabelNode { kind, .. }
+        | Op::SetNodeKind { kind, .. }
         | Op::CreateEdge { kind, .. }
         | Op::LabelEdge { kind, .. } => {
-            let inactive = !kind_known(&store.kinds, kind) || kind_retired(&store.kinds, kind);
-            rules.push((Reject::KindInactive, inactive));
+            rules.push((Reject::KindInactive, !kind_active(&store.kinds, kind)));
         }
         _ => {}
     }
@@ -898,61 +1055,115 @@ fn push_kind_rules(rules: &mut Vec<(Reject, bool)>, store: &Store, op: &Op) {
 
 fn push_graph_rules(rules: &mut Vec<(Reject, bool)>, store: &Store, ts: i64, op: &Op) {
     match op {
-        Op::LabelNode { node, .. } | Op::RetireNode { node } => {
-            rules.push((Reject::NodeUnknown, !node_known(&store.nodes, *node)));
-            rules.push((Reject::NodeRetired, node_retired(&store.nodes, *node)));
+        Op::SetNodeKind { node, .. } | Op::RetireNode { node } => {
+            push_node_rules(rules, store, *node);
         }
-        Op::CreateEdge { src, dst, .. } => {
-            let unknown = !node_known(&store.nodes, *src) || !node_known(&store.nodes, *dst);
-            let retired = node_retired(&store.nodes, *src) || node_retired(&store.nodes, *dst);
-            rules.push((Reject::EndpointUnknown, unknown));
-            rules.push((Reject::EndpointRetired, retired));
-        }
-        Op::LabelEdge { edge, .. } => {
-            rules.push((Reject::EdgeUnknown, !edge_known(&store.edges, *edge)));
-            rules.push((Reject::EdgeRetired, edge_retired(&store.edges, *edge)));
+        Op::UnsetNodeKind { node, kind } => {
+            push_node_rules(rules, store, *node);
             rules.push((
-                Reject::EndpointRetired,
-                stored_endpoint_retired(store, *edge),
+                Reject::NodeKindNotPresent,
+                !node_has_kind(store, *node, kind),
             ));
         }
+        Op::CreateEdge { src, dst, kind } => {
+            push_create_edge_rules(rules, store, *src, *dst, kind);
+        }
+        Op::LabelEdge { edge, kind } => push_label_edge_rules(rules, store, *edge, kind),
         Op::RetireEdge { edge } => {
             rules.push((Reject::EdgeUnknown, !edge_known(&store.edges, *edge)));
             rules.push((Reject::EdgeRetired, edge_retired(&store.edges, *edge)));
         }
         Op::AcquireClaim {
             node, expires_at, ..
-        } => {
-            rules.push((Reject::ClaimNodeUnknown, !node_known(&store.nodes, *node)));
-            rules.push((Reject::ClaimNodeRetired, node_retired(&store.nodes, *node)));
-            rules.push((Reject::ExpiryNotFuture, *expires_at <= ts));
-            rules.push((Reject::NodeHeld, node_held(store, *node, ts)));
-        }
-        Op::RetireClaim { claim } => match lease_of(&store.claims, *claim) {
-            None => rules.push((Reject::ClaimUnknown, true)),
-            Some(_) => rules.push((
-                Reject::ClaimAlreadyRetired,
-                claim_retired(&store.claims, *claim),
-            )),
-        },
+        } => push_acquire_rules(rules, store, ts, *node, *expires_at),
+        Op::RetireClaim { claim } => push_retire_claim_rules(rules, store, *claim),
         Op::TransferClaim {
             old, expires_at, ..
-        } => match lease_of(&store.claims, *old) {
-            None => rules.push((Reject::ClaimUnknown, true)),
-            Some(row) => {
-                rules.push((
-                    Reject::ClaimAlreadyRetired,
-                    claim_retired(&store.claims, *old),
-                ));
-                rules.push((
-                    Reject::TransferNodeRetired,
-                    node_retired(&store.nodes, row.node),
-                ));
-                rules.push((Reject::ClaimExpired, row.expires_at <= ts));
-                rules.push((Reject::ExpiryNotFuture, *expires_at <= ts));
-            }
-        },
+        } => push_transfer_rules(rules, store, ts, *old, *expires_at),
         _ => {}
+    }
+}
+
+fn push_node_rules(rules: &mut Vec<(Reject, bool)>, store: &Store, node: u64) {
+    rules.push((Reject::NodeUnknown, !node_known(&store.nodes, node)));
+    rules.push((Reject::NodeRetired, node_retired(&store.nodes, node)));
+}
+
+fn push_create_edge_rules(
+    rules: &mut Vec<(Reject, bool)>,
+    store: &Store,
+    src: u64,
+    dst: u64,
+    kind: &str,
+) {
+    let unknown = !node_known(&store.nodes, src) || !node_known(&store.nodes, dst);
+    let retired = node_retired(&store.nodes, src) || node_retired(&store.nodes, dst);
+    rules.push((Reject::EndpointUnknown, unknown));
+    rules.push((Reject::EndpointRetired, retired));
+    rules.push((
+        Reject::EdgeExists,
+        edge_triple_active(store, src, dst, kind),
+    ));
+}
+
+fn push_label_edge_rules(rules: &mut Vec<(Reject, bool)>, store: &Store, edge: u64, kind: &str) {
+    rules.push((Reject::EdgeUnknown, !edge_known(&store.edges, edge)));
+    rules.push((Reject::EdgeRetired, edge_retired(&store.edges, edge)));
+    rules.push((
+        Reject::EndpointRetired,
+        stored_endpoint_retired(store, edge),
+    ));
+    let exists = match edge_endpoints(&store.edges, edge) {
+        None => false,
+        Some((src, dst)) => edge_triple_active(store, src, dst, kind),
+    };
+    rules.push((Reject::EdgeExists, exists));
+}
+
+fn push_acquire_rules(
+    rules: &mut Vec<(Reject, bool)>,
+    store: &Store,
+    ts: i64,
+    node: u64,
+    expires_at: i64,
+) {
+    rules.push((Reject::ClaimNodeUnknown, !node_known(&store.nodes, node)));
+    rules.push((Reject::ClaimNodeRetired, node_retired(&store.nodes, node)));
+    rules.push((Reject::ExpiryNotFuture, expires_at <= ts));
+    rules.push((Reject::NodeHeld, node_held(store, node, ts)));
+}
+
+fn push_retire_claim_rules(rules: &mut Vec<(Reject, bool)>, store: &Store, claim: u64) {
+    match lease_of(&store.claims, claim) {
+        None => rules.push((Reject::ClaimUnknown, true)),
+        Some(_) => rules.push((
+            Reject::ClaimAlreadyRetired,
+            claim_retired(&store.claims, claim),
+        )),
+    }
+}
+
+fn push_transfer_rules(
+    rules: &mut Vec<(Reject, bool)>,
+    store: &Store,
+    ts: i64,
+    old: u64,
+    expires_at: i64,
+) {
+    match lease_of(&store.claims, old) {
+        None => rules.push((Reject::ClaimUnknown, true)),
+        Some(row) => {
+            rules.push((
+                Reject::ClaimAlreadyRetired,
+                claim_retired(&store.claims, old),
+            ));
+            rules.push((
+                Reject::TransferNodeRetired,
+                node_retired(&store.nodes, row.node),
+            ));
+            rules.push((Reject::ClaimExpired, row.expires_at <= ts));
+            rules.push((Reject::ExpiryNotFuture, expires_at <= ts));
+        }
     }
 }
 
@@ -961,7 +1172,9 @@ pub fn apply(store: &Store, ts: i64, op: &Op) -> Store {
     let mut next = store.clone();
     next.events.push(Event { id, time: ts });
     apply_kinds(&mut next, id, op);
-    apply_graph(&mut next, id, op);
+    apply_nodes(&mut next, id, op);
+    apply_edges(&mut next, id, op);
+    apply_claims(&mut next, id, op);
     next
 }
 
@@ -981,29 +1194,48 @@ fn apply_kinds(store: &mut Store, id: u64, op: &Op) {
     }
 }
 
-fn apply_graph(store: &mut Store, id: u64, op: &Op) {
+fn apply_nodes(store: &mut Store, id: u64, op: &Op) {
     match op {
-        Op::CreateNode { kind, value } => store.nodes.push(NodeRow {
-            event_id: id,
-            node: id,
-            entry: NodeEntry::Labeled {
+        Op::CreateNode { key, kind, value } => {
+            store.nodes.push(NodeRow {
+                event_id: id,
+                node: id,
+                action: NodeAction::Create { key: key.clone() },
+            });
+            store.node_kinds.push(NodeKindRow {
+                event_id: id,
+                node: id,
                 kind: kind.clone(),
+                action: NodeKindAction::Set {
+                    value: value.clone(),
+                },
+            });
+        }
+        Op::SetNodeKind { node, kind, value } => store.node_kinds.push(NodeKindRow {
+            event_id: id,
+            node: *node,
+            kind: kind.clone(),
+            action: NodeKindAction::Set {
                 value: value.clone(),
             },
         }),
-        Op::LabelNode { node, kind, value } => store.nodes.push(NodeRow {
+        Op::UnsetNodeKind { node, kind } => store.node_kinds.push(NodeKindRow {
             event_id: id,
             node: *node,
-            entry: NodeEntry::Labeled {
-                kind: kind.clone(),
-                value: value.clone(),
-            },
+            kind: kind.clone(),
+            action: NodeKindAction::Unset,
         }),
         Op::RetireNode { node } => store.nodes.push(NodeRow {
             event_id: id,
             node: *node,
-            entry: NodeEntry::Retired,
+            action: NodeAction::Retire,
         }),
+        _ => {}
+    }
+}
+
+fn apply_edges(store: &mut Store, id: u64, op: &Op) {
+    match op {
         Op::CreateEdge { src, dst, kind } => store.edges.push(EdgeRow {
             event_id: id,
             edge: id,
@@ -1013,24 +1245,6 @@ fn apply_graph(store: &mut Store, id: u64, op: &Op) {
         }),
         Op::LabelEdge { edge, kind } => apply_label_edge(store, id, *edge, kind),
         Op::RetireEdge { edge } => apply_retire_edge(store, id, *edge),
-        Op::AcquireClaim {
-            node,
-            holder,
-            expires_at,
-        } => store.claims.push(ClaimRow {
-            event_id: id,
-            claim: id,
-            node: *node,
-            holder: holder.clone(),
-            status: ClaimStatus::Leased,
-            expires_at: *expires_at,
-        }),
-        Op::RetireClaim { claim } => apply_retire_claim(store, id, *claim),
-        Op::TransferClaim {
-            old,
-            holder,
-            expires_at,
-        } => apply_transfer_claim(store, id, *old, holder, *expires_at),
         _ => {}
     }
 }
@@ -1058,6 +1272,30 @@ fn apply_retire_edge(store: &mut Store, id: u64, edge: u64) {
             dst,
             entry: EdgeEntry::Retired,
         });
+    }
+}
+
+fn apply_claims(store: &mut Store, id: u64, op: &Op) {
+    match op {
+        Op::AcquireClaim {
+            node,
+            holder,
+            expires_at,
+        } => store.claims.push(ClaimRow {
+            event_id: id,
+            claim: id,
+            node: *node,
+            holder: holder.clone(),
+            status: ClaimStatus::Leased,
+            expires_at: *expires_at,
+        }),
+        Op::RetireClaim { claim } => apply_retire_claim(store, id, *claim),
+        Op::TransferClaim {
+            old,
+            holder,
+            expires_at,
+        } => apply_transfer_claim(store, id, *old, holder, *expires_at),
+        _ => {}
     }
 }
 
@@ -1166,6 +1404,12 @@ pub fn as_of(store: &Store, at_id: u64) -> Store {
             .filter(|row| row.event_id <= at_id)
             .cloned()
             .collect(),
+        node_kinds: store
+            .node_kinds
+            .iter()
+            .filter(|row| row.event_id <= at_id)
+            .cloned()
+            .collect(),
         edges: store
             .edges
             .iter()
@@ -1190,22 +1434,64 @@ pub fn kinds_of(store: &Store) -> Vec<String> {
         .collect()
 }
 
-fn latest_node(nodes: &[NodeRow], node: u64) -> Option<&NodeRow> {
-    nodes.iter().rev().find(|row| row.node == node)
+pub fn unknown_kinds(store: &Store, names: &[String]) -> Vec<String> {
+    let mut unknown: Vec<String> = names
+        .iter()
+        .filter(|name| !kind_known(&store.kinds, name))
+        .cloned()
+        .collect();
+    unknown.sort();
+    unknown.dedup();
+    unknown
 }
 
-fn node_view(store: &Store, node: u64) -> Option<NodeView> {
-    match latest_node(&store.nodes, node) {
-        Some(NodeRow {
-            entry: NodeEntry::Labeled { kind, value },
-            ..
-        }) => Some(NodeView {
-            node,
-            kind: kind.clone(),
-            value: value.clone(),
-        }),
+fn node_birth_key(store: &Store, node: u64) -> Option<String> {
+    store.nodes.iter().find_map(|row| match &row.action {
+        NodeAction::Create { key } if row.node == node => key.clone(),
         _ => None,
+    })
+}
+
+fn listed_node_kinds(store: &Store, node: u64) -> Vec<String> {
+    let mut kinds = Vec::new();
+    for row in &store.node_kinds {
+        if row.node == node && !kinds.iter().any(|kind| kind == &row.kind) {
+            kinds.push(row.kind.clone());
+        }
     }
+    kinds
+}
+
+fn current_node_kinds(store: &Store, node: u64) -> Vec<(String, Option<String>)> {
+    let mut kinds = Vec::new();
+    for kind in listed_node_kinds(store, node) {
+        if let Some(row) = latest_node_kind(&store.node_kinds, node, &kind)
+            && let NodeKindAction::Set { value } = &row.action
+        {
+            kinds.push((kind, value.clone()));
+        }
+    }
+    kinds.sort_by(|left, right| left.0.cmp(&right.0));
+    kinds
+}
+
+pub fn node_view(store: &Store, node: u64) -> Option<NodeView> {
+    if node_live(store, node) {
+        Some(NodeView {
+            node,
+            key: node_birth_key(store, node),
+            kinds: current_node_kinds(store, node),
+        })
+    } else {
+        None
+    }
+}
+
+pub fn node_by_key(store: &Store, key: &str) -> Option<NodeView> {
+    store.nodes.iter().find_map(|row| match &row.action {
+        NodeAction::Create { key: Some(found) } if found == key => node_view(store, row.node),
+        _ => None,
+    })
 }
 
 pub fn active_nodes(store: &Store) -> Vec<NodeView> {
@@ -1219,27 +1505,28 @@ pub fn active_nodes(store: &Store) -> Vec<NodeView> {
     views
 }
 
-fn node_live(store: &Store, node: u64) -> bool {
-    node_known(&store.nodes, node) && !node_retired(&store.nodes, node)
-}
-
 fn latest_edge(edges: &[EdgeRow], edge: u64) -> Option<&EdgeRow> {
     edges.iter().rev().find(|row| row.edge == edge)
 }
 
-fn edge_view(store: &Store, edge: u64) -> Option<EdgeView> {
+pub fn edge_view(store: &Store, edge: u64) -> Option<EdgeView> {
     match latest_edge(&store.edges, edge) {
         Some(EdgeRow {
             src,
             dst,
             entry: EdgeEntry::Linked { kind },
             ..
-        }) if node_live(store, *src) && node_live(store, *dst) => Some(EdgeView {
-            edge,
-            src: *src,
-            dst: *dst,
-            kind: kind.clone(),
-        }),
+        }) if node_live(store, *src)
+            && node_live(store, *dst)
+            && !edge_retired(&store.edges, edge) =>
+        {
+            Some(EdgeView {
+                edge,
+                src: *src,
+                dst: *dst,
+                kind: kind.clone(),
+            })
+        }
         _ => None,
     }
 }
@@ -1268,6 +1555,192 @@ pub fn active_claims(store: &Store, ts: i64) -> Vec<ClaimRow> {
         .collect();
     rows.sort_by_key(|row| row.claim);
     rows
+}
+
+fn has_all(view: &NodeView, all_of: &[String]) -> bool {
+    all_of
+        .iter()
+        .all(|kind| view.kinds.iter().any(|pair| pair.0 == *kind))
+}
+
+fn has_any(view: &NodeView, any_of: &[String]) -> bool {
+    any_of.is_empty()
+        || any_of
+            .iter()
+            .any(|kind| view.kinds.iter().any(|pair| pair.0 == *kind))
+}
+
+fn has_none(view: &NodeView, none_of: &[String]) -> bool {
+    none_of
+        .iter()
+        .all(|kind| !view.kinds.iter().any(|pair| pair.0 == *kind))
+}
+
+fn matches_value(view: &NodeView, value_kind: &Option<String>, value: &Option<String>) -> bool {
+    match value {
+        None => true,
+        Some(text) => match value_kind {
+            None => view
+                .kinds
+                .iter()
+                .any(|pair| pair.1.as_deref() == Some(text.as_str())),
+            Some(kind) => view
+                .kinds
+                .iter()
+                .any(|pair| pair.0 == *kind && pair.1.as_deref() == Some(text.as_str())),
+        },
+    }
+}
+
+pub fn nodes_filtered(
+    store: &Store,
+    all_of: &[String],
+    any_of: &[String],
+    none_of: &[String],
+    value_kind: Option<String>,
+    value: Option<String>,
+) -> Vec<NodeView> {
+    active_nodes(store)
+        .into_iter()
+        .filter(|view| {
+            has_all(view, all_of)
+                && has_any(view, any_of)
+                && has_none(view, none_of)
+                && matches_value(view, &value_kind, &value)
+        })
+        .collect()
+}
+
+pub fn nodes_by_value(store: &Store, kind: Option<String>, value: &str) -> Vec<NodeView> {
+    nodes_filtered(store, &[], &[], &[], kind, Some(value.to_string()))
+}
+
+pub fn ready(store: &Store, ts: i64) -> Vec<NodeView> {
+    active_nodes(store)
+        .into_iter()
+        .filter(|view| !node_held(store, view.node, ts))
+        .collect()
+}
+
+fn blocked_by(
+    store: &Store,
+    edges: &[EdgeView],
+    node: u64,
+    depends_on: &[String],
+    done_kinds: &[String],
+) -> bool {
+    edges.iter().any(|edge| {
+        edge.src == node
+            && (depends_on.is_empty() || depends_on.iter().any(|kind| kind == &edge.kind))
+            && node_live(store, edge.dst)
+            && !done_kinds
+                .iter()
+                .any(|kind| node_has_kind(store, edge.dst, kind))
+    })
+}
+
+pub fn ready_filtered(
+    store: &Store,
+    ts: i64,
+    depends_on: &[String],
+    done_kinds: &[String],
+    all_of: &[String],
+    any_of: &[String],
+    none_of: &[String],
+) -> Vec<NodeView> {
+    let edges = active_edges(store);
+    ready(store, ts)
+        .into_iter()
+        .filter(|view| {
+            has_all(view, all_of)
+                && has_any(view, any_of)
+                && has_none(view, none_of)
+                && !blocked_by(store, &edges, view.node, depends_on, done_kinds)
+        })
+        .collect()
+}
+
+pub fn unclaimed_filtered(
+    store: &Store,
+    ts: i64,
+    all_of: &[String],
+    any_of: &[String],
+    none_of: &[String],
+) -> Vec<NodeView> {
+    ready(store, ts)
+        .into_iter()
+        .filter(|view| has_all(view, all_of) && has_any(view, any_of) && has_none(view, none_of))
+        .collect()
+}
+
+pub fn edges_filtered(
+    store: &Store,
+    kind: Option<String>,
+    src: Option<u64>,
+    dst: Option<u64>,
+) -> Vec<EdgeView> {
+    active_edges(store)
+        .into_iter()
+        .filter(|edge| {
+            kind.as_ref().is_none_or(|want| edge.kind == *want)
+                && src.is_none_or(|want| edge.src == want)
+                && dst.is_none_or(|want| edge.dst == want)
+        })
+        .collect()
+}
+
+pub fn claims_filtered(store: &Store, ts: i64, node: Option<u64>) -> Vec<ClaimRow> {
+    active_claims(store, ts)
+        .into_iter()
+        .filter(|row| node.is_none_or(|want| row.node == want))
+        .collect()
+}
+
+pub fn entity_type(store: &Store, id: u64) -> EntityType {
+    if !store.events.iter().any(|event| event.id == id) {
+        return EntityType::Unknown;
+    }
+    if id == 1 {
+        return EntityType::Genesis;
+    }
+    if let Some(found) = kind_entity(store, id) {
+        return found;
+    }
+    if store.nodes.iter().any(|row| row.node == id) {
+        return if node_retired(&store.nodes, id) {
+            EntityType::RetiredNode
+        } else {
+            EntityType::Node
+        };
+    }
+    if store.edges.iter().any(|row| row.edge == id) {
+        return if edge_retired(&store.edges, id) {
+            EntityType::RetiredEdge
+        } else {
+            EntityType::Edge
+        };
+    }
+    if store.claims.iter().any(|row| row.claim == id) {
+        return if claim_retired(&store.claims, id) {
+            EntityType::RetiredClaim
+        } else {
+            EntityType::Claim
+        };
+    }
+    EntityType::Event
+}
+
+fn kind_entity(store: &Store, id: u64) -> Option<EntityType> {
+    let row = store.kinds.iter().find(|row| row.event_id == id)?;
+    if row.action == KindAction::Add {
+        if kind_retired(&store.kinds, &row.kind) {
+            Some(EntityType::RetiredVocab)
+        } else {
+            Some(EntityType::Vocab)
+        }
+    } else {
+        Some(EntityType::Event)
+    }
 }
 
 pub fn bytes_hex(bytes: &[u8]) -> String {
@@ -1299,17 +1772,23 @@ fn render_reject(reject: Reject) -> &'static str {
         Reject::TooLarge => "tooLarge",
         Reject::IdsExhausted => "idsExhausted",
         Reject::ClockRewind => "clockRewind",
+        Reject::EmptyKind => "emptyKind",
         Reject::KindWasRetired => "kindWasRetired",
         Reject::KindExists => "kindExists",
         Reject::KindUnknown => "kindUnknown",
         Reject::KindAlreadyRetired => "kindAlreadyRetired",
+        Reject::EmptyKey => "emptyKey",
+        Reject::KeyWasRetired => "keyWasRetired",
+        Reject::KeyExists => "keyExists",
         Reject::KindInactive => "kindInactive",
         Reject::NodeUnknown => "nodeUnknown",
         Reject::NodeRetired => "nodeRetired",
+        Reject::NodeKindNotPresent => "nodeKindNotPresent",
         Reject::EdgeUnknown => "edgeUnknown",
         Reject::EdgeRetired => "edgeRetired",
         Reject::EndpointUnknown => "endpointUnknown",
         Reject::EndpointRetired => "endpointRetired",
+        Reject::EdgeExists => "edgeExists",
         Reject::ClaimNodeUnknown => "claimNodeUnknown",
         Reject::ClaimNodeRetired => "claimNodeRetired",
         Reject::ExpiryNotFuture => "expiryNotFuture",
@@ -1340,12 +1819,13 @@ fn render_value(value: &Option<String>) -> String {
 
 pub fn render_state(store: &Store) -> Vec<String> {
     let mut lines = vec![format!(
-        "state {} {} {} {} {} {} {}",
+        "state {} {} {} {} {} {} {} {}",
         store.last_id(),
         store.last_time(),
         store.events.len(),
         store.kinds.len(),
         store.nodes.len(),
+        store.node_kinds.len(),
         store.edges.len(),
         store.claims.len()
     )];
@@ -1367,6 +1847,9 @@ pub fn render_state(store: &Store) -> Vec<String> {
     for row in &store.nodes {
         lines.push(render_node_row(row));
     }
+    for row in &store.node_kinds {
+        lines.push(render_node_kind_row(row));
+    }
     for row in &store.edges {
         lines.push(render_edge_row(row));
     }
@@ -1377,15 +1860,37 @@ pub fn render_state(store: &Store) -> Vec<String> {
 }
 
 fn render_node_row(row: &NodeRow) -> String {
-    match &row.entry {
-        NodeEntry::Labeled { kind, value } => format!(
-            "node {} {} labeled {} {}",
+    match &row.action {
+        NodeAction::Create { key: None } => {
+            format!("node {} {} create -", row.event_id, row.node)
+        }
+        NodeAction::Create { key: Some(key) } => {
+            format!(
+                "node {} {} create {}",
+                row.event_id,
+                row.node,
+                text_hex(key)
+            )
+        }
+        NodeAction::Retire => format!("node {} {} retire", row.event_id, row.node),
+    }
+}
+
+fn render_node_kind_row(row: &NodeKindRow) -> String {
+    match &row.action {
+        NodeKindAction::Set { value } => format!(
+            "nodekind {} {} {} set {}",
             row.event_id,
             row.node,
-            text_hex(kind),
+            text_hex(&row.kind),
             render_value(value)
         ),
-        NodeEntry::Retired => format!("node {} {} retired", row.event_id, row.node),
+        NodeKindAction::Unset => format!(
+            "nodekind {} {} {} unset",
+            row.event_id,
+            row.node,
+            text_hex(&row.kind)
+        ),
     }
 }
 

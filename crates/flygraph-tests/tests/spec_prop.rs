@@ -25,14 +25,19 @@ fn to_oracle_op(op: &Op) -> OracleOp {
     match op {
         Op::AddKind { kind } => OracleOp::AddKind { kind: kind.clone() },
         Op::RetireKind { kind } => OracleOp::RetireKind { kind: kind.clone() },
-        Op::CreateNode { kind, value } => OracleOp::CreateNode {
+        Op::CreateNode { key, kind, value } => OracleOp::CreateNode {
+            key: key.clone(),
             kind: kind.clone(),
             value: value.clone(),
         },
-        Op::LabelNode { node, kind, value } => OracleOp::LabelNode {
+        Op::SetNodeKind { node, kind, value } => OracleOp::SetNodeKind {
             node: node.get(),
             kind: kind.clone(),
             value: value.clone(),
+        },
+        Op::UnsetNodeKind { node, kind } => OracleOp::UnsetNodeKind {
+            node: node.get(),
+            kind: kind.clone(),
         },
         Op::RetireNode { node } => OracleOp::RetireNode { node: node.get() },
         Op::CreateEdge { src, dst, kind } => OracleOp::CreateEdge {
@@ -85,14 +90,19 @@ fn from_oracle_op(op: &OracleOp) -> Op {
     match op {
         OracleOp::AddKind { kind } => Op::AddKind { kind: kind.clone() },
         OracleOp::RetireKind { kind } => Op::RetireKind { kind: kind.clone() },
-        OracleOp::CreateNode { kind, value } => Op::CreateNode {
+        OracleOp::CreateNode { key, kind, value } => Op::CreateNode {
+            key: key.clone(),
             kind: kind.clone(),
             value: value.clone(),
         },
-        OracleOp::LabelNode { node, kind, value } => Op::LabelNode {
+        OracleOp::SetNodeKind { node, kind, value } => Op::SetNodeKind {
             node: NodeId::new(*node),
             kind: kind.clone(),
             value: value.clone(),
+        },
+        OracleOp::UnsetNodeKind { node, kind } => Op::UnsetNodeKind {
+            node: NodeId::new(*node),
+            kind: kind.clone(),
         },
         OracleOp::RetireNode { node } => Op::RetireNode {
             node: NodeId::new(*node),
@@ -145,11 +155,18 @@ fn arb_op() -> impl Strategy<Value = Op> {
     prop_oneof![
         arb_text().prop_map(|kind| Op::AddKind { kind }),
         arb_text().prop_map(|kind| Op::RetireKind { kind }),
-        (arb_text(), arb_opt_text()).prop_map(|(kind, value)| Op::CreateNode { kind, value }),
-        (any::<u64>(), arb_text(), arb_opt_text()).prop_map(|(node, kind, value)| Op::LabelNode {
+        (arb_opt_text(), arb_text(), arb_opt_text())
+            .prop_map(|(key, kind, value)| Op::CreateNode { key, kind, value }),
+        (any::<u64>(), arb_text(), arb_opt_text()).prop_map(|(node, kind, value)| {
+            Op::SetNodeKind {
+                node: NodeId::new(node),
+                kind,
+                value,
+            }
+        }),
+        (any::<u64>(), arb_text()).prop_map(|(node, kind)| Op::UnsetNodeKind {
             node: NodeId::new(node),
             kind,
-            value,
         }),
         any::<u64>().prop_map(|node| Op::RetireNode {
             node: NodeId::new(node),
@@ -216,7 +233,7 @@ proptest! {
         let header = Header { first_seq };
         let mut bytes = encode_header(header).to_vec();
         bytes.extend_from_slice(&rest);
-        prop_assert_eq!(&bytes[..32], &oracle::encode_header_v(1, first_seq)[..]);
+        prop_assert_eq!(&bytes[..32], &oracle::encode_header_v(2, first_seq)[..]);
         match decode_header(&bytes) {
             Ok((decoded, leftover)) => {
                 prop_assert_eq!(decoded, header);
@@ -290,7 +307,7 @@ proptest! {
 
     #[test]
     fn invalid_option_tag_refused(tag in 2u8..=255) {
-        let mut bytes = vec![0x13];
+        let mut bytes = vec![0x13, 0x00];
         bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.push(b'k');
         bytes.push(tag);

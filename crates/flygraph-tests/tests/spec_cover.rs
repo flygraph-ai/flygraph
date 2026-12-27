@@ -240,14 +240,14 @@ fn non_ascii_sizes_and_label_node_value() {
         op_size(&add),
         oracle::op_size(&OracleOp::AddKind { kind: kind.clone() })
     );
-    let labeled = Op::LabelNode {
+    let labeled = Op::SetNodeKind {
         node: NodeId::new(3),
         kind: kind.clone(),
         value: Some("😀".to_string()),
     };
     assert_eq!(
         op_size(&labeled),
-        oracle::op_size(&OracleOp::LabelNode {
+        oracle::op_size(&OracleOp::SetNodeKind {
             node: 3,
             kind,
             value: Some("😀".to_string()),

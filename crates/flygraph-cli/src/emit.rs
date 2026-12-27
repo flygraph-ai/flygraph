@@ -1,7 +1,7 @@
 use crate::args::Format;
 use crate::json::{array, bool_text, escape, i64_text, object, opt_string, string_list, u64_text};
 use flygraph_core::{
-    ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, EdgeView, Event, NodeEntry, NodeRow, NodeView,
+    ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, EdgeView, Event, NodeAction, NodeRow, NodeView,
 };
 
 pub fn ok_id(id: u64) -> String {
@@ -81,8 +81,8 @@ fn list_json(key: &'static str, items: String, meta: ListMeta<'_>) -> String {
 pub fn node_json(view: &NodeView) -> String {
     object(&[
         ("node", u64_text(view.node.get())),
-        ("kind", escape(&view.kind)),
-        ("value", opt_string(&view.value)),
+        ("key", opt_string(&view.key)),
+        ("kinds", kinds_json_array(&view.kinds)),
     ])
 }
 
@@ -90,9 +90,17 @@ pub fn node_get_json(view: &NodeView) -> String {
     object(&[
         ("ok", bool_text(true)),
         ("node", u64_text(view.node.get())),
-        ("kind", escape(&view.kind)),
-        ("value", opt_string(&view.value)),
+        ("key", opt_string(&view.key)),
+        ("kinds", kinds_json_array(&view.kinds)),
     ])
+}
+
+fn kinds_json_array(kinds: &[(String, Option<String>)]) -> String {
+    let items: Vec<String> = kinds
+        .iter()
+        .map(|(kind, value)| object(&[("kind", escape(kind)), ("value", opt_string(value))]))
+        .collect();
+    array(&items)
 }
 
 pub fn edges_json(edges: &[EdgeView], meta: ListMeta<'_>) -> String {
@@ -163,7 +171,25 @@ fn event_json(event: &Event) -> String {
     object(&[
         ("id", u64_text(event.id.get())),
         ("time", i64_text(event.time)),
+        ("payload", escape(&payload_hex(&event.payload))),
     ])
+}
+
+fn payload_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(hex_digit(byte >> 4));
+        out.push(hex_digit(byte & 0x0F));
+    }
+    out
+}
+
+fn hex_digit(n: u8) -> char {
+    if n < 10 {
+        char::from(b'0' + n)
+    } else {
+        char::from(b'a' + (n - 10))
+    }
 }
 
 pub fn node_history_json(rows: &[NodeRow]) -> String {
@@ -172,37 +198,32 @@ pub fn node_history_json(rows: &[NodeRow]) -> String {
 }
 
 fn node_row_json(row: &NodeRow) -> String {
-    match &row.entry {
-        NodeEntry::Labeled { kind, value } => object(&[
+    match &row.action {
+        NodeAction::Create { key } => object(&[
             ("eventId", u64_text(row.event_id.get())),
             ("node", u64_text(row.node.get())),
-            ("entry", escape("labeled")),
-            ("kind", escape(kind)),
-            ("value", opt_string(value)),
+            ("entry", escape("create")),
+            ("key", opt_string(key)),
         ]),
-        NodeEntry::Retired => object(&[
+        NodeAction::Retire => object(&[
             ("eventId", u64_text(row.event_id.get())),
             ("node", u64_text(row.node.get())),
-            ("entry", escape("retired")),
+            ("entry", escape("retire")),
         ]),
     }
 }
 
 pub fn text_node_history(rows: &[NodeRow]) -> String {
     rows.iter()
-        .map(|row| match &row.entry {
-            NodeEntry::Labeled { kind, value } => match value {
-                Some(text) => format!(
-                    "{} {} labeled {} {}",
-                    row.event_id.get(),
-                    row.node.get(),
-                    kind,
-                    text
-                ),
-                None => format!("{} {} labeled {}", row.event_id.get(), row.node.get(), kind),
-            },
-            NodeEntry::Retired => {
-                format!("{} {} retired", row.event_id.get(), row.node.get())
+        .map(|row| match &row.action {
+            NodeAction::Create { key: Some(key) } => {
+                format!("{} {} create {}", row.event_id.get(), row.node.get(), key)
+            }
+            NodeAction::Create { key: None } => {
+                format!("{} {} create", row.event_id.get(), row.node.get())
+            }
+            NodeAction::Retire => {
+                format!("{} {} retire", row.event_id.get(), row.node.get())
             }
         })
         .collect::<Vec<_>>()
@@ -306,20 +327,22 @@ pub fn text_ids(ids: &[u64]) -> String {
 }
 
 pub fn text_nodes(nodes: &[NodeView]) -> String {
-    nodes
-        .iter()
-        .map(|view| match &view.value {
-            Some(value) => format!("{} {} {}", view.node.get(), view.kind, value),
-            None => format!("{} {}", view.node.get(), view.kind),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    nodes.iter().map(text_node).collect::<Vec<_>>().join("\n")
 }
 
 pub fn text_node(view: &NodeView) -> String {
-    match &view.value {
-        Some(value) => format!("{} {} {}", view.node.get(), view.kind, value),
-        None => format!("{} {}", view.node.get(), view.kind),
+    let kinds = view
+        .kinds
+        .iter()
+        .map(|(kind, value)| match value {
+            Some(text) => format!("{kind}={text}"),
+            None => kind.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    match &view.key {
+        Some(key) => format!("{} {} {}", view.node.get(), key, kinds),
+        None => format!("{} {}", view.node.get(), kinds),
     }
 }
 
@@ -380,7 +403,14 @@ pub fn text_claim(row: &ClaimRow) -> String {
 pub fn text_events(events: &[Event]) -> String {
     events
         .iter()
-        .map(|event| format!("{} {}", event.id.get(), event.time))
+        .map(|event| {
+            format!(
+                "{} {} {}",
+                event.id.get(),
+                event.time,
+                payload_hex(&event.payload)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

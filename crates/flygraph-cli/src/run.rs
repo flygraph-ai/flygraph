@@ -214,14 +214,14 @@ fn id_reject(code: &str) -> bool {
 
 fn known_node(state: Option<&State>, id: u64) -> bool {
     matches!(
-        state.and_then(|state| entity_type(state, EventId::new(id))),
+        state.map(|state| entity_type(state, EventId::new(id))),
         Some(EntityType::Node | EntityType::RetiredNode)
     )
 }
 
 fn retired_node(state: Option<&State>, id: u64) -> bool {
     matches!(
-        state.and_then(|state| entity_type(state, EventId::new(id))),
+        state.map(|state| entity_type(state, EventId::new(id))),
         Some(EntityType::RetiredNode)
     )
 }
@@ -248,7 +248,6 @@ fn edge_label_id(state: Option<&State>, edge: u64, code: &str) -> u64 {
 
 fn edge_ends(state: &State, edge: u64) -> Option<(u64, u64)> {
     state
-        .graph
         .edges
         .iter()
         .find(|row| row.edge.get() == edge)
@@ -256,8 +255,11 @@ fn edge_ends(state: &State, edge: u64) -> Option<(u64, u64)> {
 }
 
 fn attach_actual(fail: &mut Fail, state: Option<&State>, id: u64) {
-    if let Some(actual) = state.and_then(|state| entity_type(state, EventId::new(id))) {
-        fail.set_actual_type(actual.as_str());
+    if let Some(state) = state {
+        let actual = entity_type(state, EventId::new(id));
+        if actual != EntityType::Unknown {
+            fail.set_actual_type(actual.as_str());
+        }
     }
 }
 
@@ -272,10 +274,11 @@ fn write_op(command: &Command, invocation: &Invocation, graph: &Graph) -> CliRes
         Command::VocabAdd { kind } => Ok(Op::AddKind { kind: kind.clone() }),
         Command::VocabRetire { kind } => Ok(Op::RetireKind { kind: kind.clone() }),
         Command::NodeRecord { kind } => Ok(Op::CreateNode {
+            key: None,
             kind: kind.clone(),
             value: invocation.value.clone(),
         }),
-        Command::NodeLabel { node, kind } => Ok(Op::LabelNode {
+        Command::NodeLabel { node, kind } => Ok(Op::SetNodeKind {
             node: NodeId::new(*node),
             kind: kind.clone(),
             value: invocation.value.clone(),
@@ -526,13 +529,24 @@ fn read_unclaimed(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
 fn read_ready(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let unknown = read_unknown(invocation, &state)?;
-    let nodes = ready_filtered(
-        &state,
-        view_ts(&state, graph),
-        &kind_refs(&invocation.depends_on),
-        &kind_refs(&invocation.kinds),
-        &kind_refs(&invocation.exclude_kinds),
-    );
+    let nodes = if invocation.depends_on.is_empty() {
+        unclaimed_filtered(
+            &state,
+            view_ts(&state, graph),
+            &kind_refs(&invocation.kinds),
+            &kind_refs(&invocation.exclude_kinds),
+        )
+    } else {
+        ready_filtered(
+            &state,
+            view_ts(&state, graph),
+            &kind_refs(&invocation.depends_on),
+            &[],
+            &[],
+            &kind_refs(&invocation.kinds),
+            &kind_refs(&invocation.exclude_kinds),
+        )
+    };
     let (nodes, total, truncated) = window_nodes(nodes, invocation.limit, invocation.tail);
     write_nodes(invocation, &nodes, &unknown, total, truncated)
 }
@@ -552,7 +566,6 @@ fn read_node(invocation: &Invocation, graph: &Graph, node: u64) -> CliResult<()>
 fn read_node_history(invocation: &Invocation, graph: &Graph, node: u64) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let rows: Vec<_> = state
-        .graph
         .nodes
         .iter()
         .filter(|row| row.node.get() == node)
@@ -587,7 +600,6 @@ fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
 fn read_edge_history(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let rows: Vec<_> = state
-        .graph
         .edges
         .iter()
         .filter(|row| row.edge.get() == edge)
@@ -640,7 +652,6 @@ fn read_claim(invocation: &Invocation, graph: &Graph, claim: u64) -> CliResult<(
 fn read_claim_history(invocation: &Invocation, graph: &Graph, claim: u64) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let rows: Vec<_> = state
-        .graph
         .claims
         .iter()
         .filter(|row| row.claim.get() == claim)

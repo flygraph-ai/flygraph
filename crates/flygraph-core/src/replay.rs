@@ -1,5 +1,5 @@
-use crate::rules::{apply_in_place, check, step};
-use crate::state::{State, genesis};
+use crate::rules::{apply_in_place, check};
+use crate::state::{State, genesis_payload};
 use flygraph_spec::{LogEvent, Op, Record, Reject, decode_record, encode_record};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,37 +76,37 @@ fn read_one(state: &mut Option<State>, event: &LogEvent) -> Result<(), Reason> {
         Ok(record) => record,
         Err(_) => return Err(Reason::Undecodable),
     };
-    apply_record(state, event.timestamp, record)
+    apply_record(state, event, record)
 }
 
-fn apply_record(state: &mut Option<State>, ts: i64, record: Record) -> Result<(), Reason> {
+fn apply_record(state: &mut Option<State>, event: &LogEvent, record: Record) -> Result<(), Reason> {
     match record {
-        Record::Genesis => apply_genesis(state, ts),
-        Record::Op(op) => apply_op(state, ts, &op),
+        Record::Genesis => apply_genesis(state, event),
+        Record::Op(op) => apply_op(state, event, &op),
     }
 }
 
-fn apply_genesis(state: &mut Option<State>, ts: i64) -> Result<(), Reason> {
+fn apply_genesis(state: &mut Option<State>, event: &LogEvent) -> Result<(), Reason> {
     if state.is_some() {
         Err(Reason::RepeatedGenesis)
     } else {
-        *state = Some(genesis(ts));
+        *state = Some(genesis_payload(event.timestamp, event.payload.clone()));
         Ok(())
     }
 }
 
-fn apply_op(state: &mut Option<State>, ts: i64, op: &Op) -> Result<(), Reason> {
+fn apply_op(state: &mut Option<State>, event: &LogEvent, op: &Op) -> Result<(), Reason> {
     match state {
         None => Err(Reason::MissingGenesis),
-        Some(current) => apply_checked(current, ts, op),
+        Some(current) => apply_checked(current, event, op),
     }
 }
 
-fn apply_checked(state: &mut State, ts: i64, op: &Op) -> Result<(), Reason> {
-    match check(state, ts, op) {
+fn apply_checked(state: &mut State, event: &LogEvent, op: &Op) -> Result<(), Reason> {
+    match check(state, event.timestamp, op) {
         Some(reject) => Err(Reason::Rejected(reject)),
         None => {
-            apply_in_place(state, ts, op);
+            apply_in_place(state, event.timestamp, op, event.payload.clone());
             Ok(())
         }
     }
@@ -114,16 +114,22 @@ fn apply_checked(state: &mut State, ts: i64, op: &Op) -> Result<(), Reason> {
 
 pub fn write_event(state: &State, now: i64, op: &Op) -> Result<(LogEvent, State), Reject> {
     let ts = effective_time(state, now);
-    let next = step(state, ts, op)?;
-    let payload = encode_record(&Record::Op(op.clone())).map_err(|_| Reject::TooLarge)?;
-    Ok((
-        LogEvent {
-            seq: next.last_id(),
-            timestamp: ts,
-            payload,
-        },
-        next,
-    ))
+    match check(state, ts, op) {
+        Some(reject) => Err(reject),
+        None => {
+            let payload = encode_record(&Record::Op(op.clone())).map_err(|_| Reject::TooLarge)?;
+            let mut next = state.clone();
+            apply_in_place(&mut next, ts, op, payload.clone());
+            Ok((
+                LogEvent {
+                    seq: next.last_id(),
+                    timestamp: ts,
+                    payload,
+                },
+                next,
+            ))
+        }
+    }
 }
 
 pub fn genesis_event(t0: i64) -> Result<LogEvent, Reject> {

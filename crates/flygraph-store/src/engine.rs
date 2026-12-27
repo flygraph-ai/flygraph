@@ -55,10 +55,25 @@ impl Store {
         Self::finish(dir, lock, true)
     }
 
+    pub fn open_wait(dir: &Path, wait_ms: u64) -> Result<Self, StoreError> {
+        require_dir(dir)?;
+        prepare_dir(dir)?;
+        let lock = lock::open_lock_file(&dir.join(LOCK_NAME))?;
+        lock::lock_exclusive_wait(&lock, wait_ms)?;
+        Self::finish(dir, lock, true)
+    }
+
     pub fn open_shared(dir: &Path) -> Result<Self, StoreError> {
         require_dir(dir)?;
         let lock = lock::open_lock_existing(&dir.join(LOCK_NAME))?;
         lock::lock_shared(&lock)?;
+        Self::finish(dir, lock, false)
+    }
+
+    pub fn open_shared_wait(dir: &Path, wait_ms: u64) -> Result<Self, StoreError> {
+        require_dir(dir)?;
+        let lock = lock::open_lock_existing(&dir.join(LOCK_NAME))?;
+        lock::lock_shared_wait(&lock, wait_ms)?;
         Self::finish(dir, lock, false)
     }
 

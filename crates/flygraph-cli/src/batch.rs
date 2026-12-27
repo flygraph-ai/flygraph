@@ -29,11 +29,12 @@ fn parse_array(text: &str) -> CliResult<Vec<Op>> {
 
 fn parse_lines(text: &str) -> CliResult<Vec<Op>> {
     let mut ops = Vec::new();
-    for (index, line) in text.lines().enumerate() {
+    for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
+        let index = ops.len();
         ops.push(op_from_json(parse_json(line, Some(index))?, index)?);
     }
     if ops.is_empty() {

@@ -343,7 +343,7 @@ Send a JSON array or one JSON object per line on stdin. Each object needs `"op"`
 | `claim transfer` | `transferClaim` | `claim`, `holder`, `expiresAt` |
 | `claim retire` | `retireClaim` | `claim` |
 
-If a batch op is rejected, the error object writes `opIndex`. If a batch parse fails, the error object writes `opIndex`, `field`, and `reason`. `reason` is `unknownOp`, `unknownField`, `missingField`, `badType`, `json`, or `empty`. If `reason` is `unknownOp`, the error object writes `validOps`.
+If a batch op is rejected, the error object writes `opIndex`. If a batch parse fails, the error object writes `reason`. The error object writes `opIndex` and `field` when known. Empty stdin, a JSON syntax error on a whole array, and `[]` omit `opIndex` and `field`. `reason` is `unknownOp`, `unknownField`, `missingField`, `badType`, `json`, or `empty`. If `reason` is `unknownOp`, the error object writes `validOps`.
 
 Use `--as-of ID` to read the state after event `ID`:
 
@@ -417,4 +417,4 @@ Read the live claim id from `claim list`. Retire that claim id. Mark the node fi
 9. Retire the claim with `claim retire CLAIM`.
 10. Mark finished work with a done kind, or retire the node with `node retire NODE` when the node must leave the live set.
 11. Use `--as-of` to read a prior event.
-12. Use `event list` and `batch` to export or import ops.
+12. Use `event list` and `batch` to export or import ops. Piping `event list` into `batch` currently ignores original `time` and rejects expired leases until `batch --replay` (`#60`) lands.

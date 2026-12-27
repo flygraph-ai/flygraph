@@ -664,7 +664,11 @@ fn seed_nodes(store: &Path, node_count: usize) -> Vec<u64> {
     while index < node_count {
         let key = format!("k{index}");
         let value = format!("v{index}");
-        let kind = if index % 2 == 0 { "task" } else { "done" };
+        let kind = if index.is_multiple_of(2) {
+            "task"
+        } else {
+            "done"
+        };
         let created = ok(
             store,
             &[
@@ -683,7 +687,11 @@ fn seed_edges(store: &Path, nodes: &[u64], edge_count: usize) -> Vec<u64> {
     while index < edge_count && nodes.len() >= 2 {
         let src = nodes[index % nodes.len()];
         let dst = nodes[(index + 1) % nodes.len()];
-        let kind = if index % 2 == 0 { "depends" } else { "knows" };
+        let kind = if index.is_multiple_of(2) {
+            "depends"
+        } else {
+            "knows"
+        };
         let recorded = ok(
             store,
             &["edge", "record", &src.to_string(), &dst.to_string(), kind],
@@ -1301,7 +1309,7 @@ proptest! {
             ],
         );
         prop_assert_eq!(overflow.status.code(), Some(2));
-        prop_assert_eq!(stderr_text(&overflow), usage_json("ttlMs", "--ttl-ms"));
+        prop_assert_eq!(stderr_text(&overflow), usage_json("ttlMs", "1"));
     }
 
     #[test]

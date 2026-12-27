@@ -599,11 +599,11 @@ fn resolve_expires(invocation: &Invocation, graph: &Graph) -> CliResult<i64> {
 fn add_ttl(effective: i64, ttl_ms: u64) -> CliResult<i64> {
     let ttl = match i64::try_from(ttl_ms) {
         Ok(value) => value,
-        Err(_) => return Err(Fail::usage("ttlMs", "--ttl-ms")),
+        Err(_) => return Err(Fail::usage("ttlMs", &ttl_ms.to_string())),
     };
     match effective.checked_add(ttl) {
         Some(expires_at) => Ok(expires_at),
-        None => Err(Fail::usage("ttlMs", "--ttl-ms")),
+        None => Err(Fail::usage("ttlMs", &ttl_ms.to_string())),
     }
 }
 

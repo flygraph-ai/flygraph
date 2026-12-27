@@ -561,7 +561,17 @@ If a batch op is rejected, the error object writes `opIndex`.
 
 `opIndex` is the zero-based index of the rejected op.
 
-If a batch parse fails, the error object writes `opIndex`, `field`, and `reason`.
+If a batch parse fails, the error object writes `reason`.
+
+The error object writes `opIndex` when the program knows the op index.
+
+The error object writes `field` when the program knows the field name.
+
+Empty stdin writes `reason` `empty` and omits `opIndex` and `field`.
+
+A JSON syntax error on a whole array writes `reason` `json` and omits `opIndex` and `field`.
+
+An empty array `[]` is a usage error. That error omits `opIndex` and `field`.
 
 `reason` is `unknownOp`, `unknownField`, `missingField`, `badType`, `json`, or `empty`.
 

@@ -258,6 +258,53 @@ fn batch_reject_and_parse_errors_are_structured() {
 }
 
 #[test]
+fn ndjson_blank_lines_keep_op_index() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed(store.as_path());
+    let parse = run_stdin(
+        store.as_path(),
+        &["batch"],
+        b"{\"op\":\"addKind\",\"kind\":\"blank1\"}\n\n{\"op\":\"setKind\",\"node\":7}\n",
+    );
+    assert_fail(&parse, 2, "batch");
+    let parse_err = stderr_text(&parse);
+    if !parse_err.contains("\"opIndex\":1")
+        || parse_err.contains("\"opIndex\":2")
+        || !parse_err.contains("\"reason\":\"unknownOp\"")
+    {
+        panic!("blank parse {parse_err}");
+    }
+    let json = run_stdin(
+        store.as_path(),
+        &["batch"],
+        b"{\"op\":\"addKind\",\"kind\":\"blank2\"}\n\nnot json\n",
+    );
+    assert_fail(&json, 2, "batch");
+    let json_err = stderr_text(&json);
+    if !json_err.contains("\"opIndex\":1")
+        || json_err.contains("\"opIndex\":2")
+        || !json_err.contains("\"reason\":\"json\"")
+    {
+        panic!("blank json {json_err}");
+    }
+    let node = json_id(&run(store.as_path(), &["node", "create", "--kind", "task"]));
+    let reject = run_stdin(
+        store.as_path(),
+        &["batch"],
+        format!(
+            "{{\"op\":\"addKind\",\"kind\":\"blank3\"}}\n\n{{\"op\":\"setNodeKind\",\"node\":{node},\"kind\":\"nokind\",\"value\":null}}\n"
+        )
+        .as_bytes(),
+    );
+    assert_fail(&reject, 5, "kindInactive");
+    let reject_err = stderr_text(&reject);
+    if !reject_err.contains("\"opIndex\":1") || reject_err.contains("\"opIndex\":2") {
+        panic!("blank reject {reject_err}");
+    }
+}
+
+#[test]
 fn key_lookup_reports_missing_and_retired_keys() {
     let temp = TempDir::new();
     let store = temp.store();
@@ -435,5 +482,52 @@ fn value_file_keeps_trailing_newline_and_legacy_hint_is_actionable() {
     let hint = stderr_text(&status);
     if !hint.contains("docs/guide.md") || !hint.contains("0.2.0") {
         panic!("legacy hint {hint}");
+    }
+}
+
+#[test]
+fn ttl_ms_overflow_echoes_the_value() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed(store.as_path());
+    let node = json_id(&run(store.as_path(), &["node", "create", "--kind", "task"]));
+    let too_large = "9223372036854775808";
+    let large = run(
+        store.as_path(),
+        &[
+            "claim",
+            "acquire",
+            &node.to_string(),
+            "holder",
+            "--ttl-ms",
+            too_large,
+        ],
+    );
+    assert_fail(&large, 2, "ttlMs");
+    let large_err = stderr_text(&large);
+    if !large_err.contains(&format!("\"message\":\"{too_large}\""))
+        || large_err.contains("\"message\":\"--ttl-ms\"")
+    {
+        panic!("ttl too large {large_err}");
+    }
+    let overflow = run(
+        store.as_path(),
+        &[
+            "--now",
+            "9223372036854775807",
+            "claim",
+            "acquire",
+            &node.to_string(),
+            "holder",
+            "--ttl-ms",
+            "1",
+        ],
+    );
+    assert_fail(&overflow, 2, "ttlMs");
+    let overflow_err = stderr_text(&overflow);
+    if !overflow_err.contains("\"message\":\"1\"")
+        || overflow_err.contains("\"message\":\"--ttl-ms\"")
+    {
+        panic!("ttl overflow {overflow_err}");
     }
 }

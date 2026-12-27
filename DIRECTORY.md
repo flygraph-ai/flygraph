@@ -81,6 +81,7 @@ flygraph/
             ├── spec_diff.rs
             ├── spec_prop.rs
             ├── store.rs
+            ├── store_proc.rs
             ├── store_prop.rs
             ├── core_api.rs
             ├── core_prop.rs

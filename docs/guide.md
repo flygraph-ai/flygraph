@@ -2,6 +2,12 @@
 
 This guide describes the `flygraph` command for version 2.
 
+`flygraph` is a local event-sourced coordination ledger, not a mutable graph database.
+
+The program writes an append-only event log and folds that log into a typed, leased directed multigraph view.
+
+Pass `--now` with `--as-of` when reading historical leases, because lease expiry uses `--now`.
+
 The program is not interactive.
 
 The program writes JSON on stdout by default.
@@ -1073,3 +1079,15 @@ Keep each command as one process.
 Read the JSON object.
 
 Use the exit code to select the next action.
+
+## Formal model note: headless Turing machine
+
+Flygraph is a headless Turing machine: a tape with graph topology and integrity rules, and no built-in controller. The agent is the head. The 12-op algebra (`0x11`–`0x1C`) is deliberately non-Turing-complete (total and terminating), while the agent + Flygraph pair is Turing-equivalent.
+
+All standard sequential tape and memory models are Turing-equivalent in computability; richer topology changes time complexity, not what is computable.
+
+References:
+- **Kolmogorov & Uspensky (1958):** graph-tape machines (dynamic bounded-degree labeled graph with an active node).
+- **Knuth (1968):** linking automata (*The Art of Computer Programming*, Vol. 1).
+- **Schönhage (1980):** Storage Modification Machines (SMMs — directed labeled pointer graphs with a finite-state controller and no arithmetic).
+- **Multi-tape, multi-dimensional, and RAM equivalence:** Hartmanis & Stearns (1965) / Hennie & Stearns (1966) ($O(T^2)$ on 1 tape, $O(T \log T)$ on 2 tapes); Loui (1981) (tight polynomial simulation bounds between $e$- and $d$-dimensional TMs); Cook & Reckhow (1973) (RAM polynomial Turing equivalence).

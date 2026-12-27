@@ -2,7 +2,7 @@
 
 The Lean files in `spec/lean/` are the specification. This file is an index. If they disagree, Lean is correct.
 
-Work order: Lean, oracle, tests, source. Timestamps are Unix milliseconds in `i64`. File locks and the clock are not in the model.
+Work order: Lean, oracle, tests, source. Timestamps are Unix milliseconds in `i64`. The clock is not in the model. `R5Store.lean` models durable bytes, pending bytes, poison, torn-tail recovery, and the reader-writer lock.
 
 ## File header
 
@@ -160,9 +160,17 @@ Text prints as lowercase hex. Empty text prints as `-`. A value prints as `none`
 
 The runner exits with an error for bad counts, bad numbers, numbers out of range, missing lines, or text after the last log. Blank lines at the end are permitted. The runner accepts payloads of 200,000 bytes or less. It refuses payloads from 200,001 to 16,777,171 bytes. Larger payloads go to replay, which gives `undecodable`.
 
+## Store
+
+`R5Store.lean`. Disk state is durable bytes, pending bytes, and a poison flag. `beginWrite` appends to pending. `syncAll` moves pending to durable. `failWrite` sets poison. After poison, `beginWrite` is refused. `crash(k)` keeps durable plus the first `k` pending bytes and clears pending.
+
+An exclusive writer truncates a torn tail. A shared reader refuses `Torn` and does not change the file. Mid-log damage stays in the file. The lock is `unlocked`, `shared n`, or `exclusive`. A writer and a reader do not hold the lock at the same time. Two writers do not hold the lock at the same time.
+
+This module does not model POSIX calls, inodes, or page-cache reordering.
+
 ## Checks
 
-Lean 4.37.1, no Lake, no Mathlib. Compile in this order: `Frame`, `R1Rules`, `R2Facts`, `R3Codec`, `R4Replay`, `R7Header`, `Observers`, `R8Trace`. Lean must print nothing. `leanchecker --fresh` must pass on each module. The only permitted axioms are `propext`, `Classical.choice` and `Quot.sound`.
+Lean 4.37.1, no Lake, no Mathlib. Compile in this order: `Frame`, `R1Rules`, `R2Facts`, `R3Codec`, `R4Replay`, `R7Header`, `R5Store`, `Observers`, `R8Trace`. Lean must print nothing. `leanchecker --fresh` checks the two root modules `R7Header` and `R8Trace`. That check transitively kernel-checks every imported Lean spec module. The only permitted axioms are `propext`, `Classical.choice` and `Quot.sound`.
 
 | File | SHA-256 |
 |---|---|
@@ -172,6 +180,7 @@ Lean 4.37.1, no Lake, no Mathlib. Compile in this order: `Frame`, `R1Rules`, `R2
 | `lean/R2Facts.lean` | `ea95cc5d3c83bfc27c8ed5b654aba4d1b3677fbcf727f6056f82ce57175e9e2c` |
 | `lean/R3Codec.lean` | `e45d71f8f3270370f336d7fb5f4ce0bab60fe072f17c85828cecf21c462b7b71` |
 | `lean/R4Replay.lean` | `9901d6e61a65cdba3df99254bd730669c9a04853d12881e7c305beb2c1333c6a` |
+| `lean/R5Store.lean` | `3523c489a9d30a0a66fba2cf8a265dbeb126c863ca015fdc6c54f997d8750fb3` |
 | `lean/R7Header.lean` | `ac3c9303cd216e86ed9c0eaef279d5974864b7aa45330da832c2d0d75d381a33` |
-| `lean/Observers.lean` | `e60ccb282f14713d750a3ea08a3d4901cda3f8bd7402b71b5ca32b2f957b3910` |
-| `lean/R8Trace.lean` | `4918fa3c82e6a56494a2e55ddcc3a1165bb418c978cf3c6a323253b97485c1cb` |
+| `lean/Observers.lean` | `46b2eed8ff924a984497f2a971ae23dc536fb6b0ba680710b6eafb80d9090cba` |
+| `lean/R8Trace.lean` | `abc03b49e4311975c8e173d6386a32a995714fed633445a63576cd5bf2248755` |

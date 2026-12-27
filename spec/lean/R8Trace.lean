@@ -4,6 +4,7 @@ import R2Facts
 import R3Codec
 import R4Replay
 import Observers
+import R5Store
 
 set_option maxRecDepth 100000
 set_option maxHeartbeats 800000

@@ -13,6 +13,7 @@ EXPECTED_FILES = [
     "lean/R2Facts.lean",
     "lean/R3Codec.lean",
     "lean/R4Replay.lean",
+    "lean/R5Store.lean",
     "lean/R7Header.lean",
     "lean/R8Trace.lean",
 ]
@@ -26,6 +27,7 @@ MODULES = [
     "R3Codec",
     "R4Replay",
     "R7Header",
+    "R5Store",
     "Observers",
     "R8Trace",
 ]

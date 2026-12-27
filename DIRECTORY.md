@@ -10,6 +10,9 @@ flygraph/
 ├── deny.toml
 ├── .gitignore
 ├── .github/
+│   ├── lean_axiom_audit.lean
+│   ├── lean_spec_gate.py
+│   ├── lean_spec_gate_test.py
 │   ├── zero_comments.py
 │   └── workflows/
 │       ├── ci.yml

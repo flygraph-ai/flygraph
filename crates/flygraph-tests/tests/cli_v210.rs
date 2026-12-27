@@ -365,6 +365,49 @@ fn issue_58_key_flags_write_and_read() {
     assert_fail(&exclusive, 2, "exclusiveFlag");
     let arity = run(store.as_path(), &["node", "set-kind", "--limit", "1"]);
     assert_fail(&arity, 2, "unexpectedFlag");
+    assert_claim_key_flags_are_unexpected(store.as_path());
+}
+
+fn assert_claim_key_flags_are_unexpected(store: &Path) {
+    let cases = [
+        vec![
+            "claim", "acquire", "--key", "mine", "agent-a", "--ttl-ms", "1000",
+        ],
+        vec![
+            "claim",
+            "acquire",
+            "--key=mine",
+            "agent-a",
+            "--ttl-ms",
+            "1000",
+        ],
+        vec![
+            "claim",
+            "acquire",
+            "--src-key",
+            "mine",
+            "agent-a",
+            "--ttl-ms",
+            "1000",
+        ],
+        vec![
+            "claim",
+            "acquire",
+            "--dst-key",
+            "mine",
+            "agent-a",
+            "--ttl-ms",
+            "1000",
+        ],
+    ];
+    for args in cases {
+        let output = run(store, &args);
+        assert_fail(&output, 2, "unexpectedFlag");
+        let err = stderr_text(&output);
+        if !err.contains("\"validFlags\":") || err.contains("\"code\":\"node\"") {
+            panic!("claim key flag {err}");
+        }
+    }
 }
 
 #[test]

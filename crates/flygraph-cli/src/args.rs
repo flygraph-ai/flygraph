@@ -160,6 +160,9 @@ pub fn parse(args: &[String]) -> CliResult<Invocation> {
     let command = if help || parsed.version {
         None
     } else {
+        if scanned_command_known(&parsed.positionals) {
+            reject_unexpected_scanned_flags(&parsed)?;
+        }
         Some(parse_command(&parsed)?)
     };
     let dir = if help || parsed.version {
@@ -898,6 +901,51 @@ fn parse_window(text: &str, code: &'static str) -> CliResult<usize> {
         Ok(value) if value >= 1 => Ok(value),
         _ => Err(Fail::usage(code, text)),
     }
+}
+
+fn scanned_command_known(positionals: &[String]) -> bool {
+    match (
+        positionals.first().map(String::as_str),
+        positionals.get(1).map(String::as_str),
+    ) {
+        (Some(head), None) => known_leaf(head),
+        (Some(head), Some(sub)) => known_subcommand(head, sub),
+        _ => false,
+    }
+}
+
+fn reject_unexpected_scanned_flags(parsed: &Parsed) -> CliResult<()> {
+    let flags = valid_flags(&parsed.positionals);
+    reject_scanned_flag(parsed.value.is_some(), "--value", &flags)?;
+    reject_scanned_flag(parsed.value_file.is_some(), "--value-file", &flags)?;
+    reject_scanned_flag(parsed.key.is_some(), "--key", &flags)?;
+    reject_scanned_flag(parsed.src_key.is_some(), "--src-key", &flags)?;
+    reject_scanned_flag(parsed.dst_key.is_some(), "--dst-key", &flags)?;
+    reject_scanned_flag(parsed.node_key.is_some(), "--node-key", &flags)?;
+    reject_scanned_flag(parsed.expect_last_id.is_some(), "--expect-last-id", &flags)?;
+    reject_scanned_flag(parsed.expires_at.is_some(), "--expires-at", &flags)?;
+    reject_scanned_flag(parsed.ttl_ms.is_some(), "--ttl-ms", &flags)?;
+    reject_scanned_flag(!parsed.depends_on.is_empty(), "--depends-on", &flags)?;
+    reject_scanned_flag(!parsed.done_kinds.is_empty(), "--done-kind", &flags)?;
+    reject_scanned_flag(!parsed.kinds.is_empty(), "--kind", &flags)?;
+    reject_scanned_flag(!parsed.all_of.is_empty(), "--all-of", &flags)?;
+    reject_scanned_flag(!parsed.exclude_kinds.is_empty(), "--exclude-kind", &flags)?;
+    reject_scanned_flag(parsed.value_kind.is_some(), "--value-kind", &flags)?;
+    reject_scanned_flag(parsed.src.is_some(), "--src", &flags)?;
+    reject_scanned_flag(parsed.dst.is_some(), "--dst", &flags)?;
+    reject_scanned_flag(parsed.node.is_some(), "--node", &flags)?;
+    reject_scanned_flag(parsed.after.is_some(), "--after", &flags)?;
+    reject_scanned_flag(parsed.limit.is_some(), "--limit", &flags)?;
+    reject_scanned_flag(parsed.tail.is_some(), "--tail", &flags)?;
+    reject_scanned_flag(parsed.ids_only, "--ids-only", &flags)?;
+    reject_scanned_flag(parsed.strict, "--strict", &flags)
+}
+
+fn reject_scanned_flag(present: bool, flag: &str, flags: &[&'static str]) -> CliResult<()> {
+    if present && !flags.contains(&flag) {
+        return Err(Fail::usage_flags("unexpectedFlag", flag, flags));
+    }
+    Ok(())
 }
 
 fn parse_command(parsed: &Parsed) -> CliResult<Command> {

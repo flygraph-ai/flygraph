@@ -340,7 +340,7 @@ def graphRules (s : State KindName) (ts : Timestamp) : Op KindName → Rules
        (.expiryNotFuture, decide (x ≤ ts))]
 
 def rules (s : State KindName) (ts : Timestamp) (op : Op KindName) : Rules :=
-  limitRules s ts op ++ kindRules s.kinds op ++ keyRules s.nodes op ++ graphRules s ts op
+  limitRules s ts op ++ keyRules s.nodes op ++ kindRules s.kinds op ++ graphRules s ts op
 
 def check (s : State KindName) (ts : Timestamp) (op : Op KindName) : Option Reject :=
   firstBroken (rules s ts op)
@@ -665,15 +665,15 @@ theorem check_none_iff_valid (s : State KindName) (ts : Timestamp) (op : Op Kind
     check s ts op = none ↔ Valid s ts op := by
   have split : check s ts op = none ↔
       (opSize op ≤ maxPayload ∧ s.lastId.toNat < maxEventId ∧ s.lastTime ≤ ts) ∧
-      ((∀ p ∈ kindRules s.kinds op, p.2 = false) ∧
-        (∀ p ∈ keyRules s.nodes op, p.2 = false) ∧
+      ((∀ p ∈ keyRules s.nodes op, p.2 = false) ∧
+        (∀ p ∈ kindRules s.kinds op, p.2 = false) ∧
           ∀ p ∈ graphRules s ts op, p.2 = false) := by
     unfold check rules
     rw [firstBroken_none]
     simp only [List.mem_append, limitRules, or_imp, forall_and]
     simp [and_assoc]
-  have rule : ((∀ p ∈ kindRules s.kinds op, p.2 = false) ∧
-      (∀ p ∈ keyRules s.nodes op, p.2 = false) ∧
+  have rule : ((∀ p ∈ keyRules s.nodes op, p.2 = false) ∧
+      (∀ p ∈ kindRules s.kinds op, p.2 = false) ∧
         ∀ p ∈ graphRules s ts op, p.2 = false) ↔ ValidRule s ts op := by
     cases op with
     | addKind k =>
@@ -681,26 +681,30 @@ theorem check_none_iff_valid (s : State KindName) (ts : Timestamp) (op : Op Kind
         forall_eq_or_imp, forall_eq, Bool.not_eq_false', not_iff_false (kindRetired_iff _ _),
         not_iff_false (kindKnown_iff _ _)]
       constructor
-      · rintro ⟨⟨hok, _, h⟩, _⟩; exact .addKind _ hok h
+      · intro hokh
+        rcases hokh.2.1 with ⟨hok, _, h⟩
+        exact .addKind _ hok h
       · rintro ⟨⟩; rename_i hok h
-        exact ⟨⟨hok, fun hh => h (listed_of_kindIs hh), h⟩, by simp, by simp⟩
+        exact ⟨by simp, ⟨hok, fun hh => h (listed_of_kindIs hh), h⟩, by simp⟩
     | retireKind k =>
       simp only [kindRules, keyRules, graphRules, List.mem_cons, List.not_mem_nil, or_false,
         forall_eq_or_imp, forall_eq, Bool.not_eq_false', not_iff_false (kindRetired_iff _ _),
         kindKnown_iff]
       constructor
-      · rintro ⟨⟨hok, h, h2⟩, _⟩; exact .retireKind _ hok ⟨h, h2⟩
-      · rintro ⟨⟩; rename_i hok h; exact ⟨⟨hok, h.1, h.2⟩, by simp, by simp⟩
+      · intro hokh
+        rcases hokh.2.1 with ⟨hok, h, h2⟩
+        exact .retireKind _ hok ⟨h, h2⟩
+      · rintro ⟨⟩; rename_i hok h; exact ⟨by simp, ⟨hok, h.1, h.2⟩, by simp⟩
     | createNode key k v =>
       simp only [kindRules, graphRules, List.mem_cons, List.not_mem_nil, or_false, forall_eq,
         Bool.not_eq_false', kindActive_iff]
       constructor
-      · rintro ⟨h, hk, _⟩
+      · rintro ⟨hk, h, _⟩
         obtain ⟨hok, _, hfresh⟩ := (keyRules_false_create s key k v).mp hk
         exact .createNode _ _ _ hok hfresh h
       · intro h; cases h with
         | createNode _ _ _ hok hfresh h =>
-          refine ⟨h, (keyRules_false_create s key k v).mpr ⟨hok, ?_, hfresh⟩, by simp⟩
+          refine ⟨(keyRules_false_create s key k v).mpr ⟨hok, ?_, hfresh⟩, h, by simp⟩
           intro name heq hn
           rcases hn with ⟨r, hr, ha, _⟩
           exact hfresh name heq ⟨r, hr, ha⟩
@@ -709,9 +713,9 @@ theorem check_none_iff_valid (s : State KindName) (ts : Timestamp) (op : Op Kind
         forall_eq_or_imp, forall_eq, Bool.not_eq_false', kindActive_iff,
         not_iff_false (nodeRetired_iff _ _), nodeKnown_iff]
       constructor
-      · rintro ⟨h, _, h2⟩; exact .setNodeKind _ _ _ h h2
+      · rintro ⟨_, h, h2⟩; exact .setNodeKind _ _ _ h h2
       · intro h; cases h with
-        | setNodeKind _ _ _ h h2 => exact ⟨h, by simp, h2⟩
+        | setNodeKind _ _ _ h h2 => exact ⟨by simp, h, h2⟩
     | unsetNodeKind n k =>
       simp only [kindRules, keyRules, graphRules, List.mem_cons, List.not_mem_nil, or_false,
         forall_eq_or_imp, forall_eq, Bool.not_eq_false', not_iff_false (nodeRetired_iff _ _),
@@ -734,16 +738,16 @@ theorem check_none_iff_valid (s : State KindName) (ts : Timestamp) (op : Op Kind
         not_iff_false (nodeRetired_iff _ _), nodeKnown_iff,
         not_iff_false (edgeTripleActive_iff _ _ _ _)]
       constructor
-      · rintro ⟨h, _, ⟨h2, h3⟩, ⟨h4, h5⟩, h6⟩
+      · rintro ⟨_, h, ⟨h2, h3⟩, ⟨h4, h5⟩, h6⟩
         exact .createEdge _ _ _ h ⟨h2, h4⟩ ⟨h3, h5⟩ h6
       · intro h; cases h with
-        | createEdge _ _ _ h h2 h3 h6 => exact ⟨h, by simp, ⟨h2.1, h3.1⟩, ⟨h2.2, h3.2⟩, h6⟩
+        | createEdge _ _ _ h h2 h3 h6 => exact ⟨by simp, h, ⟨h2.1, h3.1⟩, ⟨h2.2, h3.2⟩, h6⟩
     | labelEdge e k =>
       simp only [kindRules, keyRules, graphRules, List.mem_cons, List.not_mem_nil, or_false,
         forall_eq_or_imp, forall_eq, Bool.not_eq_false', kindActive_iff,
         not_iff_false (edgeRetired_iff _ _), edgeKnown_iff]
       constructor
-      · rintro ⟨h, _, h1, h2, h3, h4⟩
+      · rintro ⟨_, h, h1, h2, h3, h4⟩
         obtain ⟨a, b, ends⟩ := edgeEndpoints_of_listed h1
         simp only [State.storedEndpointRetired, ends, Bool.or_eq_false_iff,
           not_iff_false (nodeRetired_iff _ _)] at h3
@@ -754,7 +758,7 @@ theorem check_none_iff_valid (s : State KindName) (ts : Timestamp) (op : Op Kind
       · intro h; cases h with
         | labelEdge _ _ a b h ends h2 h3 h4 hf =>
           obtain ⟨r, hr, he, _⟩ := edgeEndpoints_some ends
-          refine ⟨h, by simp, ⟨r, hr, he⟩, h2, ?_, ?_⟩
+          refine ⟨by simp, h, ⟨r, hr, he⟩, h2, ?_, ?_⟩
           · simp only [State.storedEndpointRetired, ends, Bool.or_eq_false_iff,
               not_iff_false (nodeRetired_iff _ _)]
             exact ⟨h3, h4⟩

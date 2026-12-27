@@ -453,7 +453,7 @@ def readOneFacts (m : Option (Store × Facts KindName)) (e : LogEvent) :
       | some r => .error (.rejected r)
       | none =>
         let s' := apply s e.timestamp.toInt o
-        .ok (s', facts s')
+        .ok (s', advance f (s.lastId + 1) o)
 
 theorem readOneFacts_eq (m : Option Store) (e : LogEvent) (h : ∀ s, m = some s → Inv s) :
     readOneFacts (m.map fun s => (s, facts s)) e = (readOne m e).map fun s => (s, facts s) := by

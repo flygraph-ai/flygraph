@@ -74,6 +74,12 @@ A batch op can name a node created earlier in the same batch with `nodeOp`, `src
 
 Use `batch --expect-last-id N` to refuse the batch when the last event id is not `N`.
 
+Use `batch --replay` to write each op at the `time` in that op.
+
+Create the target store with `--now` equal to the source genesis time before `batch --replay`.
+
+Use `export-v1` to read a version 1 log and write `batch --replay` ops.
+
 ## Exit codes
 
 | Code | Meaning |

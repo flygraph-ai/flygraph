@@ -8,7 +8,7 @@ use crate::observe::{
 };
 use crate::replay::{effective_time, genesis_event, replay};
 use crate::state::{ClaimRow, Event, State, genesis};
-use crate::write::{WriteOp, apply_write_ops, write_ops_from_ops};
+use crate::write::{WriteOp, apply_timed_write_ops, apply_write_ops, write_ops_from_ops};
 use flygraph_spec::{ClaimId, EdgeId, EventId, LogEvent, NodeId, Op, Reject};
 use flygraph_store::Store;
 use std::path::Path;
@@ -191,6 +191,35 @@ impl Graph {
             }
         };
         let (events, ids, next) = apply_write_ops(&state, now, ops, expect_last_id)?;
+        self.store.append(&events).map_err(map_store)?;
+        self.state = Some(next);
+        Ok(ids)
+    }
+
+    pub fn write_batch_timed(
+        &mut self,
+        ops: &[(i64, WriteOp)],
+        expect_last_id: Option<u64>,
+    ) -> Result<Vec<EventId>, CoreError> {
+        if !self.writable {
+            return Err(CoreError::ReadOnly);
+        }
+        if self.store.poisoned() {
+            return Err(CoreError::Poisoned);
+        }
+        if ops.is_empty() {
+            return Err(CoreError::InvalidInput { code: "batch" });
+        }
+        let state = match &self.state {
+            Some(state) => state.clone(),
+            None => {
+                return Err(CoreError::Replay {
+                    expected_seq: 1,
+                    reason: crate::replay::Reason::MissingGenesis,
+                });
+            }
+        };
+        let (events, ids, next) = apply_timed_write_ops(&state, ops, expect_last_id)?;
         self.store.append(&events).map_err(map_store)?;
         self.state = Some(next);
         Ok(ids)
@@ -471,6 +500,10 @@ impl Graph {
             None => Ok(()),
         }
     }
+}
+
+pub fn export_v1_store(dir: &Path) -> Result<flygraph_store::V1Export, CoreError> {
+    flygraph_store::export_v1(dir).map_err(map_store)
 }
 
 pub fn reject_of(error: &CoreError) -> Option<Reject> {

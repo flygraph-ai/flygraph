@@ -269,11 +269,6 @@ fn fill_core_fields(fail: &mut Fail, error: &CoreError) {
             fail.expected_last_id = Some(*expected);
             fail.last_id = Some(*actual);
         }
-        CoreError::BatchRef { code, field, .. } => {
-            fail.reason = Some(String::from(*code));
-            fail.field = Some(String::from(*field));
-            fail.valid_ops = Some(BATCH_OPS.to_vec());
-        }
         _ => {}
     }
 }

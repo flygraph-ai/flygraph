@@ -2,24 +2,51 @@ use crate::fail::{CliResult, Fail};
 use flygraph_core::{ClaimId, EdgeId, NodeId, NodeRef, WriteOp};
 
 pub fn parse_batch(text: &str) -> CliResult<Vec<WriteOp>> {
+    Ok(parse_batch_ops(text, false)?
+        .into_iter()
+        .map(|(_, op)| op)
+        .collect())
+}
+
+pub fn parse_batch_replay(text: &str) -> CliResult<Vec<(i64, WriteOp)>> {
+    let parsed = parse_batch_ops(text, true)?;
+    let mut ops = Vec::new();
+    for (time, op) in parsed {
+        match time {
+            Some(value) => ops.push((value, op)),
+            None => {
+                return Err(Fail::batch_parse(
+                    None,
+                    Some("time"),
+                    "missingField",
+                    "time",
+                    false,
+                ));
+            }
+        }
+    }
+    Ok(ops)
+}
+
+fn parse_batch_ops(text: &str, replay: bool) -> CliResult<Vec<(Option<i64>, WriteOp)>> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(Fail::batch_parse(None, None, "empty", "empty", false));
     }
     if trimmed.starts_with('[') {
-        parse_array(trimmed)
+        parse_array(trimmed, replay)
     } else {
-        parse_lines(trimmed)
+        parse_lines(trimmed, replay)
     }
 }
 
-fn parse_array(text: &str) -> CliResult<Vec<WriteOp>> {
+fn parse_array(text: &str, replay: bool) -> CliResult<Vec<(Option<i64>, WriteOp)>> {
     let value = parse_json(text, None)?;
     match value {
         Json::Array(items) => {
             let mut ops = Vec::new();
             for (index, item) in items.into_iter().enumerate() {
-                ops.push(op_from_json(item, index)?);
+                ops.push(op_from_json(item, index, replay)?);
             }
             Ok(ops)
         }
@@ -27,7 +54,7 @@ fn parse_array(text: &str) -> CliResult<Vec<WriteOp>> {
     }
 }
 
-fn parse_lines(text: &str) -> CliResult<Vec<WriteOp>> {
+fn parse_lines(text: &str, replay: bool) -> CliResult<Vec<(Option<i64>, WriteOp)>> {
     let mut ops = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -35,7 +62,7 @@ fn parse_lines(text: &str) -> CliResult<Vec<WriteOp>> {
             continue;
         }
         let index = ops.len();
-        ops.push(op_from_json(parse_json(line, Some(index))?, index)?);
+        ops.push(op_from_json(parse_json(line, Some(index))?, index, replay)?);
     }
     if ops.is_empty() {
         return Err(Fail::batch_parse(None, None, "empty", "empty", false));
@@ -43,7 +70,39 @@ fn parse_lines(text: &str) -> CliResult<Vec<WriteOp>> {
     Ok(ops)
 }
 
-fn op_from_json(value: Json, index: usize) -> CliResult<WriteOp> {
+fn op_from_json(value: Json, index: usize, replay: bool) -> CliResult<(Option<i64>, WriteOp)> {
+    let time = replay_time(&value, index, replay)?;
+    let op = write_op_from_json(value, index)?;
+    Ok((time, op))
+}
+
+fn replay_time(value: &Json, index: usize, replay: bool) -> CliResult<Option<i64>> {
+    if !replay {
+        return Ok(None);
+    }
+    let object = match value {
+        Json::Object(fields) => fields,
+        _ => {
+            return Err(Fail::batch_parse(
+                Some(index),
+                None,
+                "badType",
+                "object",
+                false,
+            ));
+        }
+    };
+    match field(object, "time") {
+        Some(Json::Number(text)) => match text.parse::<i64>() {
+            Ok(time) => Ok(Some(time)),
+            Err(_) => Err(batch_field(index, "time", "badType")),
+        },
+        Some(_) => Err(batch_field(index, "time", "badType")),
+        None => Err(batch_field(index, "time", "missingField")),
+    }
+}
+
+fn write_op_from_json(value: Json, index: usize) -> CliResult<WriteOp> {
     let object = match value {
         Json::Object(fields) => fields,
         _ => {

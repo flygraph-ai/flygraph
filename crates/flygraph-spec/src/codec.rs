@@ -1,7 +1,7 @@
 use crate::ids::{
     ClaimId, EdgeId, MAX_PAYLOAD, NodeId, TAG_ACQUIRE_CLAIM, TAG_ADD_KIND, TAG_CREATE_EDGE,
-    TAG_CREATE_NODE, TAG_GENESIS, TAG_LABEL_EDGE, TAG_LABEL_NODE, TAG_RETIRE_CLAIM,
-    TAG_RETIRE_EDGE, TAG_RETIRE_KIND, TAG_RETIRE_NODE, TAG_TRANSFER_CLAIM,
+    TAG_CREATE_NODE, TAG_GENESIS, TAG_LABEL_EDGE, TAG_RETIRE_CLAIM, TAG_RETIRE_EDGE,
+    TAG_RETIRE_KIND, TAG_RETIRE_NODE, TAG_SET_NODE_KIND, TAG_TRANSFER_CLAIM, TAG_UNSET_NODE_KIND,
 };
 use crate::op::{Op, Record};
 use crate::wire::{
@@ -57,8 +57,9 @@ fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
     match op {
         Op::AddKind { kind } => tagged_string(TAG_ADD_KIND, kind),
         Op::RetireKind { kind } => tagged_string(TAG_RETIRE_KIND, kind),
-        Op::CreateNode { kind, value } => tagged_kind_value(TAG_CREATE_NODE, kind, value),
-        Op::LabelNode { node, kind, value } => encode_label_node(*node, kind, value),
+        Op::CreateNode { key, kind, value } => encode_create_node(key, kind, value),
+        Op::SetNodeKind { node, kind, value } => encode_set_node_kind(*node, kind, value),
+        Op::UnsetNodeKind { node, kind } => encode_unset_node_kind(*node, kind),
         Op::RetireNode { node } => Ok(tagged_id(TAG_RETIRE_NODE, node.get())),
         Op::CreateEdge { src, dst, kind } => encode_create_edge(*src, *dst, kind),
         Op::LabelEdge { edge, kind } => encode_label_edge(*edge, kind),
@@ -89,13 +90,6 @@ fn tagged_id(tag: u8, id: u64) -> Vec<u8> {
     out
 }
 
-fn tagged_kind_value(tag: u8, kind: &str, value: &Option<String>) -> Result<Vec<u8>, CodecError> {
-    let mut out = vec![tag];
-    out.extend(encode_string(kind)?);
-    out.extend(encode_opt_string(value)?);
-    Ok(out)
-}
-
 fn tagged_claim(tag: u8, id: u64, holder: &str, expires_at: i64) -> Result<Vec<u8>, CodecError> {
     let mut out = vec![tag];
     out.extend_from_slice(&encode_u64(id));
@@ -104,15 +98,34 @@ fn tagged_claim(tag: u8, id: u64, holder: &str, expires_at: i64) -> Result<Vec<u
     Ok(out)
 }
 
-fn encode_label_node(
+fn encode_create_node(
+    key: &Option<String>,
+    kind: &str,
+    value: &Option<String>,
+) -> Result<Vec<u8>, CodecError> {
+    let mut out = vec![TAG_CREATE_NODE];
+    out.extend(encode_opt_string(key)?);
+    out.extend(encode_string(kind)?);
+    out.extend(encode_opt_string(value)?);
+    Ok(out)
+}
+
+fn encode_set_node_kind(
     node: NodeId,
     kind: &str,
     value: &Option<String>,
 ) -> Result<Vec<u8>, CodecError> {
-    let mut out = vec![TAG_LABEL_NODE];
+    let mut out = vec![TAG_SET_NODE_KIND];
     out.extend_from_slice(&encode_u64(node.get()));
     out.extend(encode_string(kind)?);
     out.extend(encode_opt_string(value)?);
+    Ok(out)
+}
+
+fn encode_unset_node_kind(node: NodeId, kind: &str) -> Result<Vec<u8>, CodecError> {
+    let mut out = vec![TAG_UNSET_NODE_KIND];
+    out.extend_from_slice(&encode_u64(node.get()));
+    out.extend(encode_string(kind)?);
     Ok(out)
 }
 
@@ -172,7 +185,8 @@ fn decode_body(tag: u8, rest: &[u8]) -> Result<(Record, &[u8]), CodecError> {
         TAG_ADD_KIND => decode_kind_op(rest, true),
         TAG_RETIRE_KIND => decode_kind_op(rest, false),
         TAG_CREATE_NODE => decode_create_node(rest),
-        TAG_LABEL_NODE => decode_label_node(rest),
+        TAG_SET_NODE_KIND => decode_set_node_kind(rest),
+        TAG_UNSET_NODE_KIND => decode_unset_node_kind(rest),
         TAG_RETIRE_NODE => decode_retire_node(rest),
         TAG_CREATE_EDGE => decode_create_edge(rest),
         TAG_LABEL_EDGE => decode_label_edge(rest),
@@ -195,20 +209,33 @@ fn decode_kind_op(rest: &[u8], add: bool) -> Result<(Record, &[u8]), CodecError>
 }
 
 fn decode_create_node(rest: &[u8]) -> Result<(Record, &[u8]), CodecError> {
-    let (kind, after_kind) = decode_string(rest)?;
+    let (key, after_key) = decode_opt_string(rest)?;
+    let (kind, after_kind) = decode_string(after_key)?;
     let (value, leftover) = decode_opt_string(after_kind)?;
-    Ok((Record::Op(Op::CreateNode { kind, value }), leftover))
+    Ok((Record::Op(Op::CreateNode { key, kind, value }), leftover))
 }
 
-fn decode_label_node(rest: &[u8]) -> Result<(Record, &[u8]), CodecError> {
+fn decode_set_node_kind(rest: &[u8]) -> Result<(Record, &[u8]), CodecError> {
     let (node, after_node) = take_u64(rest)?;
     let (kind, after_kind) = decode_string(after_node)?;
     let (value, leftover) = decode_opt_string(after_kind)?;
     Ok((
-        Record::Op(Op::LabelNode {
+        Record::Op(Op::SetNodeKind {
             node: NodeId::new(node),
             kind,
             value,
+        }),
+        leftover,
+    ))
+}
+
+fn decode_unset_node_kind(rest: &[u8]) -> Result<(Record, &[u8]), CodecError> {
+    let (node, after_node) = take_u64(rest)?;
+    let (kind, leftover) = decode_string(after_node)?;
+    Ok((
+        Record::Op(Op::UnsetNodeKind {
+            node: NodeId::new(node),
+            kind,
         }),
         leftover,
     ))

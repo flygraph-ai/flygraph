@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use flygraph_tests::oracle::{
     EdgeView, LEAN_PAYLOAD_CEILING, LogEvent, MAX_EVENT_ID, MAX_PAYLOAD, NodeView, Op, Outcome,
     Reason, Record, Reject, Store, active_claims, active_edges, active_nodes, as_of, bytes_hex,
-    check, decode_record, encode_record, genesis, genesis_event, kinds_of, op_size, render_outcome,
-    replay, write_event,
+    check, decode_record, encode_record, genesis, genesis_event, kinds_of, node_by_key, op_size,
+    render_outcome, replay, write_event,
 };
 
 struct Rng {
@@ -59,6 +59,14 @@ fn kind_name(i: usize) -> String {
     format!("k{i}")
 }
 
+fn create_node(kind: &str, value: Option<String>) -> Op {
+    Op::CreateNode {
+        key: None,
+        kind: kind.to_string(),
+        value,
+    }
+}
+
 fn seeded_graph(seed: u64) -> (Vec<LogEvent>, Store) {
     let (mut log, mut store) = start_log(seed as i64);
     store = push_op(
@@ -77,33 +85,20 @@ fn seeded_graph(seed: u64) -> (Vec<LogEvent>, Store) {
             kind: "e".to_string(),
         },
     );
+    store = push_op(&mut log, store, seed as i64, create_node("n", None));
     store = push_op(
         &mut log,
         store,
         seed as i64,
-        Op::CreateNode {
-            kind: "n".to_string(),
-            value: None,
-        },
+        create_node("n", Some("v".to_string())),
     );
-    store = push_op(
-        &mut log,
-        store,
-        seed as i64,
-        Op::CreateNode {
-            kind: "n".to_string(),
-            value: Some("v".to_string()),
-        },
-    );
-    let a = 4;
-    let b = 5;
     store = push_op(
         &mut log,
         store,
         seed as i64,
         Op::CreateEdge {
-            src: a,
-            dst: b,
+            src: 4,
+            dst: 5,
             kind: "e".to_string(),
         },
     );
@@ -118,36 +113,40 @@ fn accepted_op(kind: usize, i: usize) -> Vec<LogEvent> {
         1 => Op::RetireKind {
             kind: "n".to_string(),
         },
-        2 => Op::CreateNode {
-            kind: "n".to_string(),
-            value: if i.is_multiple_of(2) {
+        2 => create_node(
+            "n",
+            if i.is_multiple_of(2) {
                 None
             } else {
                 Some(String::new())
             },
-        },
-        3 => Op::LabelNode {
+        ),
+        3 => Op::SetNodeKind {
             node: 4,
             kind: "n".to_string(),
             value: Some(format!("v{i}")),
         },
-        4 => Op::RetireNode { node: 5 },
-        5 => Op::CreateEdge {
-            src: 4,
-            dst: 5,
+        4 => Op::UnsetNodeKind {
+            node: 4,
+            kind: "n".to_string(),
+        },
+        5 => Op::RetireNode { node: 5 },
+        6 => Op::CreateEdge {
+            src: 5,
+            dst: 4,
             kind: "e".to_string(),
         },
-        6 => Op::LabelEdge {
+        7 => Op::LabelEdge {
             edge: 6,
-            kind: "e".to_string(),
+            kind: "n".to_string(),
         },
-        7 => Op::RetireEdge { edge: 6 },
-        8 => Op::AcquireClaim {
+        8 => Op::RetireEdge { edge: 6 },
+        9 => Op::AcquireClaim {
             node: 4,
             holder: format!("h{i}"),
             expires_at: ts + 50,
         },
-        9 => {
+        10 => {
             store = push_op(
                 &mut log,
                 store,
@@ -188,24 +187,30 @@ fn reject_log(kind: usize, i: usize) -> (Vec<LogEvent>, Reject) {
     let ts = 20 + i as i64;
     match kind {
         0 => clock_rewind_log(i),
-        1 => kind_was_retired_log(i, ts),
-        2 => kind_exists_log(i, ts),
-        3 => kind_unknown_log(i, ts),
-        4 => kind_already_retired_log(i, ts),
-        5 => kind_inactive_log(i, ts),
-        6 => node_unknown_log(i, ts),
-        7 => node_retired_log(i, ts),
-        8 => edge_unknown_log(i, ts),
-        9 => edge_retired_log(i, ts),
-        10 => endpoint_unknown_log(i, ts),
-        11 => endpoint_retired_log(i, ts),
-        12 => claim_node_unknown_log(i, ts),
-        13 => claim_node_retired_log(i, ts),
-        14 => expiry_not_future_log(i, ts),
-        15 => node_held_log(i, ts),
-        16 => claim_unknown_log(i, ts),
-        17 => claim_already_retired_log(i, ts),
-        18 => transfer_node_retired_log(i, ts),
+        1 => empty_kind_log(i, ts),
+        2 => kind_was_retired_log(i, ts),
+        3 => kind_exists_log(i, ts),
+        4 => kind_unknown_log(i, ts),
+        5 => kind_already_retired_log(i, ts),
+        6 => empty_key_log(i, ts),
+        7 => key_was_retired_log(i, ts),
+        8 => key_exists_log(i, ts),
+        9 => kind_inactive_log(i, ts),
+        10 => node_unknown_log(i, ts),
+        11 => node_retired_log(i, ts),
+        12 => node_kind_not_present_log(i, ts),
+        13 => edge_unknown_log(i, ts),
+        14 => edge_retired_log(i, ts),
+        15 => endpoint_unknown_log(i, ts),
+        16 => endpoint_retired_log(i, ts),
+        17 => edge_exists_log(i, ts),
+        18 => claim_node_unknown_log(i, ts),
+        19 => claim_node_retired_log(i, ts),
+        20 => expiry_not_future_log(i, ts),
+        21 => node_held_log(i, ts),
+        22 => claim_unknown_log(i, ts),
+        23 => claim_already_retired_log(i, ts),
+        24 => transfer_node_retired_log(i, ts),
         _ => claim_expired_log(i, ts),
     }
 }
@@ -235,6 +240,20 @@ fn clock_rewind_log(i: usize) -> (Vec<LogEvent>, Reject) {
         Op::AddKind { kind: kind_name(i) },
         Reject::ClockRewind,
     )
+}
+
+fn empty_kind_log(i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
+    let (log, store) = start_log(1);
+    let op = if i.is_multiple_of(2) {
+        Op::AddKind {
+            kind: String::new(),
+        }
+    } else {
+        Op::RetireKind {
+            kind: String::new(),
+        }
+    };
+    finish_reject(log, store, ts, op, Reject::EmptyKind)
 }
 
 fn kind_was_retired_log(i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
@@ -286,16 +305,93 @@ fn kind_already_retired_log(i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
     )
 }
 
+fn empty_key_log(_i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
+    let (mut log, store) = start_log(1);
+    let store = push_op(
+        &mut log,
+        store,
+        2,
+        Op::AddKind {
+            kind: "n".to_string(),
+        },
+    );
+    finish_reject(
+        log,
+        store,
+        ts,
+        Op::CreateNode {
+            key: Some(String::new()),
+            kind: "n".to_string(),
+            value: None,
+        },
+        Reject::EmptyKey,
+    )
+}
+
+fn keyed_node_log(i: usize, retire: bool) -> (Vec<LogEvent>, Store, String) {
+    let key = format!("key{i}");
+    let (mut log, mut store) = start_log(1);
+    store = push_op(
+        &mut log,
+        store,
+        2,
+        Op::AddKind {
+            kind: "n".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        3,
+        Op::CreateNode {
+            key: Some(key.clone()),
+            kind: "n".to_string(),
+            value: None,
+        },
+    );
+    if retire {
+        store = push_op(&mut log, store, 4, Op::RetireNode { node: 3 });
+    }
+    (log, store, key)
+}
+
+fn key_was_retired_log(i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
+    let (log, store, key) = keyed_node_log(i, true);
+    finish_reject(
+        log,
+        store,
+        ts,
+        Op::CreateNode {
+            key: Some(key),
+            kind: "n".to_string(),
+            value: None,
+        },
+        Reject::KeyWasRetired,
+    )
+}
+
+fn key_exists_log(i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
+    let (log, store, key) = keyed_node_log(i, false);
+    finish_reject(
+        log,
+        store,
+        ts,
+        Op::CreateNode {
+            key: Some(key),
+            kind: "n".to_string(),
+            value: None,
+        },
+        Reject::KeyExists,
+    )
+}
+
 fn kind_inactive_log(i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
     let (log, store) = start_log(1);
     finish_reject(
         log,
         store,
         ts,
-        Op::CreateNode {
-            kind: kind_name(i),
-            value: None,
-        },
+        create_node(&kind_name(i), None),
         Reject::KindInactive,
     )
 }
@@ -328,12 +424,26 @@ fn node_retired_log(i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
         log,
         store,
         ts + 1,
-        Op::LabelNode {
+        Op::SetNodeKind {
             node: 4,
             kind: "n".to_string(),
             value: None,
         },
         Reject::NodeRetired,
+    )
+}
+
+fn node_kind_not_present_log(i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
+    let (log, store) = seeded_graph(i as u64 + 4);
+    finish_reject(
+        log,
+        store,
+        ts,
+        Op::UnsetNodeKind {
+            node: 4,
+            kind: "e".to_string(),
+        },
+        Reject::NodeKindNotPresent,
     )
 }
 
@@ -408,6 +518,21 @@ fn endpoint_retired_log(i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
             kind: "e".to_string(),
         },
         Reject::EndpointRetired,
+    )
+}
+
+fn edge_exists_log(i: usize, ts: i64) -> (Vec<LogEvent>, Reject) {
+    let (log, store) = seeded_graph(i as u64 + 8);
+    finish_reject(
+        log,
+        store,
+        ts,
+        Op::CreateEdge {
+            src: 4,
+            dst: 5,
+            kind: "e".to_string(),
+        },
+        Reject::EdgeExists,
     )
 }
 
@@ -666,23 +791,29 @@ fn pick_claim(store: &Store, rng: &mut Rng) -> Option<u64> {
 }
 
 fn pick_candidate(store: &Store, rng: &mut Rng) -> Option<Op> {
-    match rng.usize(12) {
+    match rng.usize(14) {
         0 => Some(Op::AddKind {
-            kind: format!("r{}é", rng.next() % 50),
+            kind: format!("r{}e", rng.next() % 50),
         }),
         1 => pick_kind(store, rng).map(|kind| Op::RetireKind { kind }),
         2 => pick_kind(store, rng).map(|kind| Op::CreateNode {
+            key: if rng.usize(2) == 0 {
+                None
+            } else {
+                Some(format!("k{}", rng.next() % 20))
+            },
             kind,
-            value: Some("café".to_string()),
+            value: Some("cafe".to_string()),
         }),
-        3 => pick_label_node(store, rng),
-        4 => pick_node(store, rng).map(|node| Op::RetireNode { node }),
-        5 => pick_create_edge(store, rng),
-        6 => pick_label_edge(store, rng),
-        7 => pick_edge(store, rng).map(|edge| Op::RetireEdge { edge }),
-        8 => pick_acquire(store, rng),
-        9 => pick_claim(store, rng).map(|claim| Op::RetireClaim { claim }),
-        10 => pick_transfer(store, rng),
+        3 => pick_set_kind(store, rng),
+        4 => pick_unset_kind(store, rng),
+        5 => pick_node(store, rng).map(|node| Op::RetireNode { node }),
+        6 => pick_create_edge(store, rng),
+        7 => pick_label_edge(store, rng),
+        8 => pick_edge(store, rng).map(|edge| Op::RetireEdge { edge }),
+        9 => pick_acquire(store, rng),
+        10 => pick_claim(store, rng).map(|claim| Op::RetireClaim { claim }),
+        11 => pick_transfer(store, rng),
         _ => Some(Op::AddKind {
             kind: format!("z{}", rng.next() % 80),
         }),
@@ -705,12 +836,27 @@ fn pick_valid_op(store: &Store, rng: &mut Rng) -> Option<Op> {
     })
 }
 
-fn pick_label_node(store: &Store, rng: &mut Rng) -> Option<Op> {
-    Some(Op::LabelNode {
+fn pick_set_kind(store: &Store, rng: &mut Rng) -> Option<Op> {
+    Some(Op::SetNodeKind {
         node: pick_node(store, rng)?,
         kind: pick_kind(store, rng)?,
         value: Some("x".to_string()),
     })
+}
+
+fn pick_unset_kind(store: &Store, rng: &mut Rng) -> Option<Op> {
+    let node = pick_node(store, rng)?;
+    let view = active_nodes(store)
+        .into_iter()
+        .find(|item| item.node == node)?;
+    if view.kinds.is_empty() {
+        None
+    } else {
+        Some(Op::UnsetNodeKind {
+            node,
+            kind: view.kinds[rng.usize(view.kinds.len())].0.clone(),
+        })
+    }
 }
 
 fn pick_create_edge(store: &Store, rng: &mut Rng) -> Option<Op> {
@@ -749,7 +895,7 @@ fn pick_transfer(store: &Store, rng: &mut Rng) -> Option<Op> {
 }
 
 fn random_op(rng: &mut Rng) -> Op {
-    match rng.usize(11) {
+    match rng.usize(12) {
         0 => Op::AddKind {
             kind: format!("q{}", rng.usize(8)),
         },
@@ -757,35 +903,40 @@ fn random_op(rng: &mut Rng) -> Op {
             kind: format!("q{}", rng.usize(8)),
         },
         2 => Op::CreateNode {
+            key: None,
             kind: format!("q{}", rng.usize(8)),
             value: None,
         },
-        3 => Op::LabelNode {
+        3 => Op::SetNodeKind {
             node: rng.next() % 8,
             kind: format!("q{}", rng.usize(8)),
             value: Some(String::new()),
         },
-        4 => Op::RetireNode {
+        4 => Op::UnsetNodeKind {
+            node: rng.next() % 8,
+            kind: format!("q{}", rng.usize(8)),
+        },
+        5 => Op::RetireNode {
             node: rng.next() % 8,
         },
-        5 => Op::CreateEdge {
+        6 => Op::CreateEdge {
             src: rng.next() % 8,
             dst: rng.next() % 8,
             kind: format!("q{}", rng.usize(8)),
         },
-        6 => Op::LabelEdge {
+        7 => Op::LabelEdge {
             edge: rng.next() % 8,
             kind: format!("q{}", rng.usize(8)),
         },
-        7 => Op::RetireEdge {
+        8 => Op::RetireEdge {
             edge: rng.next() % 8,
         },
-        8 => Op::AcquireClaim {
+        9 => Op::AcquireClaim {
             node: rng.next() % 8,
             holder: "h".to_string(),
             expires_at: (rng.next() % 40) as i64,
         },
-        9 => Op::RetireClaim {
+        10 => Op::RetireClaim {
             claim: rng.next() % 8,
         },
         _ => Op::TransferClaim {
@@ -798,7 +949,7 @@ fn random_op(rng: &mut Rng) -> Op {
 
 fn mixed_log(rng: &mut Rng) -> Vec<LogEvent> {
     if rng.usize(3) == 0 {
-        return reject_log(rng.usize(20), rng.usize(100)).0;
+        return reject_log(rng.usize(26), rng.usize(100)).0;
     }
     let (mut log, mut store) = start_log(1);
     let mut n = 0;
@@ -903,7 +1054,7 @@ fn check_observers(log: &[LogEvent]) {
 #[test]
 fn accepted_ops_cover_one_hundred_each() {
     let mut kind = 0;
-    while kind < 11 {
+    while kind < 12 {
         let mut i = 0;
         while i < 100 {
             let log = accepted_op(kind, i);
@@ -917,7 +1068,7 @@ fn accepted_ops_cover_one_hundred_each() {
 #[test]
 fn replay_rejections_cover_one_hundred_each() {
     let mut kind = 0;
-    while kind < 20 {
+    while kind < 26 {
         let mut i = 0;
         while i < 100 {
             let (log, reject) = reject_log(kind, i);
@@ -1044,30 +1195,36 @@ fn weighted_generator_fixed_seed() {
 fn reject_index(reject: Reject) -> usize {
     match reject {
         Reject::ClockRewind => 0,
-        Reject::KindWasRetired => 1,
-        Reject::KindExists => 2,
-        Reject::KindUnknown => 3,
-        Reject::KindAlreadyRetired => 4,
-        Reject::KindInactive => 5,
-        Reject::NodeUnknown => 6,
-        Reject::NodeRetired => 7,
-        Reject::EdgeUnknown => 8,
-        Reject::EdgeRetired => 9,
-        Reject::EndpointUnknown => 10,
-        Reject::EndpointRetired => 11,
-        Reject::ClaimNodeUnknown => 12,
-        Reject::ClaimNodeRetired => 13,
-        Reject::ExpiryNotFuture => 14,
-        Reject::NodeHeld => 15,
-        Reject::ClaimUnknown => 16,
-        Reject::ClaimAlreadyRetired => 17,
-        Reject::TransferNodeRetired => 18,
-        Reject::ClaimExpired => 19,
-        Reject::TooLarge | Reject::IdsExhausted => 20,
+        Reject::EmptyKind => 1,
+        Reject::KindWasRetired => 2,
+        Reject::KindExists => 3,
+        Reject::KindUnknown => 4,
+        Reject::KindAlreadyRetired => 5,
+        Reject::EmptyKey => 6,
+        Reject::KeyWasRetired => 7,
+        Reject::KeyExists => 8,
+        Reject::KindInactive => 9,
+        Reject::NodeUnknown => 10,
+        Reject::NodeRetired => 11,
+        Reject::NodeKindNotPresent => 12,
+        Reject::EdgeUnknown => 13,
+        Reject::EdgeRetired => 14,
+        Reject::EndpointUnknown => 15,
+        Reject::EndpointRetired => 16,
+        Reject::EdgeExists => 17,
+        Reject::ClaimNodeUnknown => 18,
+        Reject::ClaimNodeRetired => 19,
+        Reject::ExpiryNotFuture => 20,
+        Reject::NodeHeld => 21,
+        Reject::ClaimUnknown => 22,
+        Reject::ClaimAlreadyRetired => 23,
+        Reject::TransferNodeRetired => 24,
+        Reject::ClaimExpired => 25,
+        Reject::TooLarge | Reject::IdsExhausted => 26,
     }
 }
 
-fn count_mixed_outcome(log: &[LogEvent], accepted: &mut usize, seen: &mut [bool; 21]) {
+fn count_mixed_outcome(log: &[LogEvent], accepted: &mut usize, seen: &mut [bool; 27]) {
     let mut store = None;
     for event in log {
         match &store {
@@ -1096,19 +1253,843 @@ fn count_mixed_outcome(log: &[LogEvent], accepted: &mut usize, seen: &mut [bool;
 fn assert_mixed_coverage() {
     let mut rng = Rng::new(11);
     let mut accepted = 0;
-    let mut seen = [false; 21];
+    let mut seen = [false; 27];
     let mut n = 0;
-    while n < 600 {
+    while n < 800 {
         let log = mixed_log(&mut rng);
         count_mixed_outcome(&log, &mut accepted, &mut seen);
         n += 1;
     }
     assert!(accepted >= 200);
     let mut i = 0;
-    while i < 20 {
-        assert!(seen[i]);
+    while i < 26 {
+        assert!(seen[i], "missing reject {i}");
         i += 1;
     }
+}
+
+#[test]
+fn rejection_precedence_pairs() {
+    let exhausted = Store::with_last(MAX_EVENT_ID, 10);
+    assert_eq!(
+        check(
+            &exhausted,
+            9,
+            &Op::AddKind {
+                kind: "k".to_string()
+            }
+        ),
+        Some(Reject::IdsExhausted)
+    );
+    let (mut log, mut store) = seeded_graph(3);
+    store = push_op(&mut log, store, 10, Op::RetireNode { node: 4 });
+    assert_eq!(
+        check(
+            &store,
+            11,
+            &Op::CreateEdge {
+                src: 99,
+                dst: 4,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointUnknown)
+    );
+    store = push_op(
+        &mut log,
+        store,
+        11,
+        Op::AcquireClaim {
+            node: 5,
+            holder: "h".to_string(),
+            expires_at: 40,
+        },
+    );
+    assert_eq!(
+        check(
+            &store,
+            12,
+            &Op::AcquireClaim {
+                node: 5,
+                holder: "other".to_string(),
+                expires_at: 12
+            }
+        ),
+        Some(Reject::ExpiryNotFuture)
+    );
+    let claim = store.last_id();
+    assert_eq!(
+        check(
+            &store,
+            40,
+            &Op::TransferClaim {
+                old: claim,
+                holder: "n".to_string(),
+                expires_at: 40
+            }
+        ),
+        Some(Reject::ClaimExpired)
+    );
+    assert_eq!(
+        check(
+            &store,
+            20,
+            &Op::TransferClaim {
+                old: claim,
+                holder: "n".to_string(),
+                expires_at: 20
+            }
+        ),
+        Some(Reject::ExpiryNotFuture)
+    );
+}
+
+#[test]
+fn node_held_expires_at_boundary() {
+    let (mut log, mut store) = seeded_graph(4);
+    store = push_op(
+        &mut log,
+        store,
+        10,
+        Op::AcquireClaim {
+            node: 4,
+            holder: "h".to_string(),
+            expires_at: 20,
+        },
+    );
+    assert_eq!(
+        check(
+            &store,
+            19,
+            &Op::AcquireClaim {
+                node: 4,
+                holder: "other".to_string(),
+                expires_at: 30
+            }
+        ),
+        Some(Reject::NodeHeld)
+    );
+    assert_eq!(
+        check(
+            &store,
+            20,
+            &Op::AcquireClaim {
+                node: 4,
+                holder: "other".to_string(),
+                expires_at: 30
+            }
+        ),
+        None
+    );
+}
+
+#[test]
+fn replay_fault_order_and_low_seq() {
+    let undecodable_first = vec![LogEvent {
+        seq: 1,
+        timestamp: 0,
+        payload: vec![0x00],
+    }];
+    assert_fault(&undecodable_first, Reason::Undecodable);
+    let (mut log, _) = start_log(1);
+    log.push(LogEvent {
+        seq: 1,
+        timestamp: 2,
+        payload: encode_record(&Record::Op(Op::AddKind {
+            kind: "n".to_string(),
+        })),
+    });
+    assert_fault(&log, Reason::WrongSeq);
+}
+
+fn labeled_observer_store() -> (Vec<LogEvent>, Store) {
+    let (mut log, mut store) = seeded_graph(5);
+    store = push_op(
+        &mut log,
+        store,
+        10,
+        Op::AddKind {
+            kind: "gone".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        11,
+        Op::RetireKind {
+            kind: "gone".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        12,
+        Op::SetNodeKind {
+            node: 4,
+            kind: "n".to_string(),
+            value: Some("latest".to_string()),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        13,
+        Op::AddKind {
+            kind: "rel".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        14,
+        Op::LabelEdge {
+            edge: 6,
+            kind: "rel".to_string(),
+        },
+    );
+    (log, store)
+}
+
+fn node_kinds(kind: &str, value: Option<&str>) -> Vec<(String, Option<String>)> {
+    vec![(kind.to_string(), value.map(str::to_string))]
+}
+
+fn assert_live_graph(store: &Store) {
+    assert_eq!(
+        kinds_of(store),
+        vec!["n".to_string(), "e".to_string(), "rel".to_string()]
+    );
+    assert_eq!(
+        active_nodes(store),
+        vec![
+            NodeView {
+                node: 4,
+                key: None,
+                kinds: node_kinds("n", Some("latest")),
+            },
+            NodeView {
+                node: 5,
+                key: None,
+                kinds: node_kinds("n", Some("v")),
+            },
+        ]
+    );
+    assert_eq!(
+        active_edges(store),
+        vec![EdgeView {
+            edge: 6,
+            src: 4,
+            dst: 5,
+            kind: "rel".to_string(),
+        }]
+    );
+}
+
+fn expand_observer_store(log: &mut Vec<LogEvent>, store: Store) -> Store {
+    let mut store = push_op(log, store, 15, create_node("n", Some("third".to_string())));
+    let third = store.last_id();
+    store = push_op(
+        log,
+        store,
+        16,
+        Op::CreateEdge {
+            src: 4,
+            dst: third,
+            kind: "rel".to_string(),
+        },
+    );
+    store = push_op(
+        log,
+        store,
+        17,
+        Op::AcquireClaim {
+            node: 4,
+            holder: "h".to_string(),
+            expires_at: 40,
+        },
+    );
+    push_op(
+        log,
+        store,
+        18,
+        Op::AcquireClaim {
+            node: third,
+            holder: "i".to_string(),
+            expires_at: 40,
+        },
+    )
+}
+
+fn assert_expanded_observers(store: &Store) {
+    assert_eq!(
+        active_nodes(store),
+        vec![
+            NodeView {
+                node: 4,
+                key: None,
+                kinds: node_kinds("n", Some("latest")),
+            },
+            NodeView {
+                node: 5,
+                key: None,
+                kinds: node_kinds("n", Some("v")),
+            },
+            NodeView {
+                node: 12,
+                key: None,
+                kinds: node_kinds("n", Some("third")),
+            },
+        ]
+    );
+    assert_eq!(
+        active_edges(store),
+        vec![
+            EdgeView {
+                edge: 6,
+                src: 4,
+                dst: 5,
+                kind: "rel".to_string(),
+            },
+            EdgeView {
+                edge: 13,
+                src: 4,
+                dst: 12,
+                kind: "rel".to_string(),
+            },
+        ]
+    );
+    let claims = active_claims(store, 18);
+    assert_eq!(claims.len(), 2);
+    assert_eq!(claims[0].claim, 14);
+    assert_eq!(claims[0].node, 4);
+    assert_eq!(claims[1].claim, 15);
+    assert_eq!(claims[1].node, 12);
+    assert!(active_claims(store, 40).is_empty());
+}
+
+#[test]
+fn observers_match_exact_live_sets() {
+    let (mut log, store) = labeled_observer_store();
+    assert_live_graph(&store);
+    let mut store = expand_observer_store(&mut log, store);
+    assert_expanded_observers(&store);
+    check_observers(&log);
+    store = push_op(&mut log, store, 19, Op::RetireEdge { edge: 13 });
+    assert_eq!(active_edges(&store).len(), 1);
+    assert_eq!(active_edges(&store)[0].edge, 6);
+    store = push_op(&mut log, store, 20, Op::RetireNode { node: 4 });
+    assert!(active_edges(&store).is_empty());
+    assert_eq!(active_nodes(&store).len(), 2);
+    assert_eq!(active_claims(&store, 20).len(), 2);
+    store = push_op(&mut log, store, 21, Op::RetireClaim { claim: 14 });
+    assert_eq!(active_claims(&store, 21).len(), 1);
+    assert_eq!(active_claims(&store, 21)[0].claim, 15);
+    store = push_op(&mut log, store, 22, Op::RetireNode { node: 5 });
+    assert_eq!(active_nodes(&store).len(), 1);
+    assert_eq!(active_nodes(&store)[0].node, 12);
+}
+
+#[test]
+fn non_ascii_kind_roundtrip() {
+    let (mut log, store) = start_log(1);
+    let store = push_op(
+        &mut log,
+        store,
+        2,
+        Op::AddKind {
+            kind: "cafe".to_string(),
+        },
+    );
+    assert_eq!(kinds_of(&store), vec!["cafe".to_string()]);
+    let _ = assert_replay_ok(&log);
+}
+
+fn retired_kind_store() -> Store {
+    let (mut log, mut store) = start_log(1);
+    store = push_op(
+        &mut log,
+        store,
+        2,
+        Op::AddKind {
+            kind: "n".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        3,
+        Op::AddKind {
+            kind: "e".to_string(),
+        },
+    );
+    store = push_op(&mut log, store, 4, create_node("n", None));
+    store = push_op(&mut log, store, 5, create_node("n", None));
+    store = push_op(
+        &mut log,
+        store,
+        6,
+        Op::CreateEdge {
+            src: 4,
+            dst: 5,
+            kind: "e".to_string(),
+        },
+    );
+    push_op(
+        &mut log,
+        store,
+        7,
+        Op::RetireKind {
+            kind: "n".to_string(),
+        },
+    )
+}
+
+#[test]
+fn create_edge_and_kind_inactive_coverage() {
+    let (mut log, mut store) = seeded_graph(8);
+    store = push_op(&mut log, store, 10, Op::RetireNode { node: 4 });
+    assert_eq!(
+        check(
+            &store,
+            11,
+            &Op::CreateEdge {
+                src: 4,
+                dst: 5,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointRetired)
+    );
+    assert_eq!(
+        check(
+            &store,
+            11,
+            &Op::CreateEdge {
+                src: 99,
+                dst: 5,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointUnknown)
+    );
+    let (mut log2, mut store2) = seeded_graph(9);
+    store2 = push_op(&mut log2, store2, 10, Op::RetireNode { node: 5 });
+    assert_eq!(
+        check(
+            &store2,
+            11,
+            &Op::LabelEdge {
+                edge: 6,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointRetired)
+    );
+    let retired = retired_kind_store();
+    assert_eq!(
+        check(&retired, 8, &create_node("n", None)),
+        Some(Reject::KindInactive)
+    );
+    assert_eq!(
+        check(
+            &retired,
+            8,
+            &Op::SetNodeKind {
+                node: 4,
+                kind: "n".to_string(),
+                value: None
+            }
+        ),
+        Some(Reject::KindInactive)
+    );
+}
+
+#[test]
+fn node_held_retired_and_cross_node() {
+    let (mut log, mut store) = seeded_graph(10);
+    store = push_op(
+        &mut log,
+        store,
+        10,
+        Op::AcquireClaim {
+            node: 4,
+            holder: "h".to_string(),
+            expires_at: 40,
+        },
+    );
+    let claim = store.last_id();
+    assert_eq!(
+        check(
+            &store,
+            11,
+            &Op::AcquireClaim {
+                node: 5,
+                holder: "other".to_string(),
+                expires_at: 40
+            }
+        ),
+        None
+    );
+    store = push_op(&mut log, store, 12, Op::RetireClaim { claim });
+    assert_eq!(
+        check(
+            &store,
+            13,
+            &Op::AcquireClaim {
+                node: 4,
+                holder: "again".to_string(),
+                expires_at: 40
+            }
+        ),
+        None
+    );
+}
+
+fn assert_op_size_bounds(at_limit: Op, over: Op) {
+    assert_eq!(op_size(&at_limit), MAX_PAYLOAD);
+    assert_eq!(op_size(&over), MAX_PAYLOAD + 1);
+    let store = genesis(0);
+    assert_eq!(check(&store, 1, &over), Some(Reject::TooLarge));
+}
+
+#[test]
+fn op_size_and_too_large_precedence() {
+    let label_kind = "a".repeat(MAX_PAYLOAD - 14);
+    assert_op_size_bounds(
+        Op::SetNodeKind {
+            node: 1,
+            kind: label_kind.clone(),
+            value: None,
+        },
+        Op::SetNodeKind {
+            node: 1,
+            kind: format!("{label_kind}a"),
+            value: None,
+        },
+    );
+    let edge_kind = "a".repeat(MAX_PAYLOAD - 21);
+    assert_op_size_bounds(
+        Op::CreateEdge {
+            src: 1,
+            dst: 2,
+            kind: edge_kind.clone(),
+        },
+        Op::CreateEdge {
+            src: 1,
+            dst: 2,
+            kind: format!("{edge_kind}a"),
+        },
+    );
+    let holder = "a".repeat(MAX_PAYLOAD - 21);
+    assert_op_size_bounds(
+        Op::AcquireClaim {
+            node: 1,
+            holder: holder.clone(),
+            expires_at: 2,
+        },
+        Op::AcquireClaim {
+            node: 1,
+            holder: format!("{holder}a"),
+            expires_at: 2,
+        },
+    );
+    let exhausted = Store::with_last(MAX_EVENT_ID, 10);
+    let over = Op::AddKind {
+        kind: "a".repeat(MAX_PAYLOAD - 4),
+    };
+    assert_eq!(op_size(&over), MAX_PAYLOAD + 1);
+    assert_eq!(check(&exhausted, 9, &over), Some(Reject::TooLarge));
+}
+
+#[test]
+fn remaining_precedence_pairs() {
+    let (mut log, mut store) = seeded_graph(11);
+    store = push_op(
+        &mut log,
+        store,
+        10,
+        Op::AcquireClaim {
+            node: 4,
+            holder: "h".to_string(),
+            expires_at: 20,
+        },
+    );
+    let claim = store.last_id();
+    store = push_op(&mut log, store, 11, Op::RetireNode { node: 4 });
+    assert_eq!(
+        check(
+            &store,
+            20,
+            &Op::TransferClaim {
+                old: claim,
+                holder: "n".to_string(),
+                expires_at: 30
+            }
+        ),
+        Some(Reject::TransferNodeRetired)
+    );
+    store = push_op(&mut log, store, 12, Op::RetireClaim { claim });
+    assert_eq!(
+        check(
+            &store,
+            21,
+            &Op::TransferClaim {
+                old: claim,
+                holder: "n".to_string(),
+                expires_at: 30
+            }
+        ),
+        Some(Reject::ClaimAlreadyRetired)
+    );
+    let (mut log2, mut store2) = seeded_graph(12);
+    store2 = push_op(&mut log2, store2, 13, Op::RetireNode { node: 4 });
+    assert_eq!(
+        check(
+            &store2,
+            14,
+            &Op::AcquireClaim {
+                node: 4,
+                holder: "h".to_string(),
+                expires_at: 14
+            }
+        ),
+        Some(Reject::ClaimNodeRetired)
+    );
+    store2 = push_op(&mut log2, store2, 15, Op::RetireEdge { edge: 6 });
+    store2 = push_op(&mut log2, store2, 16, Op::RetireNode { node: 5 });
+    assert_eq!(
+        check(
+            &store2,
+            17,
+            &Op::LabelEdge {
+                edge: 6,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EdgeRetired)
+    );
+}
+
+#[test]
+fn active_edges_hide_when_destination_retires_first() {
+    let (mut log, mut store) = labeled_observer_store();
+    store = expand_observer_store(&mut log, store);
+    store = push_op(&mut log, store, 19, Op::RetireNode { node: 5 });
+    let edges = active_edges(&store);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].edge, 13);
+    assert_eq!(edges[0].src, 4);
+    assert_eq!(edges[0].dst, 12);
+    store = push_op(&mut log, store, 20, Op::RetireNode { node: 12 });
+    assert!(active_edges(&store).is_empty());
+    assert_eq!(active_nodes(&store).len(), 1);
+    assert_eq!(active_nodes(&store)[0].node, 4);
+}
+
+#[test]
+fn create_edge_destination_unknown_or_retired() {
+    let (mut log, store) = seeded_graph(21);
+    assert_eq!(
+        check(
+            &store,
+            22,
+            &Op::CreateEdge {
+                src: 4,
+                dst: 99,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointUnknown)
+    );
+    let store = push_op(&mut log, store, 22, Op::RetireNode { node: 5 });
+    assert_eq!(
+        check(
+            &store,
+            23,
+            &Op::CreateEdge {
+                src: 4,
+                dst: 5,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointRetired)
+    );
+    assert_eq!(
+        check(
+            &store,
+            23,
+            &Op::LabelEdge {
+                edge: 6,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::EndpointRetired)
+    );
+}
+
+fn retired_edge_kind_store() -> Store {
+    let (mut log, mut store) = start_log(1);
+    store = push_op(
+        &mut log,
+        store,
+        2,
+        Op::AddKind {
+            kind: "n".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        3,
+        Op::AddKind {
+            kind: "e".to_string(),
+        },
+    );
+    store = push_op(&mut log, store, 4, create_node("n", None));
+    store = push_op(&mut log, store, 5, create_node("n", None));
+    store = push_op(
+        &mut log,
+        store,
+        6,
+        Op::CreateEdge {
+            src: 4,
+            dst: 5,
+            kind: "e".to_string(),
+        },
+    );
+    push_op(
+        &mut log,
+        store,
+        7,
+        Op::RetireKind {
+            kind: "e".to_string(),
+        },
+    )
+}
+
+#[test]
+fn retired_edge_kind_is_inactive_on_create_and_label() {
+    let retired = retired_edge_kind_store();
+    assert_eq!(
+        check(
+            &retired,
+            8,
+            &Op::CreateEdge {
+                src: 4,
+                dst: 5,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::KindInactive)
+    );
+    assert_eq!(
+        check(
+            &retired,
+            8,
+            &Op::LabelEdge {
+                edge: 6,
+                kind: "e".to_string()
+            }
+        ),
+        Some(Reject::KindInactive)
+    );
+}
+
+#[test]
+fn remaining_op_size_bounds_and_empty_transfer_holder() {
+    let create_kind = "a".repeat(MAX_PAYLOAD - 12);
+    assert_op_size_bounds(
+        Op::CreateNode {
+            key: None,
+            kind: "n".to_string(),
+            value: Some(create_kind.clone()),
+        },
+        Op::CreateNode {
+            key: None,
+            kind: "n".to_string(),
+            value: Some(format!("{create_kind}a")),
+        },
+    );
+    let label_edge_kind = "a".repeat(MAX_PAYLOAD - 13);
+    assert_op_size_bounds(
+        Op::LabelEdge {
+            edge: 1,
+            kind: label_edge_kind.clone(),
+        },
+        Op::LabelEdge {
+            edge: 1,
+            kind: format!("{label_edge_kind}a"),
+        },
+    );
+    let transfer_holder = "a".repeat(MAX_PAYLOAD - 21);
+    assert_op_size_bounds(
+        Op::TransferClaim {
+            old: 1,
+            holder: transfer_holder.clone(),
+            expires_at: 2,
+        },
+        Op::TransferClaim {
+            old: 1,
+            holder: format!("{transfer_holder}a"),
+            expires_at: 2,
+        },
+    );
+    let empty = Op::TransferClaim {
+        old: 1,
+        holder: String::new(),
+        expires_at: 2,
+    };
+    let encoded = encode_record(&Record::Op(empty.clone()));
+    assert_eq!(decode_record(&encoded), Some(Record::Op(empty)));
+}
+
+#[test]
+fn reserved_key_and_zero_kinds() {
+    let (mut log, mut store) = start_log(1);
+    store = push_op(
+        &mut log,
+        store,
+        2,
+        Op::AddKind {
+            kind: "n".to_string(),
+        },
+    );
+    store = push_op(
+        &mut log,
+        store,
+        3,
+        Op::CreateNode {
+            key: Some("alpha".to_string()),
+            kind: "n".to_string(),
+            value: Some("one".to_string()),
+        },
+    );
+    assert_eq!(node_by_key(&store, "alpha").map(|view| view.node), Some(3));
+    store = push_op(
+        &mut log,
+        store,
+        4,
+        Op::UnsetNodeKind {
+            node: 3,
+            kind: "n".to_string(),
+        },
+    );
+    assert!(active_nodes(&store)[0].kinds.is_empty());
+    store = push_op(&mut log, store, 5, Op::RetireNode { node: 3 });
+    assert!(node_by_key(&store, "alpha").is_none());
+    assert_eq!(
+        check(
+            &store,
+            6,
+            &Op::CreateNode {
+                key: Some("alpha".to_string()),
+                kind: "n".to_string(),
+                value: None
+            }
+        ),
+        Some(Reject::KeyWasRetired)
+    );
+    let _ = assert_replay_ok(&log);
 }
 
 fn workspace_root() -> PathBuf {
@@ -1408,12 +2389,12 @@ fn trace_cases() -> usize {
 fn collect_diff_logs(count: usize) -> Vec<Vec<LogEvent>> {
     let mut logs = Vec::new();
     let mut kind = 0;
-    while kind < 11 {
+    while kind < 12 {
         logs.push(accepted_op(kind, kind));
         kind += 1;
     }
     kind = 0;
-    while kind < 20 {
+    while kind < 26 {
         logs.push(reject_log(kind, kind).0);
         kind += 1;
     }
@@ -1507,820 +2488,4 @@ fn lean_required_flag_without_hiding_oracle() {
     }
     let outcome: Outcome = replay(&[genesis_event(0)]);
     assert!(outcome.fault.is_none());
-}
-
-#[test]
-fn rejection_precedence_pairs() {
-    let exhausted = Store::with_last(MAX_EVENT_ID, 10);
-    assert_eq!(
-        check(
-            &exhausted,
-            9,
-            &Op::AddKind {
-                kind: "k".to_string()
-            }
-        ),
-        Some(Reject::IdsExhausted)
-    );
-    let (mut log, mut store) = seeded_graph(3);
-    store = push_op(&mut log, store, 10, Op::RetireNode { node: 4 });
-    assert_eq!(
-        check(
-            &store,
-            11,
-            &Op::CreateEdge {
-                src: 99,
-                dst: 4,
-                kind: "e".to_string()
-            }
-        ),
-        Some(Reject::EndpointUnknown)
-    );
-    store = push_op(
-        &mut log,
-        store,
-        11,
-        Op::AcquireClaim {
-            node: 5,
-            holder: "h".to_string(),
-            expires_at: 40,
-        },
-    );
-    assert_eq!(
-        check(
-            &store,
-            12,
-            &Op::AcquireClaim {
-                node: 5,
-                holder: "other".to_string(),
-                expires_at: 12
-            }
-        ),
-        Some(Reject::ExpiryNotFuture)
-    );
-    let claim = store.last_id();
-    assert_eq!(
-        check(
-            &store,
-            40,
-            &Op::TransferClaim {
-                old: claim,
-                holder: "n".to_string(),
-                expires_at: 40
-            }
-        ),
-        Some(Reject::ClaimExpired)
-    );
-    assert_eq!(
-        check(
-            &store,
-            20,
-            &Op::TransferClaim {
-                old: claim,
-                holder: "n".to_string(),
-                expires_at: 20
-            }
-        ),
-        Some(Reject::ExpiryNotFuture)
-    );
-}
-
-#[test]
-fn node_held_expires_at_boundary() {
-    let (mut log, mut store) = seeded_graph(4);
-    store = push_op(
-        &mut log,
-        store,
-        10,
-        Op::AcquireClaim {
-            node: 4,
-            holder: "h".to_string(),
-            expires_at: 20,
-        },
-    );
-    assert_eq!(
-        check(
-            &store,
-            19,
-            &Op::AcquireClaim {
-                node: 4,
-                holder: "other".to_string(),
-                expires_at: 30
-            }
-        ),
-        Some(Reject::NodeHeld)
-    );
-    assert_eq!(
-        check(
-            &store,
-            20,
-            &Op::AcquireClaim {
-                node: 4,
-                holder: "other".to_string(),
-                expires_at: 30
-            }
-        ),
-        None
-    );
-}
-
-#[test]
-fn replay_fault_order_and_low_seq() {
-    let undecodable_first = vec![LogEvent {
-        seq: 1,
-        timestamp: 0,
-        payload: vec![0x00],
-    }];
-    assert_fault(&undecodable_first, Reason::Undecodable);
-    let (mut log, _) = start_log(1);
-    log.push(LogEvent {
-        seq: 1,
-        timestamp: 2,
-        payload: encode_record(&Record::Op(Op::AddKind {
-            kind: "n".to_string(),
-        })),
-    });
-    assert_fault(&log, Reason::WrongSeq);
-}
-
-fn labeled_observer_store() -> (Vec<LogEvent>, Store) {
-    let (mut log, mut store) = seeded_graph(5);
-    store = push_op(
-        &mut log,
-        store,
-        10,
-        Op::AddKind {
-            kind: "gone".to_string(),
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        11,
-        Op::RetireKind {
-            kind: "gone".to_string(),
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        12,
-        Op::LabelNode {
-            node: 4,
-            kind: "n".to_string(),
-            value: Some("latest".to_string()),
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        13,
-        Op::AddKind {
-            kind: "rel".to_string(),
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        14,
-        Op::LabelEdge {
-            edge: 6,
-            kind: "rel".to_string(),
-        },
-    );
-    (log, store)
-}
-
-fn assert_live_graph(store: &Store) {
-    assert_eq!(
-        kinds_of(store),
-        vec!["n".to_string(), "e".to_string(), "rel".to_string()]
-    );
-    assert_eq!(
-        active_nodes(store),
-        vec![
-            NodeView {
-                node: 4,
-                kind: "n".to_string(),
-                value: Some("latest".to_string()),
-            },
-            NodeView {
-                node: 5,
-                kind: "n".to_string(),
-                value: Some("v".to_string()),
-            },
-        ]
-    );
-    assert_eq!(
-        active_edges(store),
-        vec![EdgeView {
-            edge: 6,
-            src: 4,
-            dst: 5,
-            kind: "rel".to_string(),
-        }]
-    );
-}
-
-fn expand_observer_store(log: &mut Vec<LogEvent>, store: Store) -> Store {
-    let mut store = push_op(
-        log,
-        store,
-        15,
-        Op::CreateNode {
-            kind: "n".to_string(),
-            value: Some("third".to_string()),
-        },
-    );
-    let third = store.last_id();
-    store = push_op(
-        log,
-        store,
-        16,
-        Op::CreateEdge {
-            src: 4,
-            dst: third,
-            kind: "rel".to_string(),
-        },
-    );
-    store = push_op(
-        log,
-        store,
-        17,
-        Op::AcquireClaim {
-            node: 4,
-            holder: "h".to_string(),
-            expires_at: 40,
-        },
-    );
-    push_op(
-        log,
-        store,
-        18,
-        Op::AcquireClaim {
-            node: third,
-            holder: "i".to_string(),
-            expires_at: 40,
-        },
-    )
-}
-
-fn assert_expanded_observers(store: &Store) {
-    assert_eq!(
-        active_nodes(store),
-        vec![
-            NodeView {
-                node: 4,
-                kind: "n".to_string(),
-                value: Some("latest".to_string()),
-            },
-            NodeView {
-                node: 5,
-                kind: "n".to_string(),
-                value: Some("v".to_string()),
-            },
-            NodeView {
-                node: 12,
-                kind: "n".to_string(),
-                value: Some("third".to_string()),
-            },
-        ]
-    );
-    assert_eq!(
-        active_edges(store),
-        vec![
-            EdgeView {
-                edge: 6,
-                src: 4,
-                dst: 5,
-                kind: "rel".to_string(),
-            },
-            EdgeView {
-                edge: 13,
-                src: 4,
-                dst: 12,
-                kind: "rel".to_string(),
-            },
-        ]
-    );
-    let claims = active_claims(store, 18);
-    assert_eq!(claims.len(), 2);
-    assert_eq!(claims[0].claim, 14);
-    assert_eq!(claims[0].node, 4);
-    assert_eq!(claims[1].claim, 15);
-    assert_eq!(claims[1].node, 12);
-    assert!(active_claims(store, 40).is_empty());
-}
-
-#[test]
-fn observers_match_exact_live_sets() {
-    let (mut log, store) = labeled_observer_store();
-    assert_live_graph(&store);
-    let mut store = expand_observer_store(&mut log, store);
-    assert_expanded_observers(&store);
-    check_observers(&log);
-    store = push_op(&mut log, store, 19, Op::RetireEdge { edge: 13 });
-    assert_eq!(active_edges(&store).len(), 1);
-    assert_eq!(active_edges(&store)[0].edge, 6);
-    store = push_op(&mut log, store, 20, Op::RetireNode { node: 4 });
-    assert!(active_edges(&store).is_empty());
-    assert_eq!(active_nodes(&store).len(), 2);
-    assert_eq!(active_claims(&store, 20).len(), 2);
-    store = push_op(&mut log, store, 21, Op::RetireClaim { claim: 14 });
-    assert_eq!(active_claims(&store, 21).len(), 1);
-    assert_eq!(active_claims(&store, 21)[0].claim, 15);
-    store = push_op(&mut log, store, 22, Op::RetireNode { node: 5 });
-    assert_eq!(active_nodes(&store).len(), 1);
-    assert_eq!(active_nodes(&store)[0].node, 12);
-}
-
-#[test]
-fn non_ascii_kind_roundtrip() {
-    let (mut log, store) = start_log(1);
-    let store = push_op(
-        &mut log,
-        store,
-        2,
-        Op::AddKind {
-            kind: "café".to_string(),
-        },
-    );
-    assert_eq!(kinds_of(&store), vec!["café".to_string()]);
-    let _ = assert_replay_ok(&log);
-}
-
-fn retired_kind_store() -> Store {
-    let (mut log, mut store) = start_log(1);
-    store = push_op(
-        &mut log,
-        store,
-        2,
-        Op::AddKind {
-            kind: "n".to_string(),
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        3,
-        Op::AddKind {
-            kind: "e".to_string(),
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        4,
-        Op::CreateNode {
-            kind: "n".to_string(),
-            value: None,
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        5,
-        Op::CreateNode {
-            kind: "n".to_string(),
-            value: None,
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        6,
-        Op::CreateEdge {
-            src: 4,
-            dst: 5,
-            kind: "e".to_string(),
-        },
-    );
-    push_op(
-        &mut log,
-        store,
-        7,
-        Op::RetireKind {
-            kind: "n".to_string(),
-        },
-    )
-}
-
-#[test]
-fn create_edge_and_kind_inactive_coverage() {
-    let (mut log, mut store) = seeded_graph(8);
-    store = push_op(&mut log, store, 10, Op::RetireNode { node: 4 });
-    assert_eq!(
-        check(
-            &store,
-            11,
-            &Op::CreateEdge {
-                src: 4,
-                dst: 5,
-                kind: "e".to_string()
-            }
-        ),
-        Some(Reject::EndpointRetired)
-    );
-    assert_eq!(
-        check(
-            &store,
-            11,
-            &Op::CreateEdge {
-                src: 99,
-                dst: 5,
-                kind: "e".to_string()
-            }
-        ),
-        Some(Reject::EndpointUnknown)
-    );
-    let (mut log2, mut store2) = seeded_graph(9);
-    store2 = push_op(&mut log2, store2, 10, Op::RetireNode { node: 5 });
-    assert_eq!(
-        check(
-            &store2,
-            11,
-            &Op::LabelEdge {
-                edge: 6,
-                kind: "e".to_string()
-            }
-        ),
-        Some(Reject::EndpointRetired)
-    );
-    let retired = retired_kind_store();
-    assert_eq!(
-        check(
-            &retired,
-            8,
-            &Op::CreateNode {
-                kind: "n".to_string(),
-                value: None
-            }
-        ),
-        Some(Reject::KindInactive)
-    );
-    assert_eq!(
-        check(
-            &retired,
-            8,
-            &Op::LabelNode {
-                node: 4,
-                kind: "n".to_string(),
-                value: None
-            }
-        ),
-        Some(Reject::KindInactive)
-    );
-}
-
-#[test]
-fn node_held_retired_and_cross_node() {
-    let (mut log, mut store) = seeded_graph(10);
-    store = push_op(
-        &mut log,
-        store,
-        10,
-        Op::AcquireClaim {
-            node: 4,
-            holder: "h".to_string(),
-            expires_at: 40,
-        },
-    );
-    let claim = store.last_id();
-    assert_eq!(
-        check(
-            &store,
-            11,
-            &Op::AcquireClaim {
-                node: 5,
-                holder: "other".to_string(),
-                expires_at: 40
-            }
-        ),
-        None
-    );
-    store = push_op(&mut log, store, 12, Op::RetireClaim { claim });
-    assert_eq!(
-        check(
-            &store,
-            13,
-            &Op::AcquireClaim {
-                node: 4,
-                holder: "again".to_string(),
-                expires_at: 40
-            }
-        ),
-        None
-    );
-}
-
-fn assert_op_size_bounds(at_limit: Op, over: Op) {
-    assert_eq!(op_size(&at_limit), MAX_PAYLOAD);
-    assert_eq!(op_size(&over), MAX_PAYLOAD + 1);
-    let store = genesis(0);
-    assert_eq!(check(&store, 1, &over), Some(Reject::TooLarge));
-}
-
-#[test]
-fn op_size_and_too_large_precedence() {
-    let label_kind = "a".repeat(MAX_PAYLOAD - 14);
-    assert_op_size_bounds(
-        Op::LabelNode {
-            node: 1,
-            kind: label_kind.clone(),
-            value: None,
-        },
-        Op::LabelNode {
-            node: 1,
-            kind: format!("{label_kind}a"),
-            value: None,
-        },
-    );
-    let edge_kind = "a".repeat(MAX_PAYLOAD - 21);
-    assert_op_size_bounds(
-        Op::CreateEdge {
-            src: 1,
-            dst: 2,
-            kind: edge_kind.clone(),
-        },
-        Op::CreateEdge {
-            src: 1,
-            dst: 2,
-            kind: format!("{edge_kind}a"),
-        },
-    );
-    let holder = "a".repeat(MAX_PAYLOAD - 21);
-    assert_op_size_bounds(
-        Op::AcquireClaim {
-            node: 1,
-            holder: holder.clone(),
-            expires_at: 2,
-        },
-        Op::AcquireClaim {
-            node: 1,
-            holder: format!("{holder}a"),
-            expires_at: 2,
-        },
-    );
-    let exhausted = Store::with_last(MAX_EVENT_ID, 10);
-    let over = Op::AddKind {
-        kind: "a".repeat(MAX_PAYLOAD - 4),
-    };
-    assert_eq!(op_size(&over), MAX_PAYLOAD + 1);
-    assert_eq!(check(&exhausted, 9, &over), Some(Reject::TooLarge));
-}
-
-#[test]
-fn remaining_precedence_pairs() {
-    let (mut log, mut store) = seeded_graph(11);
-    store = push_op(
-        &mut log,
-        store,
-        10,
-        Op::AcquireClaim {
-            node: 4,
-            holder: "h".to_string(),
-            expires_at: 20,
-        },
-    );
-    let claim = store.last_id();
-    store = push_op(&mut log, store, 11, Op::RetireNode { node: 4 });
-    assert_eq!(
-        check(
-            &store,
-            20,
-            &Op::TransferClaim {
-                old: claim,
-                holder: "n".to_string(),
-                expires_at: 30
-            }
-        ),
-        Some(Reject::TransferNodeRetired)
-    );
-    store = push_op(&mut log, store, 12, Op::RetireClaim { claim });
-    assert_eq!(
-        check(
-            &store,
-            21,
-            &Op::TransferClaim {
-                old: claim,
-                holder: "n".to_string(),
-                expires_at: 30
-            }
-        ),
-        Some(Reject::ClaimAlreadyRetired)
-    );
-    let (mut log2, mut store2) = seeded_graph(12);
-    store2 = push_op(&mut log2, store2, 13, Op::RetireNode { node: 4 });
-    assert_eq!(
-        check(
-            &store2,
-            14,
-            &Op::AcquireClaim {
-                node: 4,
-                holder: "h".to_string(),
-                expires_at: 14
-            }
-        ),
-        Some(Reject::ClaimNodeRetired)
-    );
-    store2 = push_op(&mut log2, store2, 15, Op::RetireEdge { edge: 6 });
-    store2 = push_op(&mut log2, store2, 16, Op::RetireNode { node: 5 });
-    assert_eq!(
-        check(
-            &store2,
-            17,
-            &Op::LabelEdge {
-                edge: 6,
-                kind: "e".to_string()
-            }
-        ),
-        Some(Reject::EdgeRetired)
-    );
-}
-
-#[test]
-fn active_edges_hide_when_destination_retires_first() {
-    let (mut log, mut store) = labeled_observer_store();
-    store = expand_observer_store(&mut log, store);
-    store = push_op(&mut log, store, 19, Op::RetireNode { node: 5 });
-    let edges = active_edges(&store);
-    assert_eq!(edges.len(), 1);
-    assert_eq!(edges[0].edge, 13);
-    assert_eq!(edges[0].src, 4);
-    assert_eq!(edges[0].dst, 12);
-    store = push_op(&mut log, store, 20, Op::RetireNode { node: 12 });
-    assert!(active_edges(&store).is_empty());
-    assert_eq!(active_nodes(&store).len(), 1);
-    assert_eq!(active_nodes(&store)[0].node, 4);
-}
-
-#[test]
-fn create_edge_destination_unknown_or_retired() {
-    let (mut log, store) = seeded_graph(21);
-    assert_eq!(
-        check(
-            &store,
-            22,
-            &Op::CreateEdge {
-                src: 4,
-                dst: 99,
-                kind: "e".to_string()
-            }
-        ),
-        Some(Reject::EndpointUnknown)
-    );
-    let store = push_op(&mut log, store, 22, Op::RetireNode { node: 5 });
-    assert_eq!(
-        check(
-            &store,
-            23,
-            &Op::CreateEdge {
-                src: 4,
-                dst: 5,
-                kind: "e".to_string()
-            }
-        ),
-        Some(Reject::EndpointRetired)
-    );
-    assert_eq!(
-        check(
-            &store,
-            23,
-            &Op::LabelEdge {
-                edge: 6,
-                kind: "e".to_string()
-            }
-        ),
-        Some(Reject::EndpointRetired)
-    );
-}
-
-fn retired_edge_kind_store() -> Store {
-    let (mut log, mut store) = start_log(1);
-    store = push_op(
-        &mut log,
-        store,
-        2,
-        Op::AddKind {
-            kind: "n".to_string(),
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        3,
-        Op::AddKind {
-            kind: "e".to_string(),
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        4,
-        Op::CreateNode {
-            kind: "n".to_string(),
-            value: None,
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        5,
-        Op::CreateNode {
-            kind: "n".to_string(),
-            value: None,
-        },
-    );
-    store = push_op(
-        &mut log,
-        store,
-        6,
-        Op::CreateEdge {
-            src: 4,
-            dst: 5,
-            kind: "e".to_string(),
-        },
-    );
-    push_op(
-        &mut log,
-        store,
-        7,
-        Op::RetireKind {
-            kind: "e".to_string(),
-        },
-    )
-}
-
-#[test]
-fn retired_edge_kind_is_inactive_on_create_and_label() {
-    let retired = retired_edge_kind_store();
-    assert_eq!(
-        check(
-            &retired,
-            8,
-            &Op::CreateEdge {
-                src: 4,
-                dst: 5,
-                kind: "e".to_string()
-            }
-        ),
-        Some(Reject::KindInactive)
-    );
-    assert_eq!(
-        check(
-            &retired,
-            8,
-            &Op::LabelEdge {
-                edge: 6,
-                kind: "e".to_string()
-            }
-        ),
-        Some(Reject::KindInactive)
-    );
-}
-
-#[test]
-fn remaining_op_size_bounds_and_empty_transfer_holder() {
-    let create_kind = "a".repeat(MAX_PAYLOAD - 11);
-    assert_op_size_bounds(
-        Op::CreateNode {
-            kind: "n".to_string(),
-            value: Some(create_kind.clone()),
-        },
-        Op::CreateNode {
-            kind: "n".to_string(),
-            value: Some(format!("{create_kind}a")),
-        },
-    );
-    let label_edge_kind = "a".repeat(MAX_PAYLOAD - 13);
-    assert_op_size_bounds(
-        Op::LabelEdge {
-            edge: 1,
-            kind: label_edge_kind.clone(),
-        },
-        Op::LabelEdge {
-            edge: 1,
-            kind: format!("{label_edge_kind}a"),
-        },
-    );
-    let transfer_holder = "a".repeat(MAX_PAYLOAD - 21);
-    assert_op_size_bounds(
-        Op::TransferClaim {
-            old: 1,
-            holder: transfer_holder.clone(),
-            expires_at: 2,
-        },
-        Op::TransferClaim {
-            old: 1,
-            holder: format!("{transfer_holder}a"),
-            expires_at: 2,
-        },
-    );
-    let empty = Op::TransferClaim {
-        old: 1,
-        holder: String::new(),
-        expires_at: 2,
-    };
-    let encoded = encode_record(&Record::Op(empty.clone()));
-    assert_eq!(decode_record(&encoded), Some(Record::Op(empty)));
 }

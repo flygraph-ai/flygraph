@@ -1,4 +1,4 @@
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 pub const HEADER_LEN: usize = 32;
 pub const MAX_FRAME_LEN: usize = 16_777_216;
 pub const MAX_PAYLOAD: usize = 16_777_171;
@@ -10,14 +10,15 @@ pub const TAG_GENESIS: u8 = 0x10;
 pub const TAG_ADD_KIND: u8 = 0x11;
 pub const TAG_RETIRE_KIND: u8 = 0x12;
 pub const TAG_CREATE_NODE: u8 = 0x13;
-pub const TAG_LABEL_NODE: u8 = 0x14;
-pub const TAG_RETIRE_NODE: u8 = 0x15;
-pub const TAG_CREATE_EDGE: u8 = 0x16;
-pub const TAG_LABEL_EDGE: u8 = 0x17;
-pub const TAG_RETIRE_EDGE: u8 = 0x18;
-pub const TAG_ACQUIRE_CLAIM: u8 = 0x19;
-pub const TAG_RETIRE_CLAIM: u8 = 0x1A;
-pub const TAG_TRANSFER_CLAIM: u8 = 0x1B;
+pub const TAG_SET_NODE_KIND: u8 = 0x14;
+pub const TAG_UNSET_NODE_KIND: u8 = 0x15;
+pub const TAG_RETIRE_NODE: u8 = 0x16;
+pub const TAG_CREATE_EDGE: u8 = 0x17;
+pub const TAG_LABEL_EDGE: u8 = 0x18;
+pub const TAG_RETIRE_EDGE: u8 = 0x19;
+pub const TAG_ACQUIRE_CLAIM: u8 = 0x1A;
+pub const TAG_RETIRE_CLAIM: u8 = 0x1B;
+pub const TAG_TRANSFER_CLAIM: u8 = 0x1C;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EventId(u64);

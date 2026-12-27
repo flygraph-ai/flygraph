@@ -8,8 +8,9 @@ use flygraph_store::{Store, log_path};
 use flygraph_tests::oracle::{
     self, ClaimRow as OracleClaim, ClaimStatus as OracleClaimStatus, EdgeEntry as OracleEdgeEntry,
     EdgeRow as OracleEdge, KindAction as OracleKindAction, KindRow as OracleKind,
-    LogEvent as OracleEvent, NodeEntry as OracleNodeEntry, NodeRow as OracleNode, Op as OracleOp,
-    Reason as OracleReason, Reject as OracleReject, Store as OracleStore,
+    LogEvent as OracleEvent, NodeAction as OracleNodeAction,
+    NodeKindAction as OracleNodeKindAction, NodeKindRow as OracleNodeKind, NodeRow as OracleNode,
+    Op as OracleOp, Reason as OracleReason, Reject as OracleReject, Store as OracleStore,
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -67,14 +68,19 @@ fn to_oracle_op(op: &Op) -> OracleOp {
     match op {
         Op::AddKind { kind } => OracleOp::AddKind { kind: kind.clone() },
         Op::RetireKind { kind } => OracleOp::RetireKind { kind: kind.clone() },
-        Op::CreateNode { kind, value } => OracleOp::CreateNode {
+        Op::CreateNode { key, kind, value } => OracleOp::CreateNode {
+            key: key.clone(),
             kind: kind.clone(),
             value: value.clone(),
         },
-        Op::LabelNode { node, kind, value } => OracleOp::LabelNode {
+        Op::SetNodeKind { node, kind, value } => OracleOp::SetNodeKind {
             node: node.get(),
             kind: kind.clone(),
             value: value.clone(),
+        },
+        Op::UnsetNodeKind { node, kind } => OracleOp::UnsetNodeKind {
+            node: node.get(),
+            kind: kind.clone(),
         },
         Op::RetireNode { node } => OracleOp::RetireNode { node: node.get() },
         Op::CreateEdge { src, dst, kind } => OracleOp::CreateEdge {
@@ -114,17 +120,23 @@ fn to_oracle_reject(reject: Reject) -> OracleReject {
         Reject::TooLarge => OracleReject::TooLarge,
         Reject::IdsExhausted => OracleReject::IdsExhausted,
         Reject::ClockRewind => OracleReject::ClockRewind,
+        Reject::EmptyKind => OracleReject::EmptyKind,
         Reject::KindWasRetired => OracleReject::KindWasRetired,
         Reject::KindExists => OracleReject::KindExists,
         Reject::KindUnknown => OracleReject::KindUnknown,
         Reject::KindAlreadyRetired => OracleReject::KindAlreadyRetired,
+        Reject::EmptyKey => OracleReject::EmptyKey,
+        Reject::KeyWasRetired => OracleReject::KeyWasRetired,
+        Reject::KeyExists => OracleReject::KeyExists,
         Reject::KindInactive => OracleReject::KindInactive,
         Reject::NodeUnknown => OracleReject::NodeUnknown,
         Reject::NodeRetired => OracleReject::NodeRetired,
+        Reject::NodeKindNotPresent => OracleReject::NodeKindNotPresent,
         Reject::EdgeUnknown => OracleReject::EdgeUnknown,
         Reject::EdgeRetired => OracleReject::EdgeRetired,
         Reject::EndpointUnknown => OracleReject::EndpointUnknown,
         Reject::EndpointRetired => OracleReject::EndpointRetired,
+        Reject::EdgeExists => OracleReject::EdgeExists,
         Reject::ClaimNodeUnknown => OracleReject::ClaimNodeUnknown,
         Reject::ClaimNodeRetired => OracleReject::ClaimNodeRetired,
         Reject::ExpiryNotFuture => OracleReject::ExpiryNotFuture,
@@ -177,23 +189,35 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         nodes: state
-            .graph
             .nodes
             .iter()
             .map(|row| OracleNode {
                 event_id: row.event_id.get(),
                 node: row.node.get(),
-                entry: match &row.entry {
-                    flygraph_core::NodeEntry::Labeled { kind, value } => OracleNodeEntry::Labeled {
-                        kind: kind.clone(),
+                action: match &row.action {
+                    flygraph_core::NodeAction::Create { key } => {
+                        OracleNodeAction::Create { key: key.clone() }
+                    }
+                    flygraph_core::NodeAction::Retire => OracleNodeAction::Retire,
+                },
+            })
+            .collect(),
+        node_kinds: state
+            .node_kinds
+            .iter()
+            .map(|row| OracleNodeKind {
+                event_id: row.event_id.get(),
+                node: row.node.get(),
+                kind: row.kind.clone(),
+                action: match &row.action {
+                    flygraph_core::NodeKindAction::Set { value } => OracleNodeKindAction::Set {
                         value: value.clone(),
                     },
-                    flygraph_core::NodeEntry::Retired => OracleNodeEntry::Retired,
+                    flygraph_core::NodeKindAction::Unset => OracleNodeKindAction::Unset,
                 },
             })
             .collect(),
         edges: state
-            .graph
             .edges
             .iter()
             .map(|row| OracleEdge {
@@ -210,7 +234,6 @@ fn to_oracle_store(state: &State) -> OracleStore {
             })
             .collect(),
         claims: state
-            .graph
             .claims
             .iter()
             .map(|row| OracleClaim {
@@ -234,8 +257,8 @@ fn assert_nodes(state: &State, oracle_state: &OracleStore) {
     assert_eq!(nodes.len(), oracle_nodes.len());
     for (got, want) in nodes.iter().zip(oracle_nodes.iter()) {
         assert_eq!(got.node.get(), want.node);
-        assert_eq!(got.kind, want.kind);
-        assert_eq!(got.value, want.value);
+        assert_eq!(got.key, want.key);
+        assert_eq!(got.kinds, want.kinds);
     }
 }
 
@@ -299,7 +322,10 @@ fn assert_as_of_all(graph: &Graph, oracle_state: &OracleStore, last: u64) {
 
 fn assert_reopened_queries(graph: &Graph) {
     match graph.node(NodeId::new(4)) {
-        Ok(view) => assert_eq!(view.value, Some("b".to_string())),
+        Ok(view) => assert_eq!(
+            view.kinds,
+            vec![("person".to_string(), Some("b".to_string()))]
+        ),
         Err(_) => panic!("node"),
     }
     match graph.node(NodeId::new(5)) {
@@ -366,10 +392,12 @@ fn seed_ops() -> Vec<Op> {
             kind: "knows".to_string(),
         },
         Op::CreateNode {
+            key: None,
             kind: "person".to_string(),
             value: Some("a".to_string()),
         },
         Op::CreateNode {
+            key: None,
             kind: "person".to_string(),
             value: None,
         },
@@ -378,14 +406,14 @@ fn seed_ops() -> Vec<Op> {
             dst: NodeId::new(5),
             kind: "knows".to_string(),
         },
-        Op::LabelNode {
+        Op::SetNodeKind {
             node: NodeId::new(4),
             kind: "person".to_string(),
             value: Some("b".to_string()),
         },
         Op::LabelEdge {
             edge: EdgeId::new(6),
-            kind: "knows".to_string(),
+            kind: "person".to_string(),
         },
         Op::AcquireClaim {
             node: NodeId::new(4),
@@ -482,10 +510,12 @@ fn reject_cases() -> Vec<(Vec<Op>, Op, i64, Reject)> {
         kind: "knows".to_string(),
     };
     let node_a = Op::CreateNode {
+        key: None,
         kind: "person".to_string(),
         value: None,
     };
     let node_b = Op::CreateNode {
+        key: None,
         kind: "person".to_string(),
         value: None,
     };
@@ -530,7 +560,7 @@ fn reject_cases() -> Vec<(Vec<Op>, Op, i64, Reject)> {
         (Vec::new(), node_a.clone(), 2, Reject::KindInactive),
         (
             vec![person.clone()],
-            Op::LabelNode {
+            Op::SetNodeKind {
                 node: NodeId::new(9),
                 kind: "person".to_string(),
                 value: None,
@@ -738,6 +768,119 @@ fn reject_cases() -> Vec<(Vec<Op>, Op, i64, Reject)> {
             1,
             Reject::ClockRewind,
         ),
+        (
+            Vec::new(),
+            Op::AddKind {
+                kind: String::new(),
+            },
+            2,
+            Reject::EmptyKind,
+        ),
+        (
+            vec![person.clone()],
+            Op::CreateNode {
+                key: Some(String::new()),
+                kind: "missing".to_string(),
+                value: None,
+            },
+            2,
+            Reject::EmptyKey,
+        ),
+        (
+            vec![
+                person.clone(),
+                Op::CreateNode {
+                    key: Some("alpha".to_string()),
+                    kind: "person".to_string(),
+                    value: None,
+                },
+                Op::RetireNode {
+                    node: NodeId::new(3),
+                },
+            ],
+            Op::CreateNode {
+                key: Some("alpha".to_string()),
+                kind: "missing".to_string(),
+                value: None,
+            },
+            2,
+            Reject::KeyWasRetired,
+        ),
+        (
+            vec![
+                person.clone(),
+                Op::CreateNode {
+                    key: Some("alpha".to_string()),
+                    kind: "person".to_string(),
+                    value: None,
+                },
+            ],
+            Op::CreateNode {
+                key: Some("alpha".to_string()),
+                kind: "missing".to_string(),
+                value: None,
+            },
+            2,
+            Reject::KeyExists,
+        ),
+        (
+            vec![person.clone()],
+            Op::CreateNode {
+                key: Some("beta".to_string()),
+                kind: String::new(),
+                value: None,
+            },
+            2,
+            Reject::KindInactive,
+        ),
+        (
+            vec![person.clone(), node_a.clone()],
+            Op::UnsetNodeKind {
+                node: NodeId::new(3),
+                kind: "knows".to_string(),
+            },
+            2,
+            Reject::NodeKindNotPresent,
+        ),
+        (
+            vec![
+                person.clone(),
+                knows.clone(),
+                node_a.clone(),
+                node_b.clone(),
+                Op::CreateEdge {
+                    src: NodeId::new(4),
+                    dst: NodeId::new(5),
+                    kind: "knows".to_string(),
+                },
+            ],
+            Op::CreateEdge {
+                src: NodeId::new(4),
+                dst: NodeId::new(5),
+                kind: "knows".to_string(),
+            },
+            2,
+            Reject::EdgeExists,
+        ),
+        (
+            vec![
+                person.clone(),
+                knows.clone(),
+                node_a.clone(),
+                node_b.clone(),
+                Op::CreateEdge {
+                    src: NodeId::new(4),
+                    dst: NodeId::new(5),
+                    kind: "knows".to_string(),
+                },
+            ],
+            Op::LabelEdge {
+                edge: EdgeId::new(6),
+                kind: "knows".to_string(),
+            },
+            2,
+            Reject::EdgeExists,
+        ),
     ]
 }
 
@@ -800,10 +943,12 @@ fn retire_edge_after_endpoint_state() -> State {
             kind: "knows".to_string(),
         },
         Op::CreateNode {
+            key: None,
             kind: "person".to_string(),
             value: None,
         },
         Op::CreateNode {
+            key: None,
             kind: "person".to_string(),
             value: None,
         },
@@ -869,6 +1014,7 @@ fn claim_expiry_state() -> State {
             kind: "person".to_string(),
         },
         Op::CreateNode {
+            key: None,
             kind: "person".to_string(),
             value: None,
         },
@@ -1271,6 +1417,8 @@ fn assert_not_found_rejects() {
 fn assert_conflict_rejects() {
     assert_reject_category(Reject::NodeHeld, Category::Conflict, 4);
     assert_reject_category(Reject::ClaimExpired, Category::Conflict, 4);
+    assert_reject_category(Reject::KeyExists, Category::Conflict, 4);
+    assert_reject_category(Reject::EdgeExists, Category::Conflict, 4);
 }
 
 fn assert_invariant_rejects() {
@@ -1278,11 +1426,15 @@ fn assert_invariant_rejects() {
         Reject::TooLarge,
         Reject::IdsExhausted,
         Reject::ClockRewind,
+        Reject::EmptyKind,
         Reject::KindWasRetired,
         Reject::KindExists,
         Reject::KindAlreadyRetired,
+        Reject::EmptyKey,
+        Reject::KeyWasRetired,
         Reject::KindInactive,
         Reject::NodeRetired,
+        Reject::NodeKindNotPresent,
         Reject::EdgeRetired,
         Reject::EndpointRetired,
         Reject::ClaimNodeRetired,
@@ -1378,6 +1530,7 @@ fn knows_kind() -> Op {
 
 fn person_node() -> Op {
     Op::CreateNode {
+        key: None,
         kind: "person".to_string(),
         value: None,
     }
@@ -1605,7 +1758,7 @@ fn endpoint_sides_and_reject_precedence() {
     );
     assert_reject(
         &[person_kind()],
-        Op::LabelNode {
+        Op::SetNodeKind {
             node: NodeId::new(9),
             kind: "missing".to_string(),
             value: None,
@@ -1781,6 +1934,7 @@ fn retired_kind_and_label_edge_retired_match_oracle() {
     assert_reject(
         &setup,
         Op::CreateNode {
+            key: None,
             kind: "person".to_string(),
             value: None,
         },
@@ -1789,7 +1943,7 @@ fn retired_kind_and_label_edge_retired_match_oracle() {
     );
     assert_reject(
         &setup,
-        Op::LabelNode {
+        Op::SetNodeKind {
             node: NodeId::new(3),
             kind: "person".to_string(),
             value: None,

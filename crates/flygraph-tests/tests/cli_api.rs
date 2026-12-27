@@ -382,7 +382,11 @@ fn vocab_node_edge_claim_ready_workflow() {
         &store,
         &["node", "label", &left.to_string(), "person", "--value", "b"],
     ));
-    assert_ok(&run(&store, &["edge", "label", &edge.to_string(), "knows"]));
+    assert_ok(&run(&store, &["vocab", "add", "related"]));
+    assert_ok(&run(
+        &store,
+        &["edge", "label", &edge.to_string(), "related"],
+    ));
     let claim = json_id(&run(
         &store,
         &[
@@ -639,7 +643,7 @@ fn bad_version_is_storage() {
     let temp = TempDir::new();
     let store = temp.store();
     init_store(&store);
-    let bytes = encode_header_version(2, log_header());
+    let bytes = encode_header_version(1, log_header());
     if fs::write(log_path(&store), bytes).is_err() {
         panic!("header");
     }
@@ -655,7 +659,7 @@ fn text_format_status() {
     let output = run(&store, &["--format", "text", "status"]);
     assert_eq!(exit_code(&output), 0);
     let text = stdout_text(&output);
-    if !text.contains("lastId 1") || !text.contains("formatVersion 1") {
+    if !text.contains("lastId 1") || !text.contains("formatVersion 2") {
         panic!("text {text}");
     }
 }
@@ -1062,7 +1066,10 @@ fn json_escaping_covers_special_characters() {
     if !text.contains("q\\\"w\\\\e\\n\\t\\u0001") {
         panic!("value escape {text}");
     }
-    assert_keys(&text, &["ok", "nodes", "node", "kind", "value"]);
+    assert_keys(
+        &text,
+        &["ok", "nodes", "node", "key", "kinds", "kind", "value"],
+    );
 }
 
 #[test]
@@ -1084,7 +1091,7 @@ fn text_format_covers_help_and_lists() {
     }
     let nodes = run(&store, &["--format", "text", "node", "list"]);
     assert_eq!(exit_code(&nodes), 0);
-    if !stdout_text(&nodes).contains(&format!("{node} person a")) {
+    if !stdout_text(&nodes).contains(&format!("{node} person=a")) {
         panic!("node text {}", stdout_text(&nodes));
     }
     let clock = run(&store, &["--format", "text", "clock"]);
@@ -1262,7 +1269,7 @@ fn header_version_and_torn_omit_offset_and_damage() {
     assert_fail(&header, 6, "storage", "corruptHeader");
     assert_no_offset_damage(&header);
     init_store_bytes(&store);
-    let bytes = encode_header_version(2, log_header());
+    let bytes = encode_header_version(1, log_header());
     if fs::write(log_path(&store), bytes).is_err() {
         panic!("header");
     }

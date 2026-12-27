@@ -1,11 +1,12 @@
 import Frame
 set_option linter.unusedSimpArgs false
+set_option maxRecDepth 100000
 
 namespace RevisedLog
 
 open Frame
 
-def FORMAT_VERSION : UInt32 := 1
+def FORMAT_VERSION : UInt32 := 2
 
 def headerLen : Nat := 32
 
@@ -111,7 +112,7 @@ theorem header_soundV (v : UInt32) (bs rest : Bytes) (h : Header)
     obtain ⟨rfl, rfl⟩ := ok
     rw [← Classical.not_not.mp hc, List.take_append_drop]
 
-theorem format_version_is_one : FORMAT_VERSION = 1 := rfl
+theorem format_version_is_two : FORMAT_VERSION = 2 := rfl
 
 theorem header_roundtrip (h : Header) (hne : h.firstSeq ≠ 0) (rest : Bytes) :
     decodeHeader (encodeHeader h ++ rest) = .ok (h, rest) :=
@@ -121,7 +122,7 @@ theorem header_sound (bs rest : Bytes) (h : Header) (ok : decodeHeader bs = .ok 
     bs = encodeHeader h ++ rest :=
   header_soundV FORMAT_VERSION bs rest h ok
 
-theorem other_version_refused (v : UInt32) (h : Header) (rest : Bytes) (hne : v ≠ 1) :
+theorem other_version_refused (v : UInt32) (h : Header) (rest : Bytes) (hne : v ≠ 2) :
     decodeHeader (encodeHeaderV v h ++ rest) = .error .badVersion :=
   wrong_version_refused FORMAT_VERSION v h rest fun e => hne e.symm
 
@@ -180,6 +181,28 @@ theorem damaged_header_byte_refused (h : Header) (xs ys : Bytes) (a b : UInt8)
       (by rw [headerPrefixV_length, headerPrefixV_length]) header changed he
 
 def logHeader : Header := ⟨1⟩
+
+def v1HeaderBytes : Bytes :=
+  [0x46, 0x4C, 0x59, 0x47, 0x52, 0x41, 0x50, 0x48, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+   0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x80, 0x42, 0xED]
+
+def v2HeaderBytes : Bytes :=
+  [0x46, 0x4C, 0x59, 0x47, 0x52, 0x41, 0x50, 0x48, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+   0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x37, 0x98, 0x86, 0xB4]
+
+theorem v1_header_golden : encodeHeaderV 1 logHeader = v1HeaderBytes := by decide
+
+theorem v2_header_golden : encodeHeader logHeader = v2HeaderBytes := by decide
+
+theorem v1_header_rejected_by_v2 :
+    decodeHeader v1HeaderBytes = .error .badVersion := by
+  rw [← v1_header_golden]
+  exact other_version_refused 1 logHeader [] (by decide)
+
+theorem v2_header_rejected_by_v1 :
+    decodeHeaderV 1 v2HeaderBytes = .error .badVersion := by
+  rw [← v2_header_golden]
+  exact wrong_version_refused 1 FORMAT_VERSION logHeader [] (by decide)
 
 def openFile (bs : Bytes) : Except HeaderError Opened :=
   match decodeHeader bs with

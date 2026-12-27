@@ -1,7 +1,8 @@
 use crate::state::{
-    ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, KindAction, KindRow, NodeEntry, NodeRow, State,
-    claim_retired, edge_known, edge_retired, kind_known, kind_retired, lease_of, node_held,
-    node_known, node_retired, stored_endpoint_retired,
+    ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, KindAction, KindRow, NodeAction, NodeKindAction,
+    NodeKindRow, NodeRow, State, claim_retired, edge_known, edge_retired, edge_triple_active,
+    key_known, key_retired, kind_active, kind_known, kind_retired, lease_of, node_has_kind,
+    node_held, node_known, node_retired, stored_endpoint_retired,
 };
 use flygraph_spec::{
     ClaimId, EdgeId, EventId, MAX_EVENT_ID, MAX_PAYLOAD, NodeId, Op, Reject, op_size,
@@ -12,6 +13,7 @@ pub fn check(state: &State, ts: i64, op: &Op) -> Option<Reject> {
     rules.push((Reject::TooLarge, op_size(op) > MAX_PAYLOAD));
     rules.push((Reject::IdsExhausted, state.last_id() >= MAX_EVENT_ID));
     rules.push((Reject::ClockRewind, ts < state.last_time()));
+    push_key_rules(&mut rules, state, op);
     push_kind_rules(&mut rules, state, op);
     push_graph_rules(&mut rules, state, ts, op);
     first_broken(&rules)
@@ -24,22 +26,46 @@ fn first_broken(rules: &[(Reject, bool)]) -> Option<Reject> {
         .map(|(reject, _)| *reject)
 }
 
+fn empty_key(key: &Option<String>) -> bool {
+    match key {
+        Some(text) => text.is_empty(),
+        None => false,
+    }
+}
+
+fn push_key_rules(rules: &mut Vec<(Reject, bool)>, state: &State, op: &Op) {
+    if let Op::CreateNode { key, .. } = op {
+        rules.push((Reject::EmptyKey, empty_key(key)));
+        let retired = match key {
+            Some(name) => key_retired(&state.nodes, name),
+            None => false,
+        };
+        let exists = match key {
+            Some(name) => key_known(&state.nodes, name),
+            None => false,
+        };
+        rules.push((Reject::KeyWasRetired, retired));
+        rules.push((Reject::KeyExists, exists));
+    }
+}
+
 fn push_kind_rules(rules: &mut Vec<(Reject, bool)>, state: &State, op: &Op) {
     match op {
         Op::AddKind { kind } => {
+            rules.push((Reject::EmptyKind, kind.is_empty()));
             rules.push((Reject::KindWasRetired, kind_retired(&state.kinds, kind)));
             rules.push((Reject::KindExists, kind_known(&state.kinds, kind)));
         }
         Op::RetireKind { kind } => {
+            rules.push((Reject::EmptyKind, kind.is_empty()));
             rules.push((Reject::KindUnknown, !kind_known(&state.kinds, kind)));
             rules.push((Reject::KindAlreadyRetired, kind_retired(&state.kinds, kind)));
         }
         Op::CreateNode { kind, .. }
-        | Op::LabelNode { kind, .. }
+        | Op::SetNodeKind { kind, .. }
         | Op::CreateEdge { kind, .. }
         | Op::LabelEdge { kind, .. } => {
-            let inactive = !kind_known(&state.kinds, kind) || kind_retired(&state.kinds, kind);
-            rules.push((Reject::KindInactive, inactive));
+            rules.push((Reject::KindInactive, !kind_active(&state.kinds, kind)));
         }
         _ => {}
     }
@@ -47,11 +73,18 @@ fn push_kind_rules(rules: &mut Vec<(Reject, bool)>, state: &State, op: &Op) {
 
 fn push_graph_rules(rules: &mut Vec<(Reject, bool)>, state: &State, ts: i64, op: &Op) {
     match op {
-        Op::LabelNode { node, .. } | Op::RetireNode { node } => {
+        Op::SetNodeKind { node, .. } | Op::RetireNode { node } => {
             push_node_rules(rules, state, *node);
         }
-        Op::CreateEdge { src, dst, .. } => push_endpoint_rules(rules, state, *src, *dst),
-        Op::LabelEdge { edge, .. } => push_label_edge_rules(rules, state, *edge),
+        Op::UnsetNodeKind { node, kind } => {
+            push_node_rules(rules, state, *node);
+            rules.push((
+                Reject::NodeKindNotPresent,
+                !node_has_kind(state, *node, kind),
+            ));
+        }
+        Op::CreateEdge { src, dst, kind } => push_create_edge_rules(rules, state, *src, *dst, kind),
+        Op::LabelEdge { edge, kind } => push_label_edge_rules(rules, state, *edge, kind),
         Op::RetireEdge { edge } => push_retire_edge_rules(rules, state, *edge),
         Op::AcquireClaim {
             node, expires_at, ..
@@ -65,29 +98,44 @@ fn push_graph_rules(rules: &mut Vec<(Reject, bool)>, state: &State, ts: i64, op:
 }
 
 fn push_node_rules(rules: &mut Vec<(Reject, bool)>, state: &State, node: NodeId) {
-    rules.push((Reject::NodeUnknown, !node_known(&state.graph.nodes, node)));
-    rules.push((Reject::NodeRetired, node_retired(&state.graph.nodes, node)));
+    rules.push((Reject::NodeUnknown, !node_known(&state.nodes, node)));
+    rules.push((Reject::NodeRetired, node_retired(&state.nodes, node)));
 }
 
-fn push_endpoint_rules(rules: &mut Vec<(Reject, bool)>, state: &State, src: NodeId, dst: NodeId) {
-    let unknown = !node_known(&state.graph.nodes, src) || !node_known(&state.graph.nodes, dst);
-    let retired = node_retired(&state.graph.nodes, src) || node_retired(&state.graph.nodes, dst);
+fn push_create_edge_rules(
+    rules: &mut Vec<(Reject, bool)>,
+    state: &State,
+    src: NodeId,
+    dst: NodeId,
+    kind: &str,
+) {
+    let unknown = !node_known(&state.nodes, src) || !node_known(&state.nodes, dst);
+    let retired = node_retired(&state.nodes, src) || node_retired(&state.nodes, dst);
     rules.push((Reject::EndpointUnknown, unknown));
     rules.push((Reject::EndpointRetired, retired));
+    rules.push((
+        Reject::EdgeExists,
+        edge_triple_active(state, src, dst, kind),
+    ));
 }
 
-fn push_label_edge_rules(rules: &mut Vec<(Reject, bool)>, state: &State, edge: EdgeId) {
-    rules.push((Reject::EdgeUnknown, !edge_known(&state.graph.edges, edge)));
-    rules.push((Reject::EdgeRetired, edge_retired(&state.graph.edges, edge)));
+fn push_label_edge_rules(rules: &mut Vec<(Reject, bool)>, state: &State, edge: EdgeId, kind: &str) {
+    rules.push((Reject::EdgeUnknown, !edge_known(&state.edges, edge)));
+    rules.push((Reject::EdgeRetired, edge_retired(&state.edges, edge)));
     rules.push((
         Reject::EndpointRetired,
         stored_endpoint_retired(state, edge),
     ));
+    let exists = match crate::state::edge_endpoints(&state.edges, edge) {
+        None => false,
+        Some((src, dst)) => edge_triple_active(state, src, dst, kind),
+    };
+    rules.push((Reject::EdgeExists, exists));
 }
 
 fn push_retire_edge_rules(rules: &mut Vec<(Reject, bool)>, state: &State, edge: EdgeId) {
-    rules.push((Reject::EdgeUnknown, !edge_known(&state.graph.edges, edge)));
-    rules.push((Reject::EdgeRetired, edge_retired(&state.graph.edges, edge)));
+    rules.push((Reject::EdgeUnknown, !edge_known(&state.edges, edge)));
+    rules.push((Reject::EdgeRetired, edge_retired(&state.edges, edge)));
 }
 
 fn push_acquire_rules(
@@ -97,24 +145,18 @@ fn push_acquire_rules(
     node: NodeId,
     expires_at: i64,
 ) {
-    rules.push((
-        Reject::ClaimNodeUnknown,
-        !node_known(&state.graph.nodes, node),
-    ));
-    rules.push((
-        Reject::ClaimNodeRetired,
-        node_retired(&state.graph.nodes, node),
-    ));
+    rules.push((Reject::ClaimNodeUnknown, !node_known(&state.nodes, node)));
+    rules.push((Reject::ClaimNodeRetired, node_retired(&state.nodes, node)));
     rules.push((Reject::ExpiryNotFuture, expires_at <= ts));
     rules.push((Reject::NodeHeld, node_held(state, node, ts)));
 }
 
 fn push_retire_claim_rules(rules: &mut Vec<(Reject, bool)>, state: &State, claim: ClaimId) {
-    match lease_of(&state.graph.claims, claim) {
+    match lease_of(&state.claims, claim) {
         None => rules.push((Reject::ClaimUnknown, true)),
         Some(_) => rules.push((
             Reject::ClaimAlreadyRetired,
-            claim_retired(&state.graph.claims, claim),
+            claim_retired(&state.claims, claim),
         )),
     }
 }
@@ -126,16 +168,16 @@ fn push_transfer_rules(
     old: ClaimId,
     expires_at: i64,
 ) {
-    match lease_of(&state.graph.claims, old) {
+    match lease_of(&state.claims, old) {
         None => rules.push((Reject::ClaimUnknown, true)),
         Some(row) => {
             rules.push((
                 Reject::ClaimAlreadyRetired,
-                claim_retired(&state.graph.claims, old),
+                claim_retired(&state.claims, old),
             ));
             rules.push((
                 Reject::TransferNodeRetired,
-                node_retired(&state.graph.nodes, row.node),
+                node_retired(&state.nodes, row.node),
             ));
             rules.push((Reject::ClaimExpired, row.expires_at <= ts));
             rules.push((Reject::ExpiryNotFuture, expires_at <= ts));
@@ -145,15 +187,21 @@ fn push_transfer_rules(
 
 pub fn apply(state: &State, ts: i64, op: &Op) -> State {
     let mut next = state.clone();
-    apply_in_place(&mut next, ts, op);
+    apply_in_place(&mut next, ts, op, Vec::new());
     next
 }
 
-pub(crate) fn apply_in_place(state: &mut State, ts: i64, op: &Op) {
+pub(crate) fn apply_in_place(state: &mut State, ts: i64, op: &Op, payload: Vec<u8>) {
     let id = EventId::new(state.last_id() + 1);
-    state.events.push(crate::state::Event { id, time: ts });
+    state.events.push(crate::state::Event {
+        id,
+        time: ts,
+        payload,
+    });
     apply_kinds(state, id, op);
-    apply_graph(state, id, op);
+    apply_nodes(state, id, op);
+    apply_edges(state, id, op);
+    apply_claims(state, id, op);
 }
 
 fn apply_kinds(state: &mut State, id: EventId, op: &Op) {
@@ -172,14 +220,121 @@ fn apply_kinds(state: &mut State, id: EventId, op: &Op) {
     }
 }
 
-fn apply_graph(state: &mut State, id: EventId, op: &Op) {
+fn apply_nodes(state: &mut State, id: EventId, op: &Op) {
     match op {
-        Op::CreateNode { kind, value } => apply_create_node(state, id, kind, value),
-        Op::LabelNode { node, kind, value } => apply_label_node(state, id, *node, kind, value),
+        Op::CreateNode { key, kind, value } => apply_create_node(state, id, key, kind, value),
+        Op::SetNodeKind { node, kind, value } => apply_set_node_kind(state, id, *node, kind, value),
+        Op::UnsetNodeKind { node, kind } => apply_unset_node_kind(state, id, *node, kind),
         Op::RetireNode { node } => apply_retire_node(state, id, *node),
+        _ => {}
+    }
+}
+
+fn apply_create_node(
+    state: &mut State,
+    id: EventId,
+    key: &Option<String>,
+    kind: &str,
+    value: &Option<String>,
+) {
+    state.nodes.push(NodeRow {
+        event_id: id,
+        node: NodeId::new(id.get()),
+        action: NodeAction::Create { key: key.clone() },
+    });
+    state.node_kinds.push(NodeKindRow {
+        event_id: id,
+        node: NodeId::new(id.get()),
+        kind: kind.to_string(),
+        action: NodeKindAction::Set {
+            value: value.clone(),
+        },
+    });
+}
+
+fn apply_set_node_kind(
+    state: &mut State,
+    id: EventId,
+    node: NodeId,
+    kind: &str,
+    value: &Option<String>,
+) {
+    state.node_kinds.push(NodeKindRow {
+        event_id: id,
+        node,
+        kind: kind.to_string(),
+        action: NodeKindAction::Set {
+            value: value.clone(),
+        },
+    });
+}
+
+fn apply_unset_node_kind(state: &mut State, id: EventId, node: NodeId, kind: &str) {
+    state.node_kinds.push(NodeKindRow {
+        event_id: id,
+        node,
+        kind: kind.to_string(),
+        action: NodeKindAction::Unset,
+    });
+}
+
+fn apply_retire_node(state: &mut State, id: EventId, node: NodeId) {
+    state.nodes.push(NodeRow {
+        event_id: id,
+        node,
+        action: NodeAction::Retire,
+    });
+}
+
+fn apply_edges(state: &mut State, id: EventId, op: &Op) {
+    match op {
         Op::CreateEdge { src, dst, kind } => apply_create_edge(state, id, *src, *dst, kind),
         Op::LabelEdge { edge, kind } => apply_label_edge(state, id, *edge, kind),
         Op::RetireEdge { edge } => apply_retire_edge(state, id, *edge),
+        _ => {}
+    }
+}
+
+fn apply_create_edge(state: &mut State, id: EventId, src: NodeId, dst: NodeId, kind: &str) {
+    state.edges.push(EdgeRow {
+        event_id: id,
+        edge: EdgeId::new(id.get()),
+        src,
+        dst,
+        entry: EdgeEntry::Linked {
+            kind: kind.to_string(),
+        },
+    });
+}
+
+fn apply_label_edge(state: &mut State, id: EventId, edge: EdgeId, kind: &str) {
+    if let Some((src, dst)) = crate::state::edge_endpoints(&state.edges, edge) {
+        state.edges.push(EdgeRow {
+            event_id: id,
+            edge,
+            src,
+            dst,
+            entry: EdgeEntry::Linked {
+                kind: kind.to_string(),
+            },
+        });
+    }
+}
+
+fn apply_retire_edge(state: &mut State, id: EventId, edge: EdgeId) {
+    if let Some((src, dst)) = crate::state::edge_endpoints(&state.edges, edge) {
+        state.edges.push(EdgeRow {
+            event_id: id,
+            edge,
+            src,
+            dst,
+            entry: EdgeEntry::Retired,
+        });
+    }
+}
+
+fn apply_claims(state: &mut State, id: EventId, op: &Op) {
+    match op {
         Op::AcquireClaim {
             node,
             holder,
@@ -195,80 +350,6 @@ fn apply_graph(state: &mut State, id: EventId, op: &Op) {
     }
 }
 
-fn apply_create_node(state: &mut State, id: EventId, kind: &str, value: &Option<String>) {
-    state.graph.nodes.push(NodeRow {
-        event_id: id,
-        node: NodeId::new(id.get()),
-        entry: NodeEntry::Labeled {
-            kind: kind.to_string(),
-            value: value.clone(),
-        },
-    });
-}
-
-fn apply_label_node(
-    state: &mut State,
-    id: EventId,
-    node: NodeId,
-    kind: &str,
-    value: &Option<String>,
-) {
-    state.graph.nodes.push(NodeRow {
-        event_id: id,
-        node,
-        entry: NodeEntry::Labeled {
-            kind: kind.to_string(),
-            value: value.clone(),
-        },
-    });
-}
-
-fn apply_retire_node(state: &mut State, id: EventId, node: NodeId) {
-    state.graph.nodes.push(NodeRow {
-        event_id: id,
-        node,
-        entry: NodeEntry::Retired,
-    });
-}
-
-fn apply_create_edge(state: &mut State, id: EventId, src: NodeId, dst: NodeId, kind: &str) {
-    state.graph.edges.push(EdgeRow {
-        event_id: id,
-        edge: EdgeId::new(id.get()),
-        src,
-        dst,
-        entry: EdgeEntry::Linked {
-            kind: kind.to_string(),
-        },
-    });
-}
-
-fn apply_label_edge(state: &mut State, id: EventId, edge: EdgeId, kind: &str) {
-    if let Some((src, dst)) = crate::state::edge_endpoints(&state.graph.edges, edge) {
-        state.graph.edges.push(EdgeRow {
-            event_id: id,
-            edge,
-            src,
-            dst,
-            entry: EdgeEntry::Linked {
-                kind: kind.to_string(),
-            },
-        });
-    }
-}
-
-fn apply_retire_edge(state: &mut State, id: EventId, edge: EdgeId) {
-    if let Some((src, dst)) = crate::state::edge_endpoints(&state.graph.edges, edge) {
-        state.graph.edges.push(EdgeRow {
-            event_id: id,
-            edge,
-            src,
-            dst,
-            entry: EdgeEntry::Retired,
-        });
-    }
-}
-
 fn apply_acquire_claim(
     state: &mut State,
     id: EventId,
@@ -276,7 +357,7 @@ fn apply_acquire_claim(
     holder: &str,
     expires_at: i64,
 ) {
-    state.graph.claims.push(ClaimRow {
+    state.claims.push(ClaimRow {
         event_id: id,
         claim: ClaimId::new(id.get()),
         node,
@@ -287,8 +368,8 @@ fn apply_acquire_claim(
 }
 
 fn apply_retire_claim(state: &mut State, id: EventId, claim: ClaimId) {
-    if let Some(old) = lease_of(&state.graph.claims, claim).cloned() {
-        state.graph.claims.push(retired_row(id, &old));
+    if let Some(old) = lease_of(&state.claims, claim).cloned() {
+        state.claims.push(retired_row(id, &old));
     }
 }
 
@@ -299,9 +380,9 @@ fn apply_transfer_claim(
     holder: &str,
     expires_at: i64,
 ) {
-    if let Some(prev) = lease_of(&state.graph.claims, old).cloned() {
-        state.graph.claims.push(retired_row(id, &prev));
-        state.graph.claims.push(ClaimRow {
+    if let Some(prev) = lease_of(&state.claims, old).cloned() {
+        state.claims.push(retired_row(id, &prev));
+        state.claims.push(ClaimRow {
             event_id: id,
             claim: ClaimId::new(id.get()),
             node: prev.node,

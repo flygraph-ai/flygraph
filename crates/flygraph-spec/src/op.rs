@@ -9,13 +9,18 @@ pub enum Op {
         kind: String,
     },
     CreateNode {
+        key: Option<String>,
         kind: String,
         value: Option<String>,
     },
-    LabelNode {
+    SetNodeKind {
         node: NodeId,
         kind: String,
         value: Option<String>,
+    },
+    UnsetNodeKind {
+        node: NodeId,
+        kind: String,
     },
     RetireNode {
         node: NodeId,
@@ -58,17 +63,23 @@ pub enum Reject {
     TooLarge,
     IdsExhausted,
     ClockRewind,
+    EmptyKind,
     KindWasRetired,
     KindExists,
     KindUnknown,
     KindAlreadyRetired,
+    EmptyKey,
+    KeyWasRetired,
+    KeyExists,
     KindInactive,
     NodeUnknown,
     NodeRetired,
+    NodeKindNotPresent,
     EdgeUnknown,
     EdgeRetired,
     EndpointUnknown,
     EndpointRetired,
+    EdgeExists,
     ClaimNodeUnknown,
     ClaimNodeRetired,
     ExpiryNotFuture,
@@ -85,17 +96,23 @@ impl Reject {
             Self::TooLarge => "tooLarge",
             Self::IdsExhausted => "idsExhausted",
             Self::ClockRewind => "clockRewind",
+            Self::EmptyKind => "emptyKind",
             Self::KindWasRetired => "kindWasRetired",
             Self::KindExists => "kindExists",
             Self::KindUnknown => "kindUnknown",
             Self::KindAlreadyRetired => "kindAlreadyRetired",
+            Self::EmptyKey => "emptyKey",
+            Self::KeyWasRetired => "keyWasRetired",
+            Self::KeyExists => "keyExists",
             Self::KindInactive => "kindInactive",
             Self::NodeUnknown => "nodeUnknown",
             Self::NodeRetired => "nodeRetired",
+            Self::NodeKindNotPresent => "nodeKindNotPresent",
             Self::EdgeUnknown => "edgeUnknown",
             Self::EdgeRetired => "edgeRetired",
             Self::EndpointUnknown => "endpointUnknown",
             Self::EndpointRetired => "endpointRetired",
+            Self::EdgeExists => "edgeExists",
             Self::ClaimNodeUnknown => "claimNodeUnknown",
             Self::ClaimNodeRetired => "claimNodeRetired",
             Self::ExpiryNotFuture => "expiryNotFuture",
@@ -130,11 +147,13 @@ pub fn value_size(value: &Option<String>) -> usize {
 pub fn op_size(op: &Op) -> usize {
     match op {
         Op::AddKind { kind } | Op::RetireKind { kind } => 1 + text_size(kind),
-        Op::CreateNode { kind, value } => 1 + text_size(kind) + value_size(value),
-        Op::LabelNode { kind, value, .. } => 1 + 8 + text_size(kind) + value_size(value),
+        Op::CreateNode { key, kind, value } => {
+            1 + value_size(key) + text_size(kind) + value_size(value)
+        }
+        Op::SetNodeKind { kind, value, .. } => 1 + 8 + text_size(kind) + value_size(value),
+        Op::UnsetNodeKind { kind, .. } | Op::LabelEdge { kind, .. } => 1 + 8 + text_size(kind),
         Op::RetireNode { .. } | Op::RetireEdge { .. } | Op::RetireClaim { .. } => 1 + 8,
         Op::CreateEdge { kind, .. } => 1 + 8 + 8 + text_size(kind),
-        Op::LabelEdge { kind, .. } => 1 + 8 + text_size(kind),
         Op::AcquireClaim { holder, .. } | Op::TransferClaim { holder, .. } => {
             1 + 8 + text_size(holder) + 8
         }

@@ -40,6 +40,7 @@ fn seed_chain() -> State {
     state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "task".to_string(),
             value: None,
         },
@@ -47,6 +48,7 @@ fn seed_chain() -> State {
     state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "task".to_string(),
             value: None,
         },
@@ -54,6 +56,7 @@ fn seed_chain() -> State {
     state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "note".to_string(),
             value: None,
         },
@@ -79,18 +82,38 @@ fn seed_chain() -> State {
 #[test]
 fn empty_filters_match_ready() {
     let state = seed_chain();
-    assert_eq!(
-        ids(&ready(&state, 10)),
-        ids(&ready_filtered(&state, 10, &[], &[], &[]))
-    );
     assert_eq!(ids(&ready(&state, 10)), vec![5, 6, 7]);
+    assert_eq!(
+        ids(&ready_filtered(&state, 10, &[], &[], &[], &[], &[])),
+        vec![5]
+    );
+    assert_eq!(
+        ids(&ready_filtered(
+            &state,
+            10,
+            &[],
+            &["task", "note"],
+            &[],
+            &[],
+            &[]
+        )),
+        vec![5, 6, 7]
+    );
 }
 
 #[test]
 fn depends_on_blocks_chain_until_blocker_clears() {
     let state = seed_chain();
     assert_eq!(
-        ids(&ready_filtered(&state, 10, &["depends_on"], &[], &[])),
+        ids(&ready_filtered(
+            &state,
+            10,
+            &["depends_on"],
+            &[],
+            &[],
+            &[],
+            &[]
+        )),
         vec![5]
     );
     let retired_node = apply(
@@ -104,6 +127,8 @@ fn depends_on_blocks_chain_until_blocker_clears() {
             &retired_node,
             10,
             &["depends_on"],
+            &[],
+            &[],
             &[],
             &[]
         )),
@@ -120,6 +145,8 @@ fn depends_on_blocks_chain_until_blocker_clears() {
             &retired_edge,
             10,
             &["depends_on"],
+            &[],
+            &[],
             &[],
             &[]
         )),
@@ -139,6 +166,7 @@ fn multiple_depends_on_kinds_block() {
     state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "task".to_string(),
             value: None,
         },
@@ -146,6 +174,7 @@ fn multiple_depends_on_kinds_block() {
     state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "task".to_string(),
             value: None,
         },
@@ -159,7 +188,15 @@ fn multiple_depends_on_kinds_block() {
         },
     );
     assert_eq!(
-        ids(&ready_filtered(&state, 10, &["depends_on"], &[], &[])),
+        ids(&ready_filtered(
+            &state,
+            10,
+            &["depends_on"],
+            &[],
+            &[],
+            &[],
+            &[]
+        )),
         vec![6, 7]
     );
     assert_eq!(
@@ -167,6 +204,8 @@ fn multiple_depends_on_kinds_block() {
             &state,
             10,
             &["depends_on", "waits_for"],
+            &[],
+            &[],
             &[],
             &[]
         )),
@@ -180,6 +219,7 @@ fn self_loop_and_cycle_block() {
     state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "task".to_string(),
             value: None,
         },
@@ -187,6 +227,7 @@ fn self_loop_and_cycle_block() {
     state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "task".to_string(),
             value: None,
         },
@@ -200,7 +241,15 @@ fn self_loop_and_cycle_block() {
         },
     );
     assert_eq!(
-        ids(&ready_filtered(&looped, 10, &["depends_on"], &[], &[])),
+        ids(&ready_filtered(
+            &looped,
+            10,
+            &["depends_on"],
+            &[],
+            &[],
+            &[],
+            &[]
+        )),
         vec![6]
     );
     state = apply(
@@ -219,7 +268,7 @@ fn self_loop_and_cycle_block() {
             kind: "depends_on".to_string(),
         },
     );
-    assert!(ready_filtered(&state, 10, &["depends_on"], &[], &[]).is_empty());
+    assert!(ready_filtered(&state, 10, &["depends_on"], &[], &[], &[], &[]).is_empty());
 }
 
 #[test]
@@ -234,15 +283,39 @@ fn held_claim_and_blocker_and_kind_filters() {
         },
     );
     assert_eq!(
-        ids(&ready_filtered(&state, 10, &["depends_on"], &[], &[])),
+        ids(&ready_filtered(
+            &state,
+            10,
+            &["depends_on"],
+            &[],
+            &[],
+            &[],
+            &[]
+        )),
         Vec::<u64>::new()
     );
     assert_eq!(
-        ids(&ready_filtered(&state, 10, &[], &["task"], &[])),
+        ids(&ready_filtered(
+            &state,
+            10,
+            &[],
+            &["task"],
+            &[],
+            &["task"],
+            &[]
+        )),
         vec![6]
     );
     assert_eq!(
-        ids(&ready_filtered(&state, 10, &[], &[], &["note"])),
+        ids(&ready_filtered(
+            &state,
+            10,
+            &[],
+            &["task"],
+            &[],
+            &[],
+            &["note"]
+        )),
         vec![6]
     );
     assert_eq!(ids(&ready(&state, 10)), vec![6, 7]);
@@ -258,13 +331,23 @@ fn as_of_ready_filtered_is_historical() {
             10,
             &["depends_on"],
             &[],
+            &[],
+            &[],
             &[]
         )),
         vec![5, 6, 7]
     );
     let after_first = as_of(&live, 8);
     assert_eq!(
-        ids(&ready_filtered(&after_first, 10, &["depends_on"], &[], &[])),
+        ids(&ready_filtered(
+            &after_first,
+            10,
+            &["depends_on"],
+            &[],
+            &[],
+            &[],
+            &[]
+        )),
         vec![5, 7]
     );
 }
@@ -286,6 +369,7 @@ fn live_typed_state() -> State {
     state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "task".to_string(),
             value: None,
         },
@@ -293,6 +377,7 @@ fn live_typed_state() -> State {
     state = apply(
         state,
         Op::CreateNode {
+            key: None,
             kind: "task".to_string(),
             value: None,
         },
@@ -343,7 +428,11 @@ fn retired_typed_state(state: State) -> State {
 }
 
 fn assert_type(state: &State, id: u64, want: Option<EntityType>) {
-    assert_eq!(entity_type(state, EventId::new(id)), want);
+    let got = entity_type(state, EventId::new(id));
+    match want {
+        Some(expected) => assert_eq!(got, expected),
+        None => assert_eq!(got, EntityType::Unknown),
+    }
 }
 
 #[test]
@@ -352,7 +441,7 @@ fn entity_type_covers_live_classes_and_missing() {
     assert_type(&genesis_state, 1, Some(EntityType::Genesis));
     assert_eq!(
         genesis_state.entity_type(EventId::new(1)),
-        Some(EntityType::Genesis)
+        EntityType::Genesis
     );
     assert_type(&genesis_state, 99, None);
     let live = live_typed_state();
@@ -384,7 +473,7 @@ fn label_event_ids_are_events() {
     let live = live_typed_state();
     let labeled = apply(
         live,
-        Op::LabelNode {
+        Op::SetNodeKind {
             node: NodeId::new(4),
             kind: "task".to_string(),
             value: None,

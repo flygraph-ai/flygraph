@@ -52,6 +52,7 @@ pub enum Command {
 struct Parsed {
     dir: Option<PathBuf>,
     format: Format,
+    format_set: bool,
     now: Option<i64>,
     as_of: Option<u64>,
     help: bool,
@@ -95,6 +96,7 @@ fn scan(args: &[String]) -> CliResult<Parsed> {
     let mut parsed = Parsed {
         dir: None,
         format: Format::Json,
+        format_set: false,
         now: None,
         as_of: None,
         help: false,
@@ -150,6 +152,9 @@ fn take_flag(args: &[String], index: usize, token: &str, parsed: &mut Parsed) ->
 }
 
 fn take_dir(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
+    if parsed.dir.is_some() {
+        return Err(Fail::usage("repeatedFlag", "--dir"));
+    }
     let value = need_value(args, index, "--dir")?;
     if value.is_empty() {
         return Err(Fail::usage("emptyDir", "--dir"));
@@ -159,7 +164,11 @@ fn take_dir(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usi
 }
 
 fn take_format(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
+    if parsed.format_set {
+        return Err(Fail::usage("repeatedFlag", "--format"));
+    }
     parsed.format = parse_format(need_value(args, index, "--format")?)?;
+    parsed.format_set = true;
     Ok(index + 2)
 }
 
@@ -169,7 +178,11 @@ fn take_now(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usi
 }
 
 fn take_as_of(args: &[String], index: usize, parsed: &mut Parsed) -> CliResult<usize> {
-    parsed.as_of = Some(parse_u64(need_value(args, index, "--as-of")?, "asOf")?);
+    let value = parse_u64(need_value(args, index, "--as-of")?, "asOf")?;
+    if value == 0 {
+        return Err(Fail::usage("asOf", "--as-of"));
+    }
+    parsed.as_of = Some(value);
     Ok(index + 2)
 }
 

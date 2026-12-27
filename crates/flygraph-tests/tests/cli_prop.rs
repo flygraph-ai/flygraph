@@ -1,7 +1,10 @@
+use flygraph_store::log_path;
+use flygraph_tests::oracle::{self, Opened};
 use proptest::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
@@ -42,6 +45,11 @@ fn bin_name() -> &'static str {
 }
 
 fn flygraph_bin() -> PathBuf {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(resolve_bin).clone()
+}
+
+fn resolve_bin() -> PathBuf {
     let candidate = locate_bin();
     if candidate.is_file() {
         return candidate;
@@ -119,6 +127,46 @@ fn ok(dir: &Path, args: &[&str]) -> String {
     }
 }
 
+fn json_id(text: &str) -> u64 {
+    let key = "\"id\":";
+    let start = match text.find(key) {
+        Some(index) => index + key.len(),
+        None => panic!("id {text}"),
+    };
+    let rest = &text[start..];
+    let end = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    match rest[..end].parse::<u64>() {
+        Ok(id) => id,
+        Err(_) => panic!("id parse {text}"),
+    }
+}
+
+fn oracle_state(dir: &Path) -> oracle::Store {
+    let bytes = match fs::read(log_path(dir)) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("read log"),
+    };
+    let opened = match oracle::open_file(&bytes) {
+        Ok(opened) => opened,
+        Err(_) => panic!("open file"),
+    };
+    match opened {
+        Opened::Ready { batches, .. } => replay_ready(&batches),
+        Opened::Halted { .. } => panic!("halted"),
+    }
+}
+
+fn replay_ready(batches: &[Vec<oracle::LogEvent>]) -> oracle::Store {
+    let events = oracle::flatten_batches(batches);
+    let outcome = oracle::replay(&events);
+    match outcome.state {
+        Some(state) => state,
+        None => panic!("oracle state"),
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(8))]
 
@@ -137,15 +185,104 @@ proptest! {
         }
         let listed = ok(&store, &["vocab", "list"]);
         prop_assert!(listed.contains("\"ok\":true"));
+        let state = oracle_state(&store);
+        let kinds = oracle::kinds_of(&state);
+        prop_assert_eq!(kinds.len(), count);
         let mut seen = 0usize;
         while seen < count {
             let kind = format!("k{seen}");
             prop_assert!(listed.contains(&kind));
+            prop_assert!(kinds.iter().any(|item| item == &kind));
             seen += 1;
         }
         let status = ok(&store, &["status"]);
         let last = 1 + count as u64;
         let needle = format!("\"lastId\":{last}");
         prop_assert!(status.contains(&needle));
+        prop_assert_eq!(state.last_id(), last);
+    }
+
+    #[test]
+    fn node_record_list_matches_oracle(count in 1usize..4) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "person"]).status.code(), Some(0));
+        let mut index = 0usize;
+        while index < count {
+            let value = format!("v{index}");
+            let recorded = run(&store, &["node", "record", "person", "--value", &value]);
+            prop_assert_eq!(recorded.status.code(), Some(0));
+            index += 1;
+        }
+        let listed = ok(&store, &["node", "list"]);
+        let state = oracle_state(&store);
+        let nodes = oracle::active_nodes(&state);
+        prop_assert_eq!(nodes.len(), count);
+        for node in &nodes {
+            let id = format!("\"node\":{}", node.node);
+            prop_assert!(listed.contains(&id));
+            prop_assert!(listed.contains(&node.kind));
+            if let Some(value) = &node.value {
+                prop_assert!(listed.contains(value));
+            }
+        }
+    }
+
+    #[test]
+    fn edge_claim_commands_match_oracle(holders in 1usize..3) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "person"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "knows"]).status.code(), Some(0));
+        let left = json_id(&ok(&store, &["node", "record", "person"]));
+        let right = json_id(&ok(&store, &["node", "record", "person"]));
+        let edge = json_id(&ok(
+            &store,
+            &[
+                "edge",
+                "record",
+                &left.to_string(),
+                &right.to_string(),
+                "knows",
+            ],
+        ));
+        let mut index = 0usize;
+        let mut last_claim = 0u64;
+        while index < holders {
+            if last_claim != 0 {
+                let retired = run(&store, &["claim", "retire", &last_claim.to_string()]);
+                prop_assert_eq!(retired.status.code(), Some(0));
+            }
+            let holder = format!("h{index}");
+            last_claim = json_id(&ok(
+                &store,
+                &[
+                    "claim",
+                    "acquire",
+                    &left.to_string(),
+                    &holder,
+                    "--expires-at",
+                    "50",
+                ],
+            ));
+            index += 1;
+        }
+        let edges = ok(&store, &["edge", "list"]);
+        let claims = ok(&store, &["claim", "list"]);
+        let state = oracle_state(&store);
+        let oracle_edges = oracle::active_edges(&state);
+        let oracle_claims = oracle::active_claims(&state, 10);
+        prop_assert_eq!(oracle_edges.len(), 1);
+        prop_assert_eq!(oracle_edges[0].edge, edge);
+        let edge_needle = format!("\"edge\":{edge}");
+        prop_assert!(edges.contains(&edge_needle));
+        prop_assert_eq!(oracle_claims.len(), 1);
+        prop_assert_eq!(oracle_claims[0].claim, last_claim);
+        let claim_needle = format!("\"claim\":{last_claim}");
+        prop_assert!(claims.contains(&claim_needle));
+        let holder = format!("h{}", holders - 1);
+        prop_assert!(claims.contains(&holder));
     }
 }

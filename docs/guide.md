@@ -26,7 +26,7 @@ Other commands do not create the store.
 
 If the store is absent, the exit code is 3.
 
-If the store directory is not readable, the exit code is 6.
+If the store directory is not accessible, the exit code is 6.
 
 The code is `io`.
 
@@ -47,6 +47,14 @@ The code is `io`.
 If `--now` is absent, `FLYGRAPH_NOW` sets the clock.
 
 If both are absent, the program uses the system clock.
+
+`--now` and `FLYGRAPH_NOW` accept a negative integer.
+
+The program keeps that clock value.
+
+`effectiveTime` is the larger of the clock and the last event time.
+
+If `FLYGRAPH_NOW` is not an integer, the exit code is 2.
 
 `--as-of` needs an event id of 1 or more.
 
@@ -217,7 +225,9 @@ A replay halt also writes `expectedSeq` and `reason`.
 
 If the reason is `rejected`, the object also writes `reject`.
 
-A corrupt halt also writes `offset` and `damage`.
+A frame-level corrupt halt also writes `offset` and `damage`.
+
+`corruptHeader`, `badVersion`, and `torn` do not write `offset` or `damage`.
 
 The error object does not contain raw operating-system error text.
 
@@ -230,7 +240,7 @@ The error object does not contain raw operating-system error text.
 | 3 | notFound | The store is absent. A `*Unknown` reject occurs. A live node is absent. |
 | 4 | conflict | `nodeHeld`. `claimExpired`. The store is locked. |
 | 5 | invariant | Other rejects. A replay halt. |
-| 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. A torn tail on a read. A 0-byte or damaged header. The store directory is not readable. The `lock` file is absent on a read. |
+| 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. A torn tail on a read. A 0-byte or damaged header. The store directory is not accessible. The `lock` file is absent on a read. |
 
 The store directory holds a `lock` file.
 

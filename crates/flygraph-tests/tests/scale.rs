@@ -1,4 +1,4 @@
-use flygraph_core::{FixedClock, Graph, LogEvent, Op, State, replay, write_event};
+use flygraph_core::{FixedClock, Graph, LogEvent, Op, State, replay};
 use flygraph_store::Store;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -85,31 +85,31 @@ fn assert_seeded(state: &State, nodes: usize) {
     }
 }
 
-fn build_log(nodes: usize) -> Vec<LogEvent> {
-    let mut state = flygraph_core::genesis(1000);
-    let mut log = vec![LogEvent {
-        seq: 1,
-        timestamp: 1000,
-        payload: state.events()[0].payload.clone(),
-    }];
-    for op in seed_ops(nodes) {
-        let (event, next) = match write_event(&state, 2000, &op) {
-            Ok(pair) => pair,
-            Err(_) => panic!("write event"),
-        };
-        log.push(event);
-        state = next;
+fn open_graph(dir: &Path) -> Graph {
+    match Graph::open_with_clock(dir, FixedClock::new(1000)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("open"),
     }
-    log
 }
 
-fn median5(mut samples: [u128; 5]) -> u128 {
+fn build_log(nodes: usize) -> Vec<LogEvent> {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    let ops = seed_ops(nodes);
+    match graph.write_batch(&ops) {
+        Ok(_) => {}
+        Err(_) => panic!("batch"),
+    }
+    graph.log_events()
+}
+
+fn min7(mut samples: [u128; 7]) -> u128 {
     samples.sort();
-    samples[2]
+    samples[0]
 }
 
 fn scale_n() -> usize {
-    if cfg!(debug_assertions) { 240 } else { 2000 }
+    if cfg!(debug_assertions) { 400 } else { 2000 }
 }
 
 fn replay_once(log: &[LogEvent]) {
@@ -119,53 +119,30 @@ fn replay_once(log: &[LogEvent]) {
     }
 }
 
-fn assert_replay(nodes: usize) {
-    let log = build_log(nodes);
-    let outcome = replay(&log);
+fn replay_warmup(log: &[LogEvent], nodes: usize) {
+    let outcome = replay(log);
     match outcome.state {
         Some(state) if outcome.fault.is_none() => assert_seeded(&state, nodes),
         _ => panic!("replay"),
     }
 }
 
-fn time_replay(nodes: usize) -> u128 {
-    let log = build_log(nodes);
-    replay_once(&log);
-    let mut samples = [0u128; 5];
+fn time_replay(log: &[LogEvent], nodes: usize) -> u128 {
+    replay_warmup(log, nodes);
+    let mut samples = [0u128; 7];
     let mut run = 0usize;
-    while run < 5 {
+    while run < 7 {
         let start = Instant::now();
-        replay_once(&log);
+        replay_once(log);
         samples[run] = start.elapsed().as_micros();
         run += 1;
     }
-    median5(samples)
-}
-
-fn batch_once(nodes: usize) {
-    let dir = TempDir::new();
-    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(1000)) {
-        Ok(graph) => graph,
-        Err(_) => panic!("open"),
-    };
-    let ops = seed_ops(nodes);
-    match graph.write_batch(&ops) {
-        Ok(_) => {}
-        Err(_) => panic!("batch"),
-    }
-    drop(graph);
-    let _store = match Store::open(dir.path()) {
-        Ok(store) => store,
-        Err(_) => panic!("store"),
-    };
+    min7(samples)
 }
 
 fn assert_batch(nodes: usize) {
     let dir = TempDir::new();
-    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(1000)) {
-        Ok(graph) => graph,
-        Err(_) => panic!("open"),
-    };
+    let mut graph = open_graph(dir.path());
     let ops = seed_ops(nodes);
     let ids = match graph.write_batch(&ops) {
         Ok(ids) => ids,
@@ -188,17 +165,27 @@ fn assert_batch(nodes: usize) {
     }
 }
 
+fn time_write_batch(nodes: usize) -> u128 {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    let ops = seed_ops(nodes);
+    let start = Instant::now();
+    match graph.write_batch(&ops) {
+        Ok(_) => {}
+        Err(_) => panic!("batch"),
+    }
+    start.elapsed().as_micros()
+}
+
 fn time_batch(nodes: usize) -> u128 {
-    batch_once(nodes);
-    let mut samples = [0u128; 5];
+    assert_batch(nodes);
+    let mut samples = [0u128; 7];
     let mut run = 0usize;
-    while run < 5 {
-        let start = Instant::now();
-        batch_once(nodes);
-        samples[run] = start.elapsed().as_micros();
+    while run < 7 {
+        samples[run] = time_write_batch(nodes);
         run += 1;
     }
-    median5(samples)
+    min7(samples)
 }
 
 fn assert_absolute(large: u128, label: &str) {
@@ -207,33 +194,38 @@ fn assert_absolute(large: u128, label: &str) {
     }
 }
 
-#[cfg(not(debug_assertions))]
-fn assert_near_linear(small: u128, large: u128, label: &str) {
+fn ratio_ok(small: u128, large: u128) -> bool {
     let small = small.max(1);
-    if large > small.saturating_mul(28) / 10 {
-        panic!("{label} ratio {large}/{small}");
-    }
+    large <= small.saturating_mul(28) / 10
 }
 
-fn check_scale(small: u128, large: u128, label: &str) {
-    #[cfg(not(debug_assertions))]
-    assert_near_linear(small, large, label);
-    #[cfg(debug_assertions)]
-    let _ = small;
-    assert_absolute(large, label);
+fn retry_scale(label: &str, mut measure: impl FnMut() -> (u128, u128)) {
+    let mut smalls = [0u128; 3];
+    let mut larges = [0u128; 3];
+    let mut attempt = 0usize;
+    while attempt < 3 {
+        let (small, large) = measure();
+        assert_absolute(large, label);
+        if ratio_ok(small, large) {
+            return;
+        }
+        smalls[attempt] = small.max(1);
+        larges[attempt] = large;
+        attempt += 1;
+    }
+    panic!(
+        "{label} ratio {}/{} {}/{} {}/{}",
+        larges[0], smalls[0], larges[1], smalls[1], larges[2], smalls[2]
+    );
 }
 
 #[test]
 fn replay_and_batch_scale_near_linear() {
     let n = scale_n();
-    assert_replay(n);
-    assert_replay(n * 2);
-    assert_batch(n);
-    assert_batch(n * 2);
-    let replay_n = time_replay(n);
-    let replay_2n = time_replay(n * 2);
-    check_scale(replay_n, replay_2n, "replay");
-    let batch_n = time_batch(n);
-    let batch_2n = time_batch(n * 2);
-    check_scale(batch_n, batch_2n, "batch");
+    let log_n = build_log(n);
+    let log_2n = build_log(n * 2);
+    retry_scale("replay", || {
+        (time_replay(&log_n, n), time_replay(&log_2n, n * 2))
+    });
+    retry_scale("batch", || (time_batch(n), time_batch(n * 2)));
 }

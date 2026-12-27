@@ -50,6 +50,19 @@ impl Graph {
         Self::finish(store, Box::new(clock), true)
     }
 
+    pub fn try_open_wait(dir: &Path, wait_ms: u64) -> Result<Self, CoreError> {
+        Self::try_open_wait_with_clock(dir, wait_ms, SystemClock)
+    }
+
+    pub fn try_open_wait_with_clock(
+        dir: &Path,
+        wait_ms: u64,
+        clock: impl Clock + 'static,
+    ) -> Result<Self, CoreError> {
+        let store = Store::open_wait(dir, wait_ms).map_err(map_store)?;
+        Self::finish(store, Box::new(clock), true)
+    }
+
     pub fn open_wait_with_clock(
         dir: &Path,
         wait_ms: u64,

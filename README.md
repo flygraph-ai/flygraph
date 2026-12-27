@@ -4,6 +4,8 @@ flygraph is a command-line graph store.
 
 The program writes an append-only event log.
 
+The format version is 2.
+
 The default store directory is `.flygraph` in the current working directory.
 
 Use `--dir` to set a different store directory.
@@ -32,10 +34,10 @@ Add a kind.
 flygraph vocab add person
 ```
 
-Record a node.
+Create a node.
 
 ```
-flygraph node record person --value ada
+flygraph node create --kind person --value ada
 ```
 
 Read the node list.

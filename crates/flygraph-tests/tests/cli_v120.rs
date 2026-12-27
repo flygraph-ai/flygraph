@@ -152,9 +152,15 @@ fn seed_graph(dir: &Path) -> Seed {
     assert_ok(&run(dir, &["vocab", "add", "task"]));
     assert_ok(&run(dir, &["vocab", "add", "note"]));
     assert_ok(&run(dir, &["vocab", "add", "depends_on"]));
-    let task_a = json_id(&run(dir, &["node", "record", "task", "--value", "a"]));
-    let task_b = json_id(&run(dir, &["node", "record", "task", "--value", "b"]));
-    let note = json_id(&run(dir, &["node", "record", "note"]));
+    let task_a = json_id(&run(
+        dir,
+        &["node", "create", "--kind", "task", "--value", "a"],
+    ));
+    let task_b = json_id(&run(
+        dir,
+        &["node", "create", "--kind", "task", "--value", "b"],
+    ));
+    let note = json_id(&run(dir, &["node", "create", "--kind", "note"]));
     assert_ok(&run(
         dir,
         &[
@@ -346,7 +352,7 @@ fn limit_and_tail_window_in_id_order() {
     if has_node(&tail, seed.task_a)
         || has_node(&tail, seed.task_b)
         || !has_node(&tail, seed.note)
-        || !tail_text.contains("\"total\":3")
+        || !tail_text.contains("\"total\":2")
         || !tail_text.contains("\"truncated\":true")
     {
         panic!("tail {tail_text}");
@@ -387,7 +393,7 @@ fn ids_only_json_and_text() {
     );
     assert_eq!(exit_code(&plain), 0);
     let lines = stdout_text(&plain);
-    let expect_text = format!("{}\n{}\n{}\n", seed.task_a, seed.task_b, seed.note);
+    let expect_text = format!("{}\n{}\n", seed.task_a, seed.note);
     if lines != expect_text {
         panic!("ids text {lines}");
     }
@@ -467,7 +473,7 @@ fn ttl_ms_resolves_against_effective_time() {
     let store = temp.store();
     init_store(store.as_path());
     assert_ok(&run(store.as_path(), &["vocab", "add", "task"]));
-    let node = json_id(&run(store.as_path(), &["node", "record", "task"]));
+    let node = json_id(&run(store.as_path(), &["node", "create", "--kind", "task"]));
     assert_ok(&run(
         store.as_path(),
         &["--now", "100", "vocab", "add", "note"],
@@ -515,7 +521,7 @@ fn ttl_ms_usage_and_overflow() {
     let store = temp.store();
     init_store(store.as_path());
     assert_ok(&run(store.as_path(), &["vocab", "add", "task"]));
-    let node = json_id(&run(store.as_path(), &["node", "record", "task"]));
+    let node = json_id(&run(store.as_path(), &["node", "create", "--kind", "task"]));
     let node_s = node.to_string();
     assert_fail(
         &run(

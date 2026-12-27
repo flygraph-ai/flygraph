@@ -72,6 +72,7 @@ flygraph/
     │   ├── src/
     │   │   ├── main.rs
     │   │   ├── args.rs
+    │   │   ├── batch.rs
     │   │   ├── clock.rs
     │   │   ├── emit.rs
     │   │   ├── fail.rs
@@ -99,6 +100,7 @@ flygraph/
             ├── cli_ready.rs
             ├── cli_v110.rs
             ├── cli_v120.rs
+            ├── cli_v200.rs
             ├── ready_filter.rs
             ├── unknown_kinds.rs
             └── tape.rs

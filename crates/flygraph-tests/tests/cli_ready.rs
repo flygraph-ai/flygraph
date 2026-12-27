@@ -146,9 +146,9 @@ fn seed_graph(dir: &Path) -> (u64, u64, u64, u64, u64) {
     let vocab = json_id(&run(dir, &["vocab", "add", "task"]));
     assert_ok(&run(dir, &["vocab", "add", "note"]));
     assert_ok(&run(dir, &["vocab", "add", "depends_on"]));
-    let first = json_id(&run(dir, &["node", "record", "task"]));
-    let second = json_id(&run(dir, &["node", "record", "task"]));
-    let note = json_id(&run(dir, &["node", "record", "note"]));
+    let first = json_id(&run(dir, &["node", "create", "--kind", "task"]));
+    let second = json_id(&run(dir, &["node", "create", "--kind", "task"]));
+    let note = json_id(&run(dir, &["node", "create", "--kind", "note"]));
     let edge = json_id(&run(
         dir,
         &[
@@ -173,7 +173,7 @@ fn bare_ready_matches_unfiltered_and_depends_on_hides_blocked() {
     let (_vocab, first, second, note, _edge) = seed_graph(&store);
     let bare = run(&store, &["node", "ready"]);
     assert_ok(&bare);
-    if !has_node(&bare, first) || !has_node(&bare, second) || !has_node(&bare, note) {
+    if !has_node(&bare, first) || has_node(&bare, second) || !has_node(&bare, note) {
         panic!("bare ready {}", stdout_text(&bare));
     }
     let filtered = run(&store, &["node", "ready", "--depends-on", "depends_on"]);
@@ -218,7 +218,7 @@ fn kind_filters_and_empty_values() {
     }
     let excluded = run(&store, &["node", "ready", "--exclude-kind", "note"]);
     assert_ok(&excluded);
-    if has_node(&excluded, note) || !has_node(&excluded, second) {
+    if has_node(&excluded, note) || has_node(&excluded, second) || !has_node(&excluded, first) {
         panic!("exclude {}", stdout_text(&excluded));
     }
     let listed = run(&store, &["node", "list", "--kind", "note"]);
@@ -290,8 +290,8 @@ fn seed_typed(store: &Path) -> TypedIds {
     init_store(store);
     let vocab = json_id(&run(store, &["vocab", "add", "task"]));
     assert_ok(&run(store, &["vocab", "add", "depends_on"]));
-    let node = json_id(&run(store, &["node", "record", "task"]));
-    let other = json_id(&run(store, &["node", "record", "task"]));
+    let node = json_id(&run(store, &["node", "create", "--kind", "task"]));
+    let other = json_id(&run(store, &["node", "create", "--kind", "task"]));
     let edge = json_id(&run(
         store,
         &[
@@ -364,7 +364,10 @@ fn assert_live_lookups(store: &Path, ids: &TypedIds) {
 
 fn assert_write_mismatches(store: &Path, ids: &TypedIds) {
     assert_actual(
-        &run(store, &["node", "label", &ids.vocab.to_string(), "task"]),
+        &run(
+            store,
+            &["node", "set-kind", &ids.vocab.to_string(), "--kind", "task"],
+        ),
         3,
         "nodeUnknown",
         Some("vocab"),
@@ -506,7 +509,7 @@ fn mutation_event_ids_report_event_actual_type() {
     let ids = seed_typed(&store);
     let node_label = json_id(&run(
         &store,
-        &["node", "label", &ids.node.to_string(), "task"],
+        &["node", "set-kind", &ids.node.to_string(), "--kind", "task"],
     ));
     assert_actual(
         &run(&store, &["node", "get", &node_label.to_string()]),
@@ -534,7 +537,7 @@ fn endpoint_unknown_uses_the_unknown_destination() {
     init_store(&store);
     let vocab = json_id(&run(&store, &["vocab", "add", "task"]));
     assert_ok(&run(&store, &["vocab", "add", "depends_on"]));
-    let src = json_id(&run(&store, &["node", "record", "task"]));
+    let src = json_id(&run(&store, &["node", "create", "--kind", "task"]));
     assert_ok(&run(&store, &["node", "retire", &src.to_string()]));
     assert_actual(
         &run(

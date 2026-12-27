@@ -1,12 +1,18 @@
 # flygraph guide
 
-This guide describes the `flygraph` command.
+This guide describes the `flygraph` command for version 2.0.0.
 
 The program is not interactive.
 
 The program writes JSON on stdout by default.
 
 The program writes a JSON error object on stderr.
+
+The store format version is 2.
+
+A version 1 log is `badVersion`.
+
+The program does not convert a version 1 store.
 
 ## Store directory
 
@@ -36,6 +42,18 @@ Other commands do not create the store.
 
 If the store is absent, the exit code is 3.
 
+If the directory holds `flygraph.db` and does not hold `log`, `status` and other reads return exit code 3.
+
+The error object includes a hint that the directory holds a legacy `flygraph.db` store.
+
+`init` refuses that directory.
+
+The code is `legacyStore`.
+
+The exit code is 2.
+
+The command does not modify or delete `flygraph.db`.
+
 If the store directory is not accessible, the exit code is 6.
 
 The code is `io`.
@@ -49,6 +67,7 @@ The code is `io`.
 | `--format text` or `--format=text` | Write text on stdout. |
 | `--now MS` or `--now=MS` | Set the clock to Unix milliseconds. |
 | `--as-of ID` or `--as-of=ID` | Read the state after event `ID`. |
+| `--wait MS` or `--wait=MS` | Wait up to `MS` milliseconds for the store lock. |
 | `--help` or `-h` | Write help. |
 | `--version` or `-V` | Write the program version. |
 
@@ -58,9 +77,9 @@ If `--dir` or `--format` is repeated, the exit code is 2.
 
 The code is `repeatedFlag`.
 
-`--depends-on`, `--kind`, and `--exclude-kind` can repeat. Help marks those flags with `...`.
+`--depends-on`, `--done-kind`, `--all-of`, `--kind`, and `--exclude-kind` can repeat. Help marks those flags with `...`.
 
-If `--now`, `--as-of`, `--value`, `--expires-at`, `--ttl-ms`, `--limit`, or `--tail` is repeated, the program uses the last value.
+If `--now`, `--as-of`, `--value`, `--value-file`, `--key`, `--expires-at`, `--ttl-ms`, `--limit`, `--tail`, `--wait`, `--after`, `--src`, `--dst`, or `--node` is repeated, the program uses the last value.
 
 `--help`, `-h`, `help`, `--version`, and `-V` return at once.
 
@@ -92,6 +111,20 @@ If the event id is after the last event, the result is the current state.
 
 Write commands refuse `--as-of`.
 
+`--wait MS` is optional.
+
+`MS` is an integer of 0 or more.
+
+Without `--wait`, a write command does not wait for the lock.
+
+Without `--wait`, a read command waits until the exclusive lock is free.
+
+With `--wait`, a write uses `open_wait` and a read uses `open_shared_wait`.
+
+If the wait expires, the exit code is 4.
+
+The code is `locked`.
+
 ## Help
 
 `flygraph help` writes the command list.
@@ -108,17 +141,31 @@ Help writes required flags.
 
 Help marks a repeatable flag with `...`.
 
-`[--depends-on KIND]...`, `[--kind KIND]...`, and `[--exclude-kind KIND]...` can repeat.
-
 `--dir` and `--format` return `repeatedFlag` when they repeat.
 
 Help writes that `status` and `store` are aliases.
 
 Help writes that `--depends-on` follows the edge direction. The `src` node depends on the `dst` node.
 
+Help writes that an empty `--depends-on` uses every active edge kind.
+
+Help writes that a live `dst` with a `--done-kind` does not block.
+
+A value that starts with `--` needs `--value=--TEXT`.
+
+`--value-file PATH` reads the value from a file.
+
+`--value-file -` reads the value from stdin.
+
+`--format text` is not line-parseable when a value contains a newline.
+
+JSON is the parseable form.
+
 `claim acquire` and `claim transfer` need exactly one of `--expires-at MS` or `--ttl-ms MS`.
 
 Help writes the exit-code summary.
+
+Help writes that `unexpectedArg` names a surplus positional argument.
 
 ## Commands
 
@@ -147,7 +194,7 @@ lastId N
 lastTime MS
 now MS
 effectiveTime MS
-formatVersion 1
+formatVersion 2
 ```
 
 `clock` writes the clock, the effective time, and the last event time.
@@ -160,56 +207,104 @@ flygraph vocab retire KIND
 flygraph vocab list
 ```
 
+An empty kind is `emptyKind`.
+
+The exit code is 5.
+
 ### Nodes
 
 ```
-flygraph node record KIND [--value TEXT]
-flygraph node label NODE KIND [--value TEXT]
+flygraph node create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]
+flygraph node set-kind NODE --kind KIND [--value TEXT] [--value-file PATH]
+flygraph node unset-kind NODE --kind KIND
 flygraph node retire NODE
 flygraph node get NODE
-flygraph node list [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]
-flygraph node ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]
-flygraph node unclaimed [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]
+flygraph node get --key KEY
+flygraph node list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict]
+flygraph node ready [--depends-on KIND]... [--done-kind KIND]... [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]
+flygraph node unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]
 flygraph node history NODE
 ```
 
-A new node id is the event id of the record command.
+A new node id is the event id of the create command.
+
+`node create` needs at least one `--kind`.
+
+`--kind KIND=VALUE` sets that kind and value.
+
+`--value TEXT` applies to the first `--kind` that has no `=VALUE`.
+
+Repeat `--kind` to write more than one kind on the new node.
+
+The create and the extra kinds write as one batch.
+
+`--key KEY` sets a caller key.
+
+An empty key is `emptyKey`.
+
+A live key is `keyExists`.
+
+The exit code is 4.
+
+A retired key stays reserved.
+
+Reuse of a retired key is `keyWasRetired`.
+
+The exit code is 5.
 
 `node get` returns a live node.
+
+`node get --key KEY` returns the live node with that key.
 
 A retired node is not found.
 
 `node list` returns live nodes in node-id order.
 
-`--kind KIND` on `node list`, `node ready`, and `node unclaimed` keeps nodes of that kind.
+`--all-of KIND` keeps nodes that have every named kind.
 
-`--exclude-kind KIND` on those commands drops nodes of that kind.
+`--kind KIND` on `node list`, `node ready`, and `node unclaimed` keeps nodes that have that kind.
+
+`--exclude-kind KIND` on those commands drops nodes that have that kind.
 
 `--exclude-kind` wins over `--kind`.
 
-Repeat `--kind` or `--exclude-kind` to name more than one node kind.
+`--value TEXT` on `node list` keeps nodes whose kind value equals that text.
+
+`--value-kind KIND` limits that match to one kind.
+
+Without `--value-kind`, any active kind whose value equals the text matches.
+
+`--key KEY` on `node list` keeps the live node with that key.
+
+Repeat `--kind`, `--all-of`, or `--exclude-kind` to name more than one node kind.
 
 Bare `node list` returns every live node.
 
+A live node may have zero kinds after `unset-kind`.
+
 `node ready` and `node unclaimed` return live nodes that have no active claim.
 
-Bare `node ready` does not inspect edges.
+Bare `node ready` inspects every active edge kind.
 
 `--depends-on KIND` on `node ready` treats an edge of that kind as a blocker.
 
 The `src` node depends on the `dst` node.
 
-A node is blocked when an active edge of a `--depends-on` kind has that node as `src` and an active node as `dst`.
+An active edge `(src, dst, k)` blocks `src` in `node ready` when `--depends-on` is empty or contains `k`, `dst` is live, and `dst` has no active kind in `--done-kind`.
 
 A retired edge does not block.
 
 An edge whose `dst` node is retired does not block.
 
-A self-loop on an active node blocks that node.
+A self-loop on an active node blocks that node unless the node has a `--done-kind`.
 
-Repeat `--depends-on` to use more than one edge kind.
+Repeat `--depends-on` or `--done-kind` to use more than one kind.
 
-An empty `--depends-on`, `--kind`, or `--exclude-kind` value is a usage error.
+`--done-kind` lets a finished node stay live and still unblock dependants.
+
+`node unclaimed` does not inspect edges.
+
+An empty `--depends-on`, `--done-kind`, `--all-of`, `--kind`, or `--exclude-kind` value is a usage error.
 
 The exit code is 2.
 
@@ -219,7 +314,7 @@ A retired kind stays known.
 
 A never-registered kind is unknown.
 
-When a read filter names an unknown kind, `node list`, `node ready`, `node unclaimed`, and `edge list` keep exit code 0.
+When a read filter names an unknown kind, `node list`, `node ready`, `node unclaimed`, `edge list`, and `claim list` keep exit code 0.
 
 The JSON object then appends `"unknownKinds"` with the sorted unique unknown names.
 
@@ -227,7 +322,7 @@ The program omits `unknownKinds` when every filter kind is known.
 
 `--format text` stdout stays unchanged.
 
-`--strict` on those four commands fails when `unknownKinds` is not empty.
+`--strict` on those commands fails when `unknownKinds` is not empty.
 
 The exit code is 3.
 
@@ -253,25 +348,27 @@ The program omits those fields when the result is unbounded.
 
 `--format text` with `--ids-only` writes one node id per line.
 
-`node history` returns the stored rows for one node.
+`node history` returns the stored node rows and node-kind rows for one node.
 
-If the kind is unknown or retired, `node record` returns exit code 5.
+If the kind is unknown or retired, `node create` and `node set-kind` return exit code 5.
 
 The code is `kindInactive`.
 
-`node label` writes a new kind on the node.
+`node set-kind` writes one kind on the node.
 
-The new kind replaces the prior kind.
+`node set-kind` does not remove other kinds.
 
-If `--value` is absent, `node label` sets `value` to `null`.
+`node set-kind NODE --kind KIND=VALUE` sets that kind value.
 
-The log keeps each prior label.
+If `--value`, `--value-file`, and `KIND=VALUE` are absent, `node set-kind` sets that kind value to `null`.
 
-To keep a prior value, pass `--value` again.
+`--value-kind KIND` on `node list` needs `--value TEXT`.
 
-To keep a prior state as a separate node, record a new node and link it with an edge.
+`node unset-kind` removes one kind.
 
-Use `node label` to change an existing node.
+If the node does not have that kind, the code is `nodeKindNotPresent`.
+
+The log keeps each prior kind row.
 
 ### Edges
 
@@ -280,7 +377,7 @@ flygraph edge record SRC DST KIND
 flygraph edge label EDGE KIND
 flygraph edge retire EDGE
 flygraph edge get EDGE
-flygraph edge list [--kind KIND]... [--strict]
+flygraph edge list [--kind KIND]... [--src ID] [--dst ID] [--strict]
 flygraph edge history EDGE
 ```
 
@@ -292,6 +389,10 @@ A new edge id is the event id of the record command.
 
 Repeat `--kind` to keep more than one kind.
 
+`--src ID` keeps edges with that source.
+
+`--dst ID` keeps edges with that destination.
+
 Bare `edge list` returns every live edge with two live endpoints.
 
 An unknown `--kind` on `edge list` follows the same `unknownKinds` and `--strict` rules as `node list`.
@@ -299,6 +400,10 @@ An unknown `--kind` on `edge list` follows the same `unknownKinds` and `--strict
 An empty `--kind` value is a usage error.
 
 The exit code is 2.
+
+A second live edge with the same source, destination, and kind is `edgeExists`.
+
+The exit code is 4.
 
 `edge history` returns the stored rows for one edge.
 
@@ -315,7 +420,7 @@ flygraph claim transfer CLAIM HOLDER --expires-at MS
 flygraph claim transfer CLAIM HOLDER --ttl-ms MS
 flygraph claim retire CLAIM
 flygraph claim get CLAIM
-flygraph claim list
+flygraph claim list [--node ID] [--kind KIND]... [--strict]
 flygraph claim history CLAIM
 ```
 
@@ -334,6 +439,10 @@ If both flags are absent or both flags are present, the exit code is 2.
 `claim retire` uses the claim id.
 
 `claim list` returns leases that are not retired and that satisfy `effectiveTime < expiresAt`.
+
+`--node ID` keeps leases on that node.
+
+`--kind KIND` keeps leases whose live node has that kind.
 
 `claim get` returns the stored claim row.
 
@@ -360,10 +469,51 @@ An active lease stays in `claim list` until expiry or claim retirement.
 ### Events
 
 ```
-flygraph event list
+flygraph event list [--after ID] [--limit N]
 ```
 
-`event list` writes each event id and event time.
+`event list` writes each event id, event time, payload hex, and decoded op fields.
+
+`--after ID` keeps events with id greater than `ID`.
+
+`--limit N` keeps the first `N` events after that filter.
+
+### Batch
+
+```
+flygraph batch
+```
+
+`batch` reads stdin.
+
+The input is a JSON array of op objects, or one JSON object per line.
+
+Each object needs `"op"` and the fields of that op.
+
+`batch` rejects an unknown field.
+
+`batch` ignores `id`, `time`, and `payload`.
+
+`batch` writes one frame.
+
+If any op is rejected, the store stays unchanged.
+
+The success object writes `"ids"`.
+
+An empty batch is a usage error.
+
+### Entity and unknown kinds
+
+```
+flygraph entity ID
+flygraph unknown-kinds [--kind KIND]... [--strict]
+```
+
+`entity` writes the entity type of `ID`.
+
+The type is `genesis`, `vocab`, `retiredVocab`, `node`, `retiredNode`, `edge`, `retiredEdge`, `claim`, `retiredClaim`, `event`, or `unknown`.
+
+`unknown-kinds` writes names that the vocabulary never registered.
 
 ## Observer time
 
@@ -386,7 +536,7 @@ A write command writes:
 `init`, `status`, and `store` write:
 
 ```
-{"ok":true,"dir":"...","lastId":1,"lastTime":10,"now":10,"effectiveTime":10,"formatVersion":1}
+{"ok":true,"dir":"...","lastId":1,"lastTime":10,"now":10,"effectiveTime":10,"formatVersion":2}
 ```
 
 `clock` writes:
@@ -399,7 +549,11 @@ A write command writes:
 
 `node list`, `node ready`, and `node unclaimed` write `nodes`.
 
-Each node has `node`, `kind`, and `value`.
+Each node has `node`, `key`, and `kinds`.
+
+`key` is a string or `null`.
+
+Each kinds item has `kind` and `value`.
 
 `value` is a string or `null`.
 
@@ -419,7 +573,11 @@ Each claim has `eventId`, `claim`, `node`, `holder`, `status`, and `expiresAt`.
 
 `event list` writes `events`.
 
-Each event has `id` and `time`.
+Each event has `id`, `time`, `payload`, and decoded op fields.
+
+`batch` writes `ids`.
+
+`entity` writes `id` and `type`.
 
 ## JSON error objects
 
@@ -449,15 +607,21 @@ If an id lookup or write fails for an id, and that id is minted, the object also
 
 The canonical `vocab add` event id is `vocab` or `retiredVocab`.
 
-A `node label`, `edge label`, `vocab retire`, or other retire event id is `event`.
+A `node set-kind`, `node unset-kind`, `edge label`, `vocab retire`, or other mutation event id is `event`.
 
-If a usage error is `unknownFlag` or `missingFlag`, the object also writes `validFlags`.
+If a usage error is `unknownFlag`, `unexpectedFlag`, or `missingFlag`, the object also writes `validFlags`.
 
 If a usage error is `unknownCommand`, the object also writes `hint`.
 
+If a store error is `badVersion` or a missing store beside `flygraph.db`, the object also writes `hint`.
+
 If the id was never minted, the object omits `actualType`.
 
-Exit codes and error codes stay the same.
+A surplus positional argument is `unexpectedArg`.
+
+A missing positional argument stays `missingArg`.
+
+Exit codes stay the same.
 
 A replay halt also writes `expectedSeq` and `reason`.
 
@@ -469,15 +633,17 @@ A frame-level corrupt halt also writes `offset` and `damage`.
 
 The error object does not contain raw operating-system error text.
 
+v2 reject codes include `emptyKind`, `emptyKey`, `keyWasRetired`, `keyExists`, `nodeKindNotPresent`, and `edgeExists`.
+
 ## Exit codes
 
 | Code | Category | Examples |
 |---|---|---|
 | 0 | ok | The command succeeds. |
-| 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. `--dir` is empty. |
+| 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. `--dir` is empty. A surplus positional argument. A legacy `flygraph.db` on `init`. |
 | 3 | notFound | The store is absent. A `*Unknown` reject occurs. A live node is absent. `--strict` finds an unknown filter kind. |
-| 4 | conflict | `nodeHeld`. `claimExpired`. The store is locked. |
-| 5 | invariant | Other rejects. A replay halt. |
+| 4 | conflict | `nodeHeld`. `claimExpired`. `keyExists`. `edgeExists`. The store is locked. |
+| 5 | invariant | Other rejects, including `emptyKind`, `emptyKey`, `keyWasRetired`, and `nodeKindNotPresent`. A replay halt. |
 | 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. A torn tail on a read. A 0-byte or damaged header. The store directory is not accessible. The `lock` file is absent on a read. |
 
 The store directory holds a `lock` file.
@@ -492,17 +658,15 @@ The read command does not create the `lock` file.
 
 A write command, including `init`, creates the `lock` file when the file is absent.
 
-Write commands use a non-blocking exclusive lock.
+Write commands use a non-blocking exclusive lock unless `--wait MS` is present.
 
 If another process holds the exclusive lock, a write command returns exit code 4.
 
 The code is `locked`.
 
-The write command does not wait.
-
 Read commands use a shared lock.
 
-If another process holds the exclusive lock, a read command waits until that process releases the lock.
+If another process holds the exclusive lock, a read command waits until that process releases the lock, or until `--wait MS` expires.
 
 ## Crash recovery
 
@@ -546,19 +710,43 @@ The 0-byte file stays unchanged.
 
 If the header bytes are damaged, the result is the same.
 
+## Version 1 and 0.x stores
+
+Version 2 does not read a version 1 log.
+
+The code is `badVersion`.
+
+The exit code is 6.
+
+The error object includes a hint.
+
+A 0.x store uses `flygraph.db`.
+
+Version 2 does not read `flygraph.db`.
+
+`--version` writes JSON.
+
+Export a version 1 store with the version 1 program, then write the data into a new version 2 store.
+
+`event list` on version 2 writes the full op payload.
+
+`batch` can import those ops.
+
 ## Agent pattern
 
 1. Run `flygraph init`.
 2. Add each kind with `vocab add`.
-3. Record nodes with `node record`.
+3. Create nodes with `node create`. Pass `--key` when a stable caller key is needed. Repeat `--kind` for more than one kind.
 4. Record relations with `edge record`.
-5. Read work with `node ready`. Use `--depends-on` when an edge kind marks a blocker. Use `--strict` to fail on an unknown filter kind.
+5. Read work with `node ready`. Empty `--depends-on` uses every edge kind. Pass `--done-kind` when a live finished node must unblock dependants. Use `--strict` to fail on an unknown filter kind.
 6. Acquire a claim with `claim acquire`. Pass `--expires-at` or `--ttl-ms`.
-7. Change node metadata with `node label`. Pass `--value` to keep a value.
+7. Change one node kind with `node set-kind`. Remove one kind with `node unset-kind`.
 8. Read the claim id with `claim list`.
 9. Retire the claim with `claim retire`.
 10. Retire the node with `node retire` if the node must leave the live set.
 11. Use `--as-of` to read a prior event.
+12. Use `--wait MS` when another writer may hold the lock.
+13. Use `batch` or `--value-file` for large writes.
 
 Use `--now` in tests.
 

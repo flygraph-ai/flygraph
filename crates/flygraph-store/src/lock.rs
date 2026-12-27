@@ -48,22 +48,35 @@ pub(crate) fn lock_shared_wait(file: &File, wait_ms: u64) -> Result<(), StoreErr
 }
 
 fn wait_lock(file: &File, wait_ms: u64, shared: bool) -> Result<(), StoreError> {
-    let deadline = Instant::now()
-        .checked_add(Duration::from_millis(wait_ms))
-        .unwrap_or_else(Instant::now);
+    let deadline = Instant::now().checked_add(Duration::from_millis(wait_ms));
     let mut delay = 1u64;
     loop {
         match try_once(file, shared) {
             Ok(()) => return Ok(()),
             Err(StoreError::Locked) => {
-                if Instant::now() >= deadline {
+                if deadline_passed(deadline) {
                     return Err(StoreError::Locked);
                 }
-                thread::sleep(Duration::from_millis(delay));
+                thread::sleep(capped_sleep(delay, deadline));
                 delay = delay.saturating_mul(2).min(50);
             }
             Err(error) => return Err(error),
         }
+    }
+}
+
+fn deadline_passed(deadline: Option<Instant>) -> bool {
+    match deadline {
+        Some(limit) => Instant::now() >= limit,
+        None => false,
+    }
+}
+
+fn capped_sleep(delay: u64, deadline: Option<Instant>) -> Duration {
+    let wanted = Duration::from_millis(delay);
+    match deadline {
+        Some(limit) => wanted.min(limit.saturating_duration_since(Instant::now())),
+        None => wanted,
     }
 }
 

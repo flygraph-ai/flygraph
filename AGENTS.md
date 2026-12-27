@@ -13,8 +13,8 @@ Keep production source in a four-crate workspace DAG. Keep a flat layout inside 
 | Crate | Responsibility |
 |---|---|
 | `flygraph-spec` | Pure `std`, zero I/O. Owns `Op`, `Reject`, ids, tags, and the `R3` codec |
-| `flygraph-store` | Pure framed, locked, crash-safe byte log. `FORMAT_VERSION = 1`. On `open`, truncate a torn trailing EOF frame |
-| `flygraph-core` | `R1`/`R2` admission, strict replay that halts with `(expected_seq, reason)`, 11 ops, and deterministic observers such as `as_of` by `EventId` and `kinds_of`. Re-exports `flygraph-spec` types |
+| `flygraph-store` | Pure framed, locked, crash-safe byte log. `FORMAT_VERSION = 2`. On `open`, truncate a torn trailing EOF frame |
+| `flygraph-core` | `R1`/`R2` admission, strict replay that halts with `(expected_seq, reason)`, 12 ops, and deterministic observers such as `as_of` by `EventId` and `kinds_of`. Re-exports `flygraph-spec` types |
 | `flygraph-cli` | Depends ONLY on `flygraph-core`. `[[bin]] name = "flygraph"`. Non-interactive. JSON stdout by default. Structured JSON stderr and fixed exit codes. Unix ms timestamps, with a test override in `clock.rs` |
 
 `crates/flygraph-tests` is a dedicated test-only workspace member. Production crates MUST NEVER depend on it. It holds the Rust oracle, `codec_golden.rs`, and `tape.rs`.

@@ -117,6 +117,13 @@ impl Fail {
         self.message = format!("{} actualType {actual}", self.message);
     }
 
+    pub fn set_hint(&mut self, hint: &str) {
+        self.hint = Some(String::from(hint));
+        if !self.message.contains(hint) {
+            self.message = format!("{} {hint}", self.message);
+        }
+    }
+
     pub fn json(&self) -> String {
         let mut fields = vec![
             ("ok", String::from("false")),

@@ -95,9 +95,13 @@ fn require_store(dir: &Path) -> CliResult<()> {
     match fs::metadata(dir.join("log")) {
         Ok(meta) if meta.is_file() => Ok(()),
         Ok(_) => Err(Fail::missing_store()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Err(Fail::missing_store()),
+        Err(error) if missing_log(&error) => Err(Fail::missing_store()),
         Err(_) => Err(Fail::from_core(CoreError::Io { op: "open log" })),
     }
+}
+
+fn missing_log(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 fn run_init(invocation: &Invocation, clock: CliClock) -> CliResult<()> {

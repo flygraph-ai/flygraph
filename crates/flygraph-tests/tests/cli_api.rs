@@ -11,7 +11,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -54,6 +57,11 @@ fn bin_name() -> &'static str {
 }
 
 fn flygraph_bin() -> PathBuf {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(resolve_bin).clone()
+}
+
+fn resolve_bin() -> PathBuf {
     let candidate = locate_bin();
     if candidate.is_file() {
         return candidate;
@@ -954,4 +962,327 @@ fn missing_lock_is_recreated_on_init() {
     if !lock.is_file() {
         panic!("init missing lock");
     }
+}
+
+fn run_without_now(dir: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(flygraph_bin());
+    command.arg("--dir").arg(dir);
+    command.args(args);
+    command.env_remove("FLYGRAPH_NOW");
+    match command.output() {
+        Ok(output) => output,
+        Err(_) => panic!("spawn {}", flygraph_bin().display()),
+    }
+}
+
+fn assert_keys(text: &str, keys: &[&str]) {
+    for key in keys {
+        let needle = format!("\"{key}\":");
+        if !text.contains(&needle) {
+            panic!("missing {key} {text}");
+        }
+    }
+}
+
+fn assert_no_offset_damage(output: &Output) {
+    let text = stderr_text(output);
+    if text.contains("\"offset\":") || text.contains("\"damage\":") {
+        panic!("offset damage {text}");
+    }
+}
+
+fn unix_now_ms() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => match i64::try_from(duration.as_millis()) {
+            Ok(value) => value,
+            Err(_) => panic!("now overflow"),
+        },
+        Err(_) => panic!("clock"),
+    }
+}
+
+#[test]
+fn short_help_flag_succeeds() {
+    let temp = TempDir::new();
+    let help = run(temp.store().as_path(), &["-h"]);
+    assert_ok(&help);
+    if !stdout_text(&help).contains("claim acquire") {
+        panic!("help");
+    }
+}
+
+#[test]
+fn help_rejects_as_of_zero() {
+    let temp = TempDir::new();
+    let output = run(temp.store().as_path(), &["--as-of", "0", "--help"]);
+    assert_fail(&output, 2, "invalidInput", "asOf");
+}
+
+#[test]
+fn repeated_dir_is_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let path = match store.to_str() {
+        Some(text) => text.to_string(),
+        None => panic!("utf8 dir"),
+    };
+    let output = run(&store, &["--dir", &path, "status"]);
+    assert_fail(&output, 2, "invalidInput", "repeatedFlag");
+}
+
+#[test]
+fn repeated_format_is_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let output = run(&store, &["--format", "json", "--format", "text", "status"]);
+    assert_fail(&output, 2, "invalidInput", "repeatedFlag");
+}
+
+#[test]
+fn json_escaping_covers_special_characters() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let kind = "k\"\\\n\t";
+    assert_ok(&run(&store, &["vocab", "add", kind]));
+    let value = "q\"w\\e\n\t\u{0001}";
+    assert_ok(&run(&store, &["node", "record", kind, "--value", value]));
+    let listed = run(&store, &["vocab", "list"]);
+    assert_ok(&listed);
+    let kinds = stdout_text(&listed);
+    if !kinds.contains("k\\\"\\\\\\n\\t") {
+        panic!("kind escape {kinds}");
+    }
+    let nodes = run(&store, &["node", "list"]);
+    assert_ok(&nodes);
+    let text = stdout_text(&nodes);
+    if !text.contains("q\\\"w\\\\e\\n\\t\\u0001") {
+        panic!("value escape {text}");
+    }
+    assert_keys(&text, &["ok", "nodes", "node", "kind", "value"]);
+}
+
+#[test]
+fn text_format_covers_help_and_lists() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    assert_ok(&run(&store, &["vocab", "add", "person"]));
+    let node = json_id(&run(&store, &["node", "record", "person", "--value", "a"]));
+    let help = run(&store, &["--format", "text", "-h"]);
+    assert_eq!(exit_code(&help), 0);
+    if stdout_text(&help).starts_with('{') {
+        panic!("help text");
+    }
+    let vocab = run(&store, &["--format", "text", "vocab", "list"]);
+    assert_eq!(exit_code(&vocab), 0);
+    if stdout_text(&vocab).trim() != "person" {
+        panic!("vocab text {}", stdout_text(&vocab));
+    }
+    let nodes = run(&store, &["--format", "text", "node", "list"]);
+    assert_eq!(exit_code(&nodes), 0);
+    if !stdout_text(&nodes).contains(&format!("{node} person a")) {
+        panic!("node text {}", stdout_text(&nodes));
+    }
+    let clock = run(&store, &["--format", "text", "clock"]);
+    assert_eq!(exit_code(&clock), 0);
+    if !stdout_text(&clock).contains("now 10") {
+        panic!("clock text {}", stdout_text(&clock));
+    }
+}
+
+#[test]
+fn invalid_flygraph_now_is_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let output = run_env(&store, &["status"], Some("abc"));
+    assert_fail(&output, 2, "invalidInput", "now");
+}
+
+#[test]
+fn missing_flygraph_now_uses_system_clock() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let before = unix_now_ms();
+    let init = run_without_now(&store, &["init"]);
+    assert_ok(&init);
+    let clock = run_without_now(&store, &["clock"]);
+    assert_ok(&clock);
+    let after = unix_now_ms();
+    let text = stdout_text(&clock);
+    let now = json_i64_field(&text, "now");
+    if now < before.saturating_sub(5_000) || now > after.saturating_add(5_000) {
+        panic!("system clock {now} {before} {after}");
+    }
+}
+
+fn json_i64_field(text: &str, key: &str) -> i64 {
+    let needle = format!("\"{key}\":");
+    let start = match text.find(&needle) {
+        Some(index) => index + needle.len(),
+        None => panic!("field {key} {text}"),
+    };
+    let rest = &text[start..];
+    let end = rest
+        .find(|ch: char| ch != '-' && !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    match rest[..end].parse::<i64>() {
+        Ok(value) => value,
+        Err(_) => panic!("parse {key} {text}"),
+    }
+}
+
+#[test]
+fn negative_now_is_accepted_and_clamped() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let status = run(&store, &["--now", "-5", "status"]);
+    assert_ok(&status);
+    let text = stdout_text(&status);
+    if !text.contains("\"now\":-5") {
+        panic!("now {text}");
+    }
+    if !text.contains("\"effectiveTime\":10") {
+        panic!("effective {text}");
+    }
+    let env = run_env(&store, &["clock"], Some("-5"));
+    assert_ok(&env);
+    if !stdout_text(&env).contains("\"now\":-5") {
+        panic!("env now {}", stdout_text(&env));
+    }
+}
+
+#[test]
+fn unexpected_value_and_expires_flags_are_usage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    assert_fail(
+        &run(&store, &["--value", "x", "vocab", "add", "person"]),
+        2,
+        "invalidInput",
+        "unexpectedFlag",
+    );
+    assert_fail(
+        &run(&store, &["--expires-at", "9", "vocab", "list"]),
+        2,
+        "invalidInput",
+        "unexpectedFlag",
+    );
+}
+
+#[test]
+fn json_shape_status_and_missing_store() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let status = run(&store, &["status"]);
+    assert_ok(&status);
+    assert_keys(
+        &stdout_text(&status),
+        &[
+            "ok",
+            "dir",
+            "lastId",
+            "lastTime",
+            "now",
+            "effectiveTime",
+            "formatVersion",
+        ],
+    );
+    let missing = run(temp.path().join("absent").as_path(), &["status"]);
+    assert_fail(&missing, 3, "notFound", "notFound");
+    assert_keys(
+        &stderr_text(&missing),
+        &["ok", "category", "code", "exit", "message", "kind", "id"],
+    );
+}
+
+#[test]
+fn regular_file_dir_is_not_found_on_read() {
+    let temp = TempDir::new();
+    let file = temp.path().join("not-a-dir");
+    if fs::write(&file, b"x").is_err() {
+        panic!("write file");
+    }
+    let output = run(&file, &["status"]);
+    assert_fail(&output, 3, "notFound", "notFound");
+}
+
+#[test]
+fn directory_log_is_not_found_on_read() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    if fs::remove_file(log_path(&store)).is_err() {
+        panic!("remove log");
+    }
+    if fs::create_dir(store.join("log")).is_err() {
+        panic!("log dir");
+    }
+    let output = run(&store, &["status"]);
+    assert_fail(&output, 3, "notFound", "notFound");
+}
+
+#[test]
+fn concurrent_shared_readers_succeed() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let mut handles = Vec::new();
+    let mut index = 0;
+    while index < 8 {
+        let dir = store.clone();
+        handles.push(thread::spawn(move || run(&dir, &["status"])));
+        index += 1;
+    }
+    for handle in handles {
+        let output = match handle.join() {
+            Ok(output) => output,
+            Err(_) => panic!("join"),
+        };
+        assert_ok(&output);
+    }
+}
+
+#[test]
+fn header_version_and_torn_omit_offset_and_damage() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    if fs::write(log_path(&store), []).is_err() {
+        panic!("truncate");
+    }
+    let header = run(&store, &["status"]);
+    assert_fail(&header, 6, "storage", "corruptHeader");
+    assert_no_offset_damage(&header);
+    init_store_bytes(&store);
+    let bytes = encode_header_version(2, log_header());
+    if fs::write(log_path(&store), bytes).is_err() {
+        panic!("header");
+    }
+    let version = run(&store, &["status"]);
+    assert_fail(&version, 6, "storage", "badVersion");
+    assert_no_offset_damage(&version);
+    init_store_bytes(&store);
+    let extra = framed(&[LogEvent {
+        seq: 2,
+        timestamp: 11,
+        payload: encoded(&Record::Op(Op::AddKind {
+            kind: "k".to_string(),
+        })),
+    }]);
+    append_bytes(&store, &extra[..3]);
+    let torn = run(&store, &["status"]);
+    assert_fail(&torn, 6, "storage", "torn");
+    assert_no_offset_damage(&torn);
+}
+
+fn init_store_bytes(dir: &Path) {
+    let _ = fs::remove_dir_all(dir);
+    init_store(dir);
 }

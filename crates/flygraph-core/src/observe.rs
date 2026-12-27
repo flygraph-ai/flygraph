@@ -518,6 +518,43 @@ pub fn claim_of(state: &State, claim: ClaimId) -> Option<&ClaimRow> {
     claim_slot(state, claim).map(|slot| &slot.last)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservedClaimStatus {
+    Leased,
+    Expired,
+    Retired,
+}
+
+impl ObservedClaimStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Leased => "leased",
+            Self::Expired => "expired",
+            Self::Retired => "retired",
+        }
+    }
+}
+
+pub fn observed_claim_status(row: &ClaimRow, ts: i64) -> ObservedClaimStatus {
+    match row.status {
+        crate::state::ClaimStatus::Retired => ObservedClaimStatus::Retired,
+        crate::state::ClaimStatus::Leased if ts < row.expires_at => ObservedClaimStatus::Leased,
+        crate::state::ClaimStatus::Leased => ObservedClaimStatus::Expired,
+    }
+}
+
+pub fn observation_time(state: &State, now: i64, historical: bool) -> i64 {
+    if historical {
+        state.last_time()
+    } else {
+        crate::replay::effective_time(state, now)
+    }
+}
+
+pub fn node_key(state: &State, node: NodeId) -> Option<String> {
+    node_slot(state, node).and_then(|slot| slot.key.clone())
+}
+
 pub fn node_kind_rows(state: &State, node: NodeId) -> Vec<&NodeKindRow> {
     state
         .node_kinds

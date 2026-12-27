@@ -11,9 +11,9 @@ use crate::emit::{self, ListMeta};
 use crate::fail::{CliResult, Fail, io_fail};
 use flygraph_core::{
     ClaimId, CoreError, EdgeId, EdgeView, EntityType, EventId, Graph, KeyLookup, LogEvent, NodeId,
-    NodeRef, NodeView, State, WriteOp, claims_filtered, edges_filtered, effective_time,
-    entity_type, export_v1_store, key_lookup, kinds_of, node_view, nodes_filtered, ready_filtered,
-    unclaimed_filtered, unknown_kinds,
+    NodeRef, NodeView, State, WriteOp, claims_filtered, edges_filtered, entity_type,
+    export_v1_store, key_lookup, kinds_of, node_view, nodes_filtered, observation_time,
+    ready_filtered, unclaimed_filtered, unknown_kinds,
 };
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
@@ -234,19 +234,20 @@ fn check_window_flags(invocation: &Invocation, command: &Command) -> CliResult<(
 }
 
 fn require_store(dir: &Path) -> CliResult<()> {
+    if dir.join(LEGACY_DB).is_file() {
+        return Err(legacy_fail());
+    }
     match fs::metadata(dir.join("log")) {
         Ok(meta) if meta.is_file() => Ok(()),
-        Ok(_) => Err(missing_store(dir)),
-        Err(error) if missing_log(&error) => Err(missing_store(dir)),
+        Ok(_) => Err(Fail::missing_store()),
+        Err(error) if missing_log(&error) => Err(Fail::missing_store()),
         Err(_) => Err(Fail::from_core(CoreError::Io { op: "open log" })),
     }
 }
 
-fn missing_store(dir: &Path) -> Box<Fail> {
-    let mut fail = Fail::missing_store();
-    if dir.join(LEGACY_DB).is_file() {
-        fail.set_hint(HINT_LEGACY);
-    }
+fn legacy_fail() -> Box<Fail> {
+    let mut fail = Fail::usage("legacyStore", LEGACY_DB);
+    fail.set_hint(HINT_LEGACY);
     fail
 }
 
@@ -255,10 +256,8 @@ fn missing_log(error: &io::Error) -> bool {
 }
 
 fn run_init(invocation: &Invocation, clock: CliClock) -> CliResult<()> {
-    if invocation.dir.join(LEGACY_DB).is_file() && !invocation.dir.join("log").is_file() {
-        let mut fail = Fail::usage("legacyStore", LEGACY_DB);
-        fail.set_hint(HINT_LEGACY);
-        return Err(fail);
+    if invocation.dir.join(LEGACY_DB).is_file() {
+        return Err(legacy_fail());
     }
     let graph = open_write(invocation, clock)?;
     write_status(invocation, &graph)
@@ -280,12 +279,12 @@ fn open_read(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
     opened.map_err(|error| open_fail(&invocation.dir, error))
 }
 
-fn open_fail(dir: &Path, error: CoreError) -> Box<Fail> {
+fn open_fail(_dir: &Path, error: CoreError) -> Box<Fail> {
     let mut fail = Fail::from_core(error);
     if fail.code == "badVersion" {
         fail.set_hint(HINT_V1);
     }
-    if fail.code == "notFound" && dir.join(LEGACY_DB).is_file() {
+    if fail.code == "legacyStore" {
         fail.set_hint(HINT_LEGACY);
     }
     fail
@@ -350,12 +349,12 @@ fn export_dir(invocation: &Invocation, dir: Option<&Path>) -> CliResult<std::pat
     }
 }
 
-fn export_fail(dir: &Path, error: CoreError) -> Box<Fail> {
+fn export_fail(_dir: &Path, error: CoreError) -> Box<Fail> {
     let mut fail = Fail::from_core(error);
     if fail.code == "badVersion" {
         fail.set_hint("export-v1 needs a version 1 log");
     }
-    if fail.code == "notFound" && dir.join(LEGACY_DB).is_file() {
+    if fail.code == "legacyStore" {
         fail.set_hint(HINT_LEGACY);
     }
     fail
@@ -768,8 +767,8 @@ fn view_state(graph: &Graph, as_of_id: Option<u64>) -> CliResult<State> {
     }
 }
 
-fn view_ts(state: &State, graph: &Graph) -> i64 {
-    effective_time(state, graph.now_ms())
+fn view_ts(invocation: &Invocation, state: &State, graph: &Graph) -> i64 {
+    observation_time(state, graph.now_ms(), invocation.as_of.is_some())
 }
 
 fn write_status(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
@@ -780,22 +779,30 @@ fn write_status(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
         state.last_id(),
         state.last_time(),
         graph.now_ms(),
-        view_ts(&state, graph),
+        view_ts(invocation, &state, graph),
     );
     let text = emit::text_status(
         dir.as_ref(),
         state.last_id(),
         state.last_time(),
         graph.now_ms(),
-        view_ts(&state, graph),
+        view_ts(invocation, &state, graph),
     );
     write_ok(invocation.format, &json, &text)
 }
 
 fn write_clock(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
-    let json = emit::clock_json(graph.now_ms(), view_ts(&state, graph), state.last_time());
-    let text = emit::text_clock(graph.now_ms(), view_ts(&state, graph), state.last_time());
+    let json = emit::clock_json(
+        graph.now_ms(),
+        view_ts(invocation, &state, graph),
+        state.last_time(),
+    );
+    let text = emit::text_clock(
+        graph.now_ms(),
+        view_ts(invocation, &state, graph),
+        state.last_time(),
+    );
     write_ok(invocation.format, &json, &text)
 }
 
@@ -940,7 +947,12 @@ fn read_unclaimed(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let unknown = read_unknown(invocation, &state)?;
     let (all_of, any_of, none_of) = list_filter_kinds(invocation);
-    let mut nodes = unclaimed_filtered(&state, view_ts(&state, graph), &any_of, &none_of);
+    let mut nodes = unclaimed_filtered(
+        &state,
+        view_ts(invocation, &state, graph),
+        &any_of,
+        &none_of,
+    );
     if !all_of.is_empty() {
         nodes.retain(|view| {
             all_of
@@ -958,7 +970,7 @@ fn read_ready(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let (all_of, any_of, none_of) = list_filter_kinds(invocation);
     let nodes = ready_filtered(
         &state,
-        view_ts(&state, graph),
+        view_ts(invocation, &state, graph),
         &kind_refs(&invocation.depends_on),
         &kind_refs(&invocation.done_kinds),
         &all_of,
@@ -1088,6 +1100,7 @@ fn collect_edges(invocation: &Invocation, state: &State) -> CliResult<Vec<EdgeVi
 
 fn write_edges(
     invocation: &Invocation,
+    state: &State,
     edges: &[EdgeView],
     unknown: &[String],
     total: Option<u64>,
@@ -1109,8 +1122,8 @@ fn write_edges(
     }
     write_ok(
         invocation.format,
-        &emit::edges_json(edges, meta),
-        &emit::text_edges(edges),
+        &emit::edges_json(state, edges, meta),
+        &emit::text_edges(state, edges),
     )?;
     warn_unknown(invocation, unknown)
 }
@@ -1120,7 +1133,7 @@ fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let unknown = read_unknown(invocation, &state)?;
     let edges = collect_edges(invocation, &state)?;
     let (edges, total, truncated) = window_items(edges, invocation.limit, invocation.tail);
-    write_edges(invocation, &edges, &unknown, total, truncated)
+    write_edges(invocation, &state, &edges, &unknown, total, truncated)
 }
 
 fn read_edge_history(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()> {
@@ -1146,8 +1159,8 @@ fn read_edge(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()>
     match flygraph_core::edge_view(&state, EdgeId::new(edge)) {
         Some(view) => write_ok(
             invocation.format,
-            &emit::edge_get_json(&view),
-            &emit::text_edge(&view),
+            &emit::edge_get_json(&state, &view),
+            &emit::text_edge(&state, &view),
         ),
         None => Err(read_fail(&state, "edge", edge)),
     }
@@ -1157,7 +1170,7 @@ fn read_claims(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let unknown = read_unknown(invocation, &state)?;
     let node = claim_list_node(&state, invocation.node, invocation.node_key.as_deref())?;
-    let mut claims = claims_filtered(&state, view_ts(&state, graph), node);
+    let mut claims = claims_filtered(&state, view_ts(invocation, &state, graph), node);
     if !invocation.kinds.is_empty() {
         claims.retain(|row| claim_has_kind(&state, row.node, &invocation.kinds));
     }
@@ -1183,8 +1196,8 @@ fn read_claim(invocation: &Invocation, graph: &Graph, claim: u64) -> CliResult<(
     match flygraph_core::claim_of(&state, ClaimId::new(claim)) {
         Some(row) => write_ok(
             invocation.format,
-            &emit::claim_get_json(row),
-            &emit::text_claim(row),
+            &emit::claim_get_json(row, view_ts(invocation, &state, graph)),
+            &emit::text_claim(row, view_ts(invocation, &state, graph)),
         ),
         None => Err(read_fail(&state, "claim", claim)),
     }

@@ -488,7 +488,7 @@ fn value_file_keeps_trailing_newline_and_legacy_hint_is_actionable() {
         panic!("legacy db");
     }
     let status = run(&legacy, &["status"]);
-    assert_fail(&status, 3, "notFound");
+    assert_fail(&status, 2, "legacyStore");
     let hint = stderr_text(&status);
     if !hint.contains("docs/guide.md") || !hint.contains("0.2.0") {
         panic!("legacy hint {hint}");

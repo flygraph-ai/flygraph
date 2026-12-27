@@ -1,6 +1,6 @@
 use crate::error::StoreError;
 use crate::lock;
-use crate::{LOCK_NAME, LOG_NAME};
+use crate::{LEGACY_DB_NAME, LOCK_NAME, LOG_NAME};
 use flygraph_spec::{
     Damage, FrameRead, HEADER_LEN, Header, HeaderError, LogEvent, decode_header, encode_frame,
     encode_header, log_header, read_frame,
@@ -41,6 +41,7 @@ enum Scan {
 impl Store {
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         require_dir(dir)?;
+        refuse_legacy(dir)?;
         prepare_dir(dir)?;
         let lock = lock::open_lock_file(&dir.join(LOCK_NAME))?;
         lock::lock_exclusive(&lock)?;
@@ -49,6 +50,7 @@ impl Store {
 
     pub fn try_open(dir: &Path) -> Result<Self, StoreError> {
         require_dir(dir)?;
+        refuse_legacy(dir)?;
         prepare_dir(dir)?;
         let lock = lock::open_lock_file(&dir.join(LOCK_NAME))?;
         lock::try_lock_exclusive(&lock)?;
@@ -57,6 +59,7 @@ impl Store {
 
     pub fn open_wait(dir: &Path, wait_ms: u64) -> Result<Self, StoreError> {
         require_dir(dir)?;
+        refuse_legacy(dir)?;
         prepare_dir(dir)?;
         let lock = lock::open_lock_file(&dir.join(LOCK_NAME))?;
         lock::lock_exclusive_wait(&lock, wait_ms)?;
@@ -65,6 +68,7 @@ impl Store {
 
     pub fn open_shared(dir: &Path) -> Result<Self, StoreError> {
         require_dir(dir)?;
+        refuse_legacy(dir)?;
         let lock = lock::open_lock_existing(&dir.join(LOCK_NAME))?;
         lock::lock_shared(&lock)?;
         Self::finish(dir, lock, false)
@@ -72,6 +76,7 @@ impl Store {
 
     pub fn open_shared_wait(dir: &Path, wait_ms: u64) -> Result<Self, StoreError> {
         require_dir(dir)?;
+        refuse_legacy(dir)?;
         let lock = lock::open_lock_existing(&dir.join(LOCK_NAME))?;
         lock::lock_shared_wait(&lock, wait_ms)?;
         Self::finish(dir, lock, false)
@@ -381,6 +386,14 @@ fn sync_dir(dir: &Path) -> Result<(), StoreError> {
 #[cfg(not(unix))]
 fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
     Ok(())
+}
+
+fn refuse_legacy(dir: &Path) -> Result<(), StoreError> {
+    if dir.join(LEGACY_DB_NAME).is_file() {
+        Err(StoreError::Legacy)
+    } else {
+        Ok(())
+    }
 }
 
 fn require_dir(dir: &Path) -> Result<(), StoreError> {

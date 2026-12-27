@@ -556,7 +556,7 @@ fn claim_transfer_mints_new_id() {
 }
 
 #[test]
-fn expired_claim_get_stays_leased() {
+fn expired_claim_get_reports_expired() {
     let temp = TempDir::new();
     let store = temp.store();
     let node = seed_task(store.as_path());
@@ -581,7 +581,7 @@ fn expired_claim_get_stays_leased() {
         &["--now", "20", "claim", "get", &claim.to_string()],
     );
     assert_ok(&got);
-    if !stdout_text(&got).contains("\"status\":\"leased\"") {
+    if !stdout_text(&got).contains("\"status\":\"expired\"") {
         panic!("expired get {}", stdout_text(&got));
     }
 }

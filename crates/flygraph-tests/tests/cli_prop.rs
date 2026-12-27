@@ -221,8 +221,11 @@ fn view_state(dir: &Path, as_of: Option<u64>) -> oracle::Store {
     }
 }
 
-fn view_ts(state: &oracle::Store, now: i64) -> i64 {
-    oracle::effective_time(state, now)
+fn view_ts(state: &oracle::Store, now: i64, as_of: Option<u64>) -> i64 {
+    match as_of {
+        Some(_) => state.last_time(),
+        None => oracle::effective_time(state, now),
+    }
 }
 
 fn escape(text: &str) -> String {
@@ -367,26 +370,36 @@ fn ids_json(
     list_json("ids", array(&items), total, truncated, unknown)
 }
 
-fn edge_json(view: &EdgeView) -> String {
+fn node_key_json(state: &oracle::Store, node: u64) -> String {
+    match oracle::node_view(state, node) {
+        Some(view) => opt_string(&view.key),
+        None => String::from("null"),
+    }
+}
+
+fn edge_json(state: &oracle::Store, view: &EdgeView) -> String {
     object(&[
         ("edge", view.edge.to_string()),
         ("src", view.src.to_string()),
         ("dst", view.dst.to_string()),
         ("kind", escape(&view.kind)),
+        ("src_key", node_key_json(state, view.src)),
+        ("dst_key", node_key_json(state, view.dst)),
     ])
 }
 
-fn edges_json(edges: &[EdgeView], unknown: &[String]) -> String {
-    edges_json_window(edges, None, None, unknown)
+fn edges_json(state: &oracle::Store, edges: &[EdgeView], unknown: &[String]) -> String {
+    edges_json_window(state, edges, None, None, unknown)
 }
 
 fn edges_json_window(
+    state: &oracle::Store,
     edges: &[EdgeView],
     total: Option<u64>,
     truncated: Option<bool>,
     unknown: &[String],
 ) -> String {
-    let items: Vec<String> = edges.iter().map(edge_json).collect();
+    let items: Vec<String> = edges.iter().map(|view| edge_json(state, view)).collect();
     list_json("edges", array(&items), total, truncated, unknown)
 }
 
@@ -430,14 +443,22 @@ fn node_get_json(view: &NodeView) -> String {
     ])
 }
 
-fn claim_get_json(row: &ClaimRow) -> String {
+fn observed_status(row: &ClaimRow, ts: i64) -> &'static str {
+    match row.status {
+        ClaimStatus::Retired => "retired",
+        ClaimStatus::Leased if ts < row.expires_at => "leased",
+        ClaimStatus::Leased => "expired",
+    }
+}
+
+fn claim_get_json(row: &ClaimRow, ts: i64) -> String {
     object(&[
         ("ok", String::from("true")),
         ("eventId", row.event_id.to_string()),
         ("claim", row.claim.to_string()),
         ("node", row.node.to_string()),
         ("holder", escape(&row.holder)),
-        ("status", escape(claim_status(row.status))),
+        ("status", escape(observed_status(row, ts))),
         ("expiresAt", row.expires_at.to_string()),
     ])
 }
@@ -496,10 +517,27 @@ fn text_ids(ids: &[u64]) -> String {
         .join("\n")
 }
 
-fn text_edges(edges: &[EdgeView]) -> String {
+fn text_key(state: &oracle::Store, node: u64) -> String {
+    match oracle::node_view(state, node).and_then(|view| view.key) {
+        Some(key) => key,
+        None => String::from("-"),
+    }
+}
+
+fn text_edges(state: &oracle::Store, edges: &[EdgeView]) -> String {
     edges
         .iter()
-        .map(|view| format!("{} {} {} {}", view.edge, view.src, view.dst, view.kind))
+        .map(|view| {
+            format!(
+                "{} {} {} {} {} {}",
+                view.edge,
+                view.src,
+                view.dst,
+                view.kind,
+                text_key(state, view.src),
+                text_key(state, view.dst)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -836,6 +874,7 @@ fn assert_windowed(
 
 fn assert_windowed_edges(
     dir: &Path,
+    state: &oracle::Store,
     args: &[&str],
     edges: &[EdgeView],
     total: u64,
@@ -855,7 +894,13 @@ fn assert_windowed_edges(
     }
     assert_stdout(
         &run(dir, args),
-        &json_line(&edges_json_window(edges, Some(total), Some(truncated), &[])),
+        &json_line(&edges_json_window(
+            state,
+            edges,
+            Some(total),
+            Some(truncated),
+            &[],
+        )),
     );
 }
 
@@ -976,11 +1021,11 @@ proptest! {
         prop_assert_eq!(oracle_claims[0].claim, last_claim);
         prop_assert_eq!(
             ok(&store, &["edge", "list"]),
-            json_line(&edges_json(&oracle_edges, &[]))
+            json_line(&edges_json(&state, &oracle_edges, &[]))
         );
         prop_assert_eq!(
             ok(&store, &["--format", "text", "edge", "list"]),
-            text_line(&text_edges(&oracle_edges))
+            text_line(&text_edges(&state, &oracle_edges))
         );
         prop_assert_eq!(
             ok(&store, &["claim", "list"]),
@@ -1010,7 +1055,7 @@ proptest! {
             None
         };
         let state = view_state(&store, as_of);
-        let ts = view_ts(&state, 10);
+        let ts = view_ts(&state, 10, as_of);
         let as_of_text = as_of.map(|id| id.to_string());
         let mut prefix: Vec<&str> = Vec::new();
         if let Some(text) = as_of_text.as_deref() {
@@ -1157,7 +1202,7 @@ proptest! {
         edge_args.extend_from_slice(&["edge", "list", "--kind", "depends"]);
         assert_stdout(
             &run(&store, &edge_args),
-            &json_line(&edges_json(&edges, &[])),
+            &json_line(&edges_json(&state, &edges, &[])),
         );
         if let Some(src) = seed.nodes.first() {
             let src_edges = oracle::edges_filtered(&state, None, Some(*src), None);
@@ -1166,7 +1211,7 @@ proptest! {
             src_args.extend_from_slice(&["edge", "list", "--src", &src_text]);
             assert_stdout(
                 &run(&store, &src_args),
-                &json_line(&edges_json(&src_edges, &[])),
+                &json_line(&edges_json(&state, &src_edges, &[])),
             );
         }
         let claims = filtered_claims(&state, ts, seed.nodes.first().copied(), &[]);
@@ -1297,6 +1342,7 @@ proptest! {
         let limit_text = limit.to_string();
         assert_windowed_edges(
             &store,
+            &state,
             &["edge", "list", "--limit", &limit_text],
             &limited,
             total.unwrap_or(0),
@@ -1307,6 +1353,7 @@ proptest! {
         let tail_text = tail.to_string();
         assert_windowed_edges(
             &store,
+            &state,
             &["edge", "list", "--tail", &tail_text],
             &tailed,
             tail_total.unwrap_or(0),
@@ -1315,6 +1362,7 @@ proptest! {
         );
         assert_windowed_edges(
             &store,
+            &state,
             &["edge", "list", "--limit", &limit_text, "--ids-only"],
             &limited,
             total.unwrap_or(0),
@@ -1428,7 +1476,7 @@ proptest! {
         prop_assert_eq!(row.expires_at, expected);
         prop_assert_eq!(
             ok(&store, &["claim", "get", &claim.to_string()]),
-            json_line(&claim_get_json(&row))
+            json_line(&claim_get_json(&row, 10))
         );
         let transferred = run_now(
             &store,
@@ -1841,5 +1889,71 @@ proptest! {
         prop_assert_eq!(stale.status.code(), Some(4));
         prop_assert!(stderr_text(&stale).contains("expectLastId"));
         prop_assert_eq!(oracle_state(&store).last_id(), last);
+    }
+}
+
+fn seed_prop_claim(store: &Path) -> (u64, u64) {
+    if run(store, &["init"]).status.code() != Some(0) {
+        panic!("init");
+    }
+    if run(store, &["vocab", "add", "task"]).status.code() != Some(0) {
+        panic!("vocab");
+    }
+    let node = json_id(&ok(store, &["node", "create", "--kind", "task"]));
+    let claim = json_id(&ok(
+        store,
+        &[
+            "claim",
+            "acquire",
+            &node.to_string(),
+            "holder",
+            "--expires-at",
+            "20",
+        ],
+    ));
+    (node, claim)
+}
+
+fn assert_as_of_stable(store: &Path, as_of: &str, args: &[&str]) -> String {
+    let mut early_args = vec!["--as-of", as_of];
+    early_args.extend_from_slice(args);
+    let mut late_args = vec!["--as-of", as_of];
+    late_args.extend_from_slice(args);
+    let early = run_now(store, "15", &early_args);
+    let late = run_now(store, "40", &late_args);
+    if early.status.code() != Some(0) || late.status.code() != Some(0) {
+        panic!("as-of command");
+    }
+    if stdout_text(&early) != stdout_text(&late) {
+        panic!("as-of drifted");
+    }
+    stdout_text(&late)
+}
+
+#[test]
+fn as_of_claim_and_ready_ignore_advanced_now() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let (node, claim) = seed_prop_claim(&store);
+    let as_of = claim.to_string();
+    let listed = assert_as_of_stable(&store, &as_of, &["claim", "list"]);
+    if !listed.contains(&format!("\"claim\":{claim}")) {
+        panic!("as-of dropped claim {listed}");
+    }
+    let ready = assert_as_of_stable(&store, &as_of, &["node", "ready"]);
+    if ready.contains(&format!("\"node\":{node}")) {
+        panic!("as-of ready leaked held node {ready}");
+    }
+    let live = run_now(&store, "40", &["claim", "list"]);
+    if stdout_text(&live).contains(&format!("\"claim\":{claim}")) {
+        panic!("live list kept expired {}", stdout_text(&live));
+    }
+    let got = run_now(
+        &store,
+        "40",
+        &["--as-of", &as_of, "claim", "get", &claim.to_string()],
+    );
+    if !stdout_text(&got).contains("\"status\":\"leased\"") {
+        panic!("as-of get {}", stdout_text(&got));
     }
 }

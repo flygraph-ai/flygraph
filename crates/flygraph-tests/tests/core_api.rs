@@ -1356,6 +1356,12 @@ fn assert_error_display_and_source() {
     assert_eq!(CoreError::ReadOnly.code(), "readOnly");
     assert_display_and_source(&CoreError::Poisoned, "poisoned", None);
     assert_display_and_source(&CoreError::Torn, "torn", None);
+    assert_display_and_source(&CoreError::LegacyStore, "legacyStore", None);
+    assert_eq!(CoreError::LegacyStore.code(), "legacyStore");
+    assert_eq!(
+        CoreError::LegacyStore.category(),
+        flygraph_core::Category::InvalidInput
+    );
     assert_display_and_source(
         &CoreError::Sequence {
             expected: 2,
@@ -2461,5 +2467,86 @@ fn assert_rollback_followup(graph: &mut Graph) {
     match graph.node_by_key("later") {
         None => {}
         Some(_) => panic!("later leaked"),
+    }
+}
+
+fn seed_expiring_claim(graph: &mut Graph) -> EventId {
+    write_op(graph, person_kind());
+    write_op(graph, person_node());
+    write_op(
+        graph,
+        Op::AcquireClaim {
+            node: NodeId::new(3),
+            holder: "h".to_string(),
+            expires_at: 20,
+        },
+    )
+}
+
+fn assert_status_boundaries(state: &State, claim: EventId) {
+    let row = match flygraph_core::claim_of(state, ClaimId::new(claim.get())) {
+        Some(row) => row,
+        None => panic!("claim"),
+    };
+    assert_eq!(
+        flygraph_core::observed_claim_status(row, 19),
+        flygraph_core::ObservedClaimStatus::Leased
+    );
+    assert_eq!(
+        flygraph_core::observed_claim_status(row, 20),
+        flygraph_core::ObservedClaimStatus::Expired
+    );
+    assert_eq!(
+        flygraph_core::observed_claim_status(row, 21),
+        flygraph_core::ObservedClaimStatus::Expired
+    );
+}
+
+fn assert_historical_observers(graph: &Graph, claim: EventId, state: &State) {
+    let slice = match graph.as_of(claim) {
+        Ok(slice) => slice,
+        Err(_) => panic!("as_of"),
+    };
+    let historical = flygraph_core::observation_time(&slice, 99, true);
+    assert_eq!(historical, slice.last_time());
+    assert_eq!(flygraph_core::active_claims(&slice, historical).len(), 1);
+    assert_eq!(flygraph_core::ready(&slice, historical).len(), 0);
+    assert!(flygraph_core::active_claims(state, 99).is_empty());
+    assert_eq!(flygraph_core::ready(state, 99).len(), 1);
+    assert_eq!(
+        flygraph_core::observation_time(state, 99, false),
+        flygraph_core::effective_time(state, 99)
+    );
+}
+
+#[test]
+fn observed_claim_status_and_as_of_time_ignore_later_clock() {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    let claim = seed_expiring_claim(&mut graph);
+    let state = match graph.state() {
+        Some(state) => state.clone(),
+        None => panic!("state"),
+    };
+    assert_status_boundaries(&state, claim);
+    assert_historical_observers(&graph, claim, &state);
+}
+
+#[test]
+fn graph_open_refuses_legacy_db() {
+    let dir = TempDir::new();
+    if fs::create_dir_all(dir.path()).is_err() {
+        panic!("dir");
+    }
+    if fs::write(dir.path().join("flygraph.db"), b"sqlite").is_err() {
+        panic!("legacy db");
+    }
+    match Graph::open_with_clock(dir.path(), FixedClock::new(10)) {
+        Err(CoreError::LegacyStore) => {}
+        Ok(_) => panic!("legacy graph"),
+        Err(_) => panic!("legacy graph error"),
+    }
+    if dir.path().join("log").exists() {
+        panic!("legacy graph wrote log");
     }
 }

@@ -527,6 +527,7 @@ fn errors_implement_display_and_error() {
     assert_error_text(&StoreError::BadVersion, "badVersion");
     assert_error_text(&StoreError::Torn, "torn");
     assert_error_text(&StoreError::Poisoned, "poisoned");
+    assert_error_text(&StoreError::Legacy, "legacyStore");
     assert_error_text(
         &StoreError::Sequence {
             expected: 2,
@@ -932,4 +933,63 @@ fn new_log_header_matches_oracle_empty_file_refusal() {
     assert_eq!(bytes.len(), HEADER_LEN);
     assert_ready(&bytes, &[]);
     assert_eq!(oracle::open_file(&[]), Err(HeaderError::CorruptHeader));
+}
+
+#[test]
+fn legacy_db_dirs_are_refused_without_creating_log() {
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
+    if fs::create_dir_all(&dir).is_err() {
+        panic!("dir");
+    }
+    if fs::write(dir.join("flygraph.db"), b"sqlite").is_err() {
+        panic!("legacy db");
+    }
+    match Store::open(&dir) {
+        Err(StoreError::Legacy) => {}
+        Ok(_) => panic!("legacy open"),
+        Err(_) => panic!("legacy error"),
+    }
+    match Store::try_open(&dir) {
+        Err(StoreError::Legacy) => {}
+        Ok(_) => panic!("legacy try_open"),
+        Err(_) => panic!("legacy try_open error"),
+    }
+    match Store::open_shared(&dir) {
+        Err(StoreError::Legacy) => {}
+        Ok(_) => panic!("legacy shared"),
+        Err(_) => panic!("legacy shared error"),
+    }
+    if log_path(&dir).exists() {
+        panic!("legacy created log");
+    }
+    if lock_path(&dir).exists() {
+        panic!("legacy created lock");
+    }
+}
+
+#[test]
+fn mixed_legacy_db_and_log_are_refused() {
+    let tmp = TempDir::new();
+    let dir = tmp.path().to_path_buf();
+    {
+        let mut store = open_store(&dir);
+        append(&mut store, &[genesis()]);
+    }
+    if fs::write(dir.join("flygraph.db"), b"sqlite").is_err() {
+        panic!("legacy db");
+    }
+    match Store::open(&dir) {
+        Err(StoreError::Legacy) => {}
+        Ok(_) => panic!("mixed open"),
+        Err(_) => panic!("mixed error"),
+    }
+    match Store::open_shared(&dir) {
+        Err(StoreError::Legacy) => {}
+        Ok(_) => panic!("mixed shared"),
+        Err(_) => panic!("mixed shared error"),
+    }
+    if !log_path(&dir).is_file() {
+        panic!("mixed removed log");
+    }
 }

@@ -1763,3 +1763,68 @@ fn v2_graph_regressions_match_oracle() {
     assert_unset_and_edges(&mut graph);
     assert_claims_and_keys(&mut graph);
 }
+
+fn seed_checkpoint_claim(graph: &mut Graph) -> EventId {
+    write_ok(
+        graph,
+        Op::AddKind {
+            kind: "task".to_string(),
+        },
+    );
+    write_ok(
+        graph,
+        Op::CreateNode {
+            key: Some(String::from("t")),
+            kind: "task".to_string(),
+            value: None,
+        },
+    );
+    match graph.write_at(
+        Op::AcquireClaim {
+            node: NodeId::new(3),
+            holder: "h".to_string(),
+            expires_at: 20,
+        },
+        5,
+    ) {
+        Ok(id) => id,
+        Err(_) => panic!("claim"),
+    }
+}
+
+fn assert_checkpoint_slice(graph: &Graph, claim: EventId) {
+    let slice = match graph.as_of(claim) {
+        Ok(slice) => slice,
+        Err(_) => panic!("as_of"),
+    };
+    let checkpoint = flygraph_core::observation_time(&slice, 80, true);
+    assert_eq!(checkpoint, 5);
+    assert_eq!(flygraph_core::active_claims(&slice, checkpoint).len(), 1);
+    assert!(flygraph_core::ready(&slice, checkpoint).is_empty());
+    assert_eq!(
+        flygraph_core::node_key(&slice, NodeId::new(3)).as_deref(),
+        Some("t")
+    );
+}
+
+fn assert_live_expiry(graph: &Graph) {
+    match graph.state() {
+        Some(state) => {
+            assert!(flygraph_core::active_claims(state, 80).is_empty());
+            assert_eq!(flygraph_core::ready(state, 80).len(), 1);
+        }
+        None => panic!("state"),
+    }
+}
+
+#[test]
+fn as_of_claim_observers_use_checkpoint_time() {
+    let dir = TempDir::new();
+    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("open"),
+    };
+    let claim = seed_checkpoint_claim(&mut graph);
+    assert_checkpoint_slice(&graph, claim);
+    assert_live_expiry(&graph);
+}

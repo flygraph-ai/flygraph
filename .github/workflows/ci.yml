@@ -159,6 +159,7 @@ jobs:
           set -euo pipefail
           export LEAN_PATH="$PWD"
           for module in Frame R1Rules R2Facts R3Codec R4Replay R7Header Observers R8Trace; do
+            start=$(date +%s%N)
             out=$(lean -o "${module}.olean" "${module}.lean" 2>&1) || {
               printf '%s\n' "$out"
               exit 1
@@ -167,8 +168,12 @@ jobs:
               printf '%s\n' "$out"
               exit 1
             fi
+            end=$(date +%s%N)
+            elapsed_ms=$(( (end - start) / 1000000 ))
+            printf '%s %d.%03ds\n' "$module" $((elapsed_ms / 1000)) $((elapsed_ms % 1000))
           done
           for module in R7Header R8Trace; do
+            start=$(date +%s%N)
             cout=$(leanchecker --fresh "$module" 2>&1) || {
               printf '%s\n' "$cout"
               exit 1
@@ -177,13 +182,20 @@ jobs:
               printf '%s\n' "$cout"
               exit 1
             fi
+            end=$(date +%s%N)
+            elapsed_ms=$(( (end - start) / 1000000 ))
+            printf 'leanchecker %s %d.%03ds\n' "$module" $((elapsed_ms / 1000)) $((elapsed_ms % 1000))
           done
       - name: axiom audit
         run: |
           set -euo pipefail
           export PATH="/tmp/lean-4.37.1-linux/bin:$PATH"
           export LEAN_PATH="$PWD/spec/lean"
+          start=$(date +%s%N)
           lean .github/lean_axiom_audit.lean
+          end=$(date +%s%N)
+          elapsed_ms=$(( (end - start) / 1000000 ))
+          printf 'axiom_audit %d.%03ds\n' $((elapsed_ms / 1000)) $((elapsed_ms % 1000))
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable

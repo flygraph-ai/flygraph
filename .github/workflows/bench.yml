@@ -1,0 +1,39 @@
+name: bench
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scaling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: install lean
+        run: |
+          set -euo pipefail
+          pin=$(tr -d '\n' < spec/lean-toolchain)
+          test "$pin" = "leanprover/lean4:v4.37.1"
+          curl -fsSL -o /tmp/lean-4.37.1-linux.tar.zst https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst
+          echo "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1  /tmp/lean-4.37.1-linux.tar.zst" | sha256sum -c
+          tar --use-compress-program=unzstd -xf /tmp/lean-4.37.1-linux.tar.zst -C /tmp
+          echo "/tmp/lean-4.37.1-linux/bin" >> "$GITHUB_PATH"
+      - name: build flygraph
+        run: cargo build --release --locked -p flygraph-cli --bin flygraph
+      - name: scaling bench
+        run: |
+          set -euo pipefail
+          cargo bench --package flygraph-tests --bench scaling --locked -- --bin "$PWD/target/release/flygraph" --lean --json-out "$PWD/bench.json" --markdown-out "$PWD/bench.md"
+          cat bench.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: scaling-bench
+          path: |
+            bench.json
+            bench.md

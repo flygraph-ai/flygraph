@@ -18,9 +18,11 @@ flygraph/
 │   ├── lean_spec_gate_test.py
 │   ├── zero_comments.py
 │   └── workflows/
+│       ├── bench.yml
 │       ├── ci.yml
 │       └── release.yml
 ├── docs/
+│   ├── benchmarks.md
 │   └── guide.md
 ├── skills/
 │   └── flygraph/
@@ -84,6 +86,8 @@ flygraph/
     │       └── cli_bin.rs
     └── flygraph-tests/
         ├── Cargo.toml
+        ├── benches/
+        │   └── scaling.rs
         ├── src/
         │   ├── lib.rs
         │   └── oracle.rs

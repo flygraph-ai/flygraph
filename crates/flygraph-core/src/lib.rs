@@ -21,7 +21,8 @@ pub use flygraph_spec::{
     encode_header_version, encode_opt_string, encode_record, encode_string, frame_body, log_header,
     op_size, read_frame, record_fits, record_size, text_size, value_size,
 };
-pub use graph::{Graph, reject_of};
+pub use flygraph_store::{V1Export, V1TimedOp};
+pub use graph::{Graph, export_v1_store, reject_of};
 pub use observe::{
     EdgeView, EntityType, KeyLookup, NodeView, Observation, active_claims, active_edges,
     active_nodes, as_of, claim_of, claims_filtered, edge_view, edges_filtered, entity_type,

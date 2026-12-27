@@ -1,18 +1,19 @@
 use crate::args::{
     Command, Format, Invocation, allows_after, allows_all_of, allows_claim_node, allows_depends_on,
     allows_done_kind, allows_dst_key, allows_exclude_kind, allows_expect_last_id, allows_key,
-    allows_kind, allows_node_key, allows_src_dst, allows_src_key, allows_strict, allows_ttl_ms,
-    allows_value, allows_value_file, allows_value_kind, allows_window, command_flags, help_for,
-    is_write, needs_expires, parse, require_command_args,
+    allows_kind, allows_node_key, allows_replay, allows_src_dst, allows_src_key, allows_strict,
+    allows_ttl_ms, allows_value, allows_value_file, allows_value_kind, allows_window,
+    command_flags, help_for, is_write, needs_expires, parse, require_command_args,
 };
-use crate::batch::parse_batch;
+use crate::batch::{parse_batch, parse_batch_replay};
 use crate::clock::CliClock;
 use crate::emit::{self, ListMeta};
 use crate::fail::{CliResult, Fail, io_fail};
 use flygraph_core::{
     ClaimId, CoreError, EdgeId, EntityType, EventId, Graph, KeyLookup, NodeId, NodeRef, NodeView,
-    State, WriteOp, claims_filtered, edges_filtered, effective_time, entity_type, key_lookup,
-    kinds_of, node_view, nodes_filtered, ready_filtered, unclaimed_filtered, unknown_kinds,
+    State, WriteOp, claims_filtered, edges_filtered, effective_time, entity_type, export_v1_store,
+    key_lookup, kinds_of, node_view, nodes_filtered, ready_filtered, unclaimed_filtered,
+    unknown_kinds,
 };
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
@@ -21,8 +22,7 @@ use std::path::Path;
 const LEGACY_DB: &str = "flygraph.db";
 const HINT_LEGACY: &str =
     "legacy flygraph.db store; v2 uses log; read docs/guide.md for the 0.2.0 migration recipe";
-const HINT_V1: &str =
-    "format version 1 is not supported; use a v2 store; version 2 cannot read a version 1 log";
+const HINT_V1: &str = "format version 1 is not supported; use a v2 store; run flygraph export-v1 to write batch --replay ops";
 
 pub fn main_exit() -> u8 {
     match utf8_args() {
@@ -77,6 +77,9 @@ fn execute(invocation: &Invocation) -> CliResult<()> {
     if matches!(command, Command::Init) {
         return run_init(invocation, clock);
     }
+    if let Command::ExportV1 { dir } = command {
+        return run_export_v1(invocation, dir.as_deref());
+    }
     require_store(&invocation.dir)?;
     if is_write(command) {
         run_write(invocation, command, clock)
@@ -130,6 +133,9 @@ fn check_lookup_flags(invocation: &Invocation, command: &Command) -> CliResult<(
     }
     if invocation.expect_last_id.is_some() && !allows_expect_last_id(command) {
         return Err(unexpected(command, "--expect-last-id"));
+    }
+    if invocation.replay && !allows_replay(command) {
+        return Err(unexpected(command, "--replay"));
     }
     if invocation.after.is_some() && !allows_after(command) {
         return Err(unexpected(command, "--after"));
@@ -307,10 +313,18 @@ fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> Cli
 
 fn run_batch(invocation: &Invocation, graph: &mut Graph) -> CliResult<()> {
     let text = read_stdin()?;
-    let ops = parse_batch(&text)?;
-    let ids = match graph.write_batch_ref_expect(&ops, invocation.expect_last_id) {
-        Ok(ids) => ids,
-        Err(error) => return Err(batch_write_fail(error)),
+    let ids = if invocation.replay {
+        let ops = parse_batch_replay(&text)?;
+        match graph.write_batch_timed(&ops, invocation.expect_last_id) {
+            Ok(ids) => ids,
+            Err(error) => return Err(batch_write_fail(error)),
+        }
+    } else {
+        let ops = parse_batch(&text)?;
+        match graph.write_batch_ref_expect(&ops, invocation.expect_last_id) {
+            Ok(ids) => ids,
+            Err(error) => return Err(batch_write_fail(error)),
+        }
     };
     let raw: Vec<u64> = ids.iter().map(|id| id.get()).collect();
     write_ok(
@@ -318,6 +332,36 @@ fn run_batch(invocation: &Invocation, graph: &mut Graph) -> CliResult<()> {
         &emit::batch_json(&raw),
         &emit::text_ids_line(&raw),
     )
+}
+
+fn run_export_v1(invocation: &Invocation, dir: Option<&Path>) -> CliResult<()> {
+    let path = export_dir(invocation, dir)?;
+    require_store(&path)?;
+    let exported = export_v1_store(&path).map_err(|error| export_fail(&path, error))?;
+    write_ok(
+        invocation.format,
+        &emit::export_v1_json(&exported),
+        &emit::export_v1_text(&exported),
+    )
+}
+
+fn export_dir(invocation: &Invocation, dir: Option<&Path>) -> CliResult<std::path::PathBuf> {
+    match dir {
+        Some(path) if path.as_os_str().is_empty() => Err(Fail::usage("emptyDir", "DIR")),
+        Some(path) => Ok(path.to_path_buf()),
+        None => Ok(invocation.dir.clone()),
+    }
+}
+
+fn export_fail(dir: &Path, error: CoreError) -> Box<Fail> {
+    let mut fail = Fail::from_core(error);
+    if fail.code == "badVersion" {
+        fail.set_hint("export-v1 needs a version 1 log");
+    }
+    if fail.code == "notFound" && dir.join(LEGACY_DB).is_file() {
+        fail.set_hint(HINT_LEGACY);
+    }
+    fail
 }
 
 fn single_write_error(error: CoreError) -> CoreError {

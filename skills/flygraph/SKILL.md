@@ -98,9 +98,11 @@ flygraph --dir ./store --now 1000 init
 
 Stay inside the project directory. Use a relative `--dir` path or `$CWD/.flygraph/`. The later examples use the default `$CWD/.flygraph/` store.
 
-Version 2 does not open a version 1 log. The error code is `badVersion`. The hint states that version 2 cannot read a version 1 log. Version 2 does not open a 0.x `flygraph.db` store. `status` then returns `notFound` with a legacy hint that names `docs/guide.md`. `init` refuses that directory with `legacyStore`. `--version` writes JSON.
+A normal version 2 open does not read a version 1 log. The error code is `badVersion`. The hint names `export-v1`. Version 2 does not open a 0.x `flygraph.db` store. `status` then returns `notFound` with a legacy hint that names `docs/guide.md`. `init` refuses that directory with `legacyStore`. `--version` writes JSON.
 
-To migrate a 0.2.0 store, keep the 0.2.0 program and run `event list`. Map each event to one version 2 batch op. Use the old node id as `key` on the first `createNode`. Multiply each `recorded_at` by 1000 and pass that value as `--now`. Send one batch per original `recorded_at`. Read the full recipe in `docs/guide.md`.
+To migrate a version 1 store, run `flygraph --dir OLD export-v1`. Create the new store with `--now` equal to `genesisTime`. Send `ops` to `batch --replay`. The command does not change the version 1 log. If a version 1 event has no lossless version 2 form, `export-v1` fails with `emptyKind` or `edgeExists` and writes `expectedSeq`.
+
+To migrate a 0.2.0 store, keep the 0.2.0 program and run `event list`. Map each event to one version 2 batch op. Use the old node id as `key` on the first `createNode`. Put `time` equal to `recorded_at` times 1000 on each op. Create the new store with `--now` equal to the first `time`. Send the ops to `batch --replay`. Read the full recipe in `docs/guide.md`.
 
 ## Vocabulary
 
@@ -332,7 +334,7 @@ Write many ops as one frame:
 flygraph --now 1000 batch
 ```
 
-Send a JSON array or one JSON object per line on stdin. Each object needs `"op"` and the fields of that op. `batch` rejects an unknown field. `batch` decodes a UTF-16 surrogate-pair escape. A batch op can name a node by integer id, by `nodeKey` / `srcKey` / `dstKey`, or by `nodeOp` / `srcOp` / `dstOp` of an earlier `createNode` in the same batch. Those fields are mutually exclusive. The program resolves those references while it holds the write lock. Pass `--expect-last-id N` to refuse the batch with exit code 4 when the last event id is not `N`. A `node create` with `N` kinds is `N` ops and uses `N` ids.
+Send a JSON array or one JSON object per line on stdin. Each object needs `"op"` and the fields of that op. `batch` rejects an unknown field. `batch` ignores `id`, `time`, and `payload`. `batch --replay` reads each op `time` and writes that time. Create the target store with `--now` equal to the source genesis time before `batch --replay`. `flygraph --dir source event list | jq -c '.events[1:]' | flygraph --dir target batch --replay` copies a version 2 log. `batch` decodes a UTF-16 surrogate-pair escape. A batch op can name a node by integer id, by `nodeKey` / `srcKey` / `dstKey`, or by `nodeOp` / `srcOp` / `dstOp` of an earlier `createNode` in the same batch. Those fields are mutually exclusive. The program resolves those references while it holds the write lock. Pass `--expect-last-id N` to refuse the batch with exit code 4 when the last event id is not `N`. `--replay` accepts the same node references and `--expect-last-id`. A `node create` with `N` kinds is `N` ops and uses `N` ids.
 
 | CLI command | `op` | Fields |
 |---|---|---|
@@ -423,4 +425,4 @@ Read the live claim id from `claim list`. Retire that claim id. Mark the node fi
 9. Retire the claim with `claim retire CLAIM`.
 10. Mark finished work with a done kind, or retire the node with `node retire NODE` when the node must leave the live set.
 11. Use `--as-of` to read a prior event.
-12. Use `event list` and `batch` to export or import ops. Piping `event list` into `batch` currently ignores original `time` and rejects expired leases until `batch --replay` (`#60`) lands.
+12. Use `event list` and `batch --replay` to copy ops with the original times. Create the target store with `--now` equal to the source genesis time.

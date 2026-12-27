@@ -40,6 +40,7 @@ pub struct Invocation {
     pub tail: Option<usize>,
     pub ids_only: bool,
     pub strict: bool,
+    pub replay: bool,
 }
 
 pub enum Command {
@@ -112,6 +113,9 @@ pub enum Command {
     },
     EventList,
     Batch,
+    ExportV1 {
+        dir: Option<PathBuf>,
+    },
     Entity {
         id: Option<u64>,
     },
@@ -150,6 +154,7 @@ struct Parsed {
     tail: Option<usize>,
     ids_only: bool,
     strict: bool,
+    replay: bool,
     positionals: Vec<String>,
 }
 
@@ -203,6 +208,7 @@ pub fn parse(args: &[String]) -> CliResult<Invocation> {
         tail: parsed.tail,
         ids_only: parsed.ids_only,
         strict: parsed.strict,
+        replay: parsed.replay,
     })
 }
 
@@ -249,7 +255,7 @@ fn check_help_topic(topic: &[String]) -> CliResult<()> {
 fn known_leaf(name: &str) -> bool {
     matches!(
         name,
-        "init" | "status" | "store" | "clock" | "batch" | "entity" | "unknown-kinds"
+        "init" | "status" | "store" | "clock" | "batch" | "export-v1" | "entity" | "unknown-kinds"
     )
 }
 
@@ -341,6 +347,7 @@ fn empty_parsed() -> Parsed {
         tail: None,
         ids_only: false,
         strict: false,
+        replay: false,
         positionals: Vec::new(),
     }
 }
@@ -438,6 +445,7 @@ fn take_filter_flag(
         "--tail" => Ok(Some(take_tail(args, index, parsed, inline)?)),
         "--ids-only" => Ok(Some(take_ids_only(index, inline, token, parsed)?)),
         "--strict" => Ok(Some(take_strict(index, inline, token, parsed)?)),
+        "--replay" => Ok(Some(take_replay(index, inline, token, parsed)?)),
         _ => Ok(None),
     }
 }
@@ -749,6 +757,19 @@ fn take_strict(
     Ok(index + 1)
 }
 
+fn take_replay(
+    index: usize,
+    inline: Option<&str>,
+    token: &str,
+    parsed: &mut Parsed,
+) -> CliResult<usize> {
+    if inline.is_some() {
+        return Err(unknown_flag(token, parsed));
+    }
+    parsed.replay = true;
+    Ok(index + 1)
+}
+
 fn take_repeat(
     args: &[String],
     index: usize,
@@ -908,6 +929,8 @@ fn scanned_command_known(positionals: &[String]) -> bool {
         positionals.first().map(String::as_str),
         positionals.get(1).map(String::as_str),
     ) {
+        (Some("export-v1"), None) => true,
+        (Some("export-v1"), Some(_)) => positionals.len() == 2,
         (Some(head), None) => known_leaf(head),
         (Some(head), Some(sub)) => known_subcommand(head, sub),
         _ => false,
@@ -938,7 +961,8 @@ fn reject_unexpected_scanned_flags(parsed: &Parsed) -> CliResult<()> {
     reject_scanned_flag(parsed.limit.is_some(), "--limit", &flags)?;
     reject_scanned_flag(parsed.tail.is_some(), "--tail", &flags)?;
     reject_scanned_flag(parsed.ids_only, "--ids-only", &flags)?;
-    reject_scanned_flag(parsed.strict, "--strict", &flags)
+    reject_scanned_flag(parsed.strict, "--strict", &flags)?;
+    reject_scanned_flag(parsed.replay, "--replay", &flags)
 }
 
 fn reject_scanned_flag(present: bool, flag: &str, flags: &[&'static str]) -> CliResult<()> {
@@ -959,6 +983,7 @@ fn parse_command(parsed: &Parsed) -> CliResult<Command> {
         "store" => leaf(&parsed.positionals, 1, Command::Store),
         "clock" => leaf(&parsed.positionals, 1, Command::Clock),
         "batch" => leaf(&parsed.positionals, 1, Command::Batch),
+        "export-v1" => parse_export_v1(&parsed.positionals),
         "unknown-kinds" => leaf(&parsed.positionals, 1, Command::UnknownKinds),
         "entity" => parse_entity(&parsed.positionals),
         "vocab" => parse_vocab(&parsed.positionals),
@@ -971,10 +996,21 @@ fn parse_command(parsed: &Parsed) -> CliResult<Command> {
 }
 
 const GROUPS: &str =
-    "init status store clock vocab node edge claim event batch entity unknown-kinds help";
+    "init status store clock vocab node edge claim event batch export-v1 entity unknown-kinds help";
 
 fn unknown_command(name: &str, hint: &str) -> Box<Fail> {
     Fail::usage_hint("unknownCommand", name, hint)
+}
+
+fn parse_export_v1(positionals: &[String]) -> CliResult<Command> {
+    match positionals.len() {
+        1 => Ok(Command::ExportV1 { dir: None }),
+        2 => Ok(Command::ExportV1 {
+            dir: Some(PathBuf::from(&positionals[1])),
+        }),
+        n if n > 2 => Err(Fail::usage("unexpectedArg", &positionals[2])),
+        _ => Err(Fail::usage("missingArg", "command")),
+    }
 }
 
 fn leaf(positionals: &[String], expect: usize, command: Command) -> CliResult<Command> {
@@ -1299,6 +1335,10 @@ pub fn allows_expect_last_id(command: &Command) -> bool {
     matches!(command, Command::Batch)
 }
 
+pub fn allows_replay(command: &Command) -> bool {
+    matches!(command, Command::Batch)
+}
+
 pub fn allows_kind(command: &Command) -> bool {
     matches!(
         command,
@@ -1410,9 +1450,7 @@ fn push_command_flags(command: &Command, flags: &mut Vec<&'static str>) {
     if allows_node_key(command) {
         flags.push("--node-key");
     }
-    if allows_expect_last_id(command) {
-        flags.push("--expect-last-id");
-    }
+    push_batch_flags(command, flags);
     if allows_kind(command) {
         flags.push("--kind");
     }
@@ -1420,6 +1458,15 @@ fn push_command_flags(command: &Command, flags: &mut Vec<&'static str>) {
     if needs_expires(command) {
         flags.push("--expires-at");
         flags.push("--ttl-ms");
+    }
+}
+
+fn push_batch_flags(command: &Command, flags: &mut Vec<&'static str>) {
+    if allows_expect_last_id(command) {
+        flags.push("--expect-last-id");
+    }
+    if allows_replay(command) {
+        flags.push("--replay");
     }
 }
 
@@ -1484,7 +1531,7 @@ pub fn help_for(topic: &[String]) -> String {
 
 fn global_help() -> String {
     let mut text = String::from(
-        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] [--wait MS] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]\nnode set-kind <node>|--key KEY --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nnode unset-kind <node>|--key KEY --kind KIND\nnode retire <node>|--key KEY\nnode get <node>|--key KEY\nnode list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict]\nnode ready [--depends-on KIND]... [--done-kind KIND]... [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode history <node>|--key KEY\nedge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--strict]\nedge history <edge>\nclaim acquire <node>|--node-key KEY <holder> --expires-at MS|--ttl-ms MS\nclaim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nclaim retire <claim>\nclaim get <claim>\nclaim list [--node ID] [--node-key KEY] [--kind KIND]... [--strict]\nclaim history <claim>\nevent list [--after ID] [--limit N]\nbatch [--expect-last-id N]\nentity <id>\nunknown-kinds [--kind KIND]... [--strict]\nhelp [<group> [<subcommand>]]\n",
+        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] [--wait MS] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]\nnode set-kind <node>|--key KEY --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nnode unset-kind <node>|--key KEY --kind KIND\nnode retire <node>|--key KEY\nnode get <node>|--key KEY\nnode list [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--value TEXT] [--value-kind KIND] [--key KEY] [--limit N] [--tail N] [--ids-only] [--strict]\nnode ready [--depends-on KIND]... [--done-kind KIND]... [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode unclaimed [--all-of KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode history <node>|--key KEY\nedge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]... [--src ID] [--src-key KEY] [--dst ID] [--dst-key KEY] [--strict]\nedge history <edge>\nclaim acquire <node>|--node-key KEY <holder> --expires-at MS|--ttl-ms MS\nclaim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nclaim retire <claim>\nclaim get <claim>\nclaim list [--node ID] [--node-key KEY] [--kind KIND]... [--strict]\nclaim history <claim>\nevent list [--after ID] [--limit N]\nbatch [--expect-last-id N] [--replay]\nexport-v1 [DIR]\nentity <id>\nunknown-kinds [--kind KIND]... [--strict]\nhelp [<group> [<subcommand>]]\n",
     );
     text.push_str(alias_help());
     text.push_str(flag_repeat_help());
@@ -1500,7 +1547,10 @@ fn group_help(group: &str) -> String {
         "store" => status_store_help("flygraph store [--as-of ID] [--wait MS]\n"),
         "clock" => String::from("flygraph clock [--as-of ID] [--wait MS]\n"),
         "batch" => String::from(
-            "flygraph batch [--expect-last-id N] [--wait MS]\nbatch reads a JSON array or JSON lines from stdin\n",
+            "flygraph batch [--expect-last-id N] [--replay] [--wait MS]\nbatch reads a JSON array or JSON lines from stdin\nbatch --replay reads each op time and writes that time\n",
+        ),
+        "export-v1" => String::from(
+            "flygraph export-v1 [DIR]\nexport-v1 reads a version 1 log and writes batch --replay ops\n",
         ),
         "entity" => String::from("entity <id> [--as-of ID]\n"),
         "unknown-kinds" => String::from("unknown-kinds [--kind KIND]... [--strict] [--as-of ID]\n"),
@@ -1715,7 +1765,10 @@ pub fn valid_flags(positionals: &[String]) -> Vec<&'static str> {
             flags.push("--kind");
             flags.push("--strict");
         }
-        (Some("batch"), _) => flags.push("--expect-last-id"),
+        (Some("batch"), _) => {
+            flags.push("--expect-last-id");
+            flags.push("--replay");
+        }
         (Some("event"), Some("list")) => {
             flags.push("--after");
             flags.push("--limit");

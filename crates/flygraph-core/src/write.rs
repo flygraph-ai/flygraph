@@ -2,7 +2,7 @@ use crate::error::CoreError;
 use crate::observe::{KeyLookup, key_lookup};
 use crate::replay::write_event;
 use crate::state::State;
-use flygraph_spec::{ClaimId, EdgeId, EventId, LogEvent, NodeId, Op};
+use flygraph_spec::{ClaimId, EdgeId, EventId, LogEvent, NodeId, Op, Reject};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeRef {
@@ -145,6 +145,46 @@ pub fn apply_write_ops(
         let creates_node = matches!(op, Op::CreateNode { .. });
         let (event, next) = write_event(&current, now, &op)
             .map_err(|reject| CoreError::BatchRejected { index, reject })?;
+        let seq = event.seq;
+        ids.push(EventId::new(seq));
+        events.push(event);
+        created.push(creates_node.then_some(NodeId::new(seq)));
+        current = next;
+    }
+    Ok((events, ids, current))
+}
+
+pub fn apply_timed_write_ops(
+    state: &State,
+    ops: &[(i64, WriteOp)],
+    expect_last_id: Option<u64>,
+) -> Result<(Vec<LogEvent>, Vec<EventId>, State), CoreError> {
+    if let Some(expected) = expect_last_id
+        && state.last_id() != expected
+    {
+        return Err(CoreError::LastIdMismatch {
+            expected,
+            actual: state.last_id(),
+        });
+    }
+    let write_ops: Vec<WriteOp> = ops.iter().map(|(_, op)| op.clone()).collect();
+    let mut current = state.clone();
+    let mut events = Vec::new();
+    let mut ids = Vec::new();
+    let mut created = Vec::new();
+    let mut prev_time = state.last_time();
+    for (index, (op_time, write_op)) in ops.iter().enumerate() {
+        if *op_time < prev_time {
+            return Err(CoreError::BatchRejected {
+                index,
+                reject: Reject::ClockRewind,
+            });
+        }
+        let op = lower_write_op(&current, &write_ops, &created, index, write_op)?;
+        let creates_node = matches!(op, Op::CreateNode { .. });
+        let (event, next) = write_event(&current, *op_time, &op)
+            .map_err(|reject| CoreError::BatchRejected { index, reject })?;
+        prev_time = event.timestamp;
         let seq = event.seq;
         ids.push(EventId::new(seq));
         events.push(event);

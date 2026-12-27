@@ -1,6 +1,6 @@
 # flygraph guide
 
-This guide describes the `flygraph` command for version 2.0.1.
+This guide describes the `flygraph` command for version 2.
 
 The program is not interactive.
 
@@ -10,9 +10,9 @@ The program writes a JSON error object on stderr.
 
 The store format version is 2.
 
-A version 1 log is `badVersion`.
+A version 1 log is `badVersion` on a normal open.
 
-The program does not convert a version 1 store.
+`export-v1` reads a version 1 log and writes `batch --replay` ops.
 
 ## Store directory
 
@@ -557,7 +557,7 @@ flygraph event list [--after ID] [--limit N]
 ### Batch
 
 ```
-flygraph batch [--expect-last-id N]
+flygraph batch [--expect-last-id N] [--replay]
 ```
 
 `batch` reads stdin.
@@ -569,6 +569,44 @@ Each object needs `"op"` and the fields of that op.
 `batch` rejects an unknown field.
 
 `batch` ignores `id`, `time`, and `payload`.
+
+`batch --replay` reads `time` on each op.
+
+`time` is an integer in Unix milliseconds.
+
+If `time` is absent or is not a JSON number, the exit code is 2.
+
+The error object writes `opIndex` and `"field":"time"`.
+
+A fractional `time` is a JSON syntax error.
+
+Each replay `time` must be greater than or equal to the last event time.
+
+The first comparison uses the genesis time, or the last event time on a store that already has writes.
+
+If a replay `time` is less than that last time, the exit code is 5.
+
+The code is `clockRewind`.
+
+The error object writes `opIndex`.
+
+The store stays unchanged.
+
+`batch --replay` still accepts `nodeKey`, `srcKey`, `dstKey`, `nodeOp`, `srcOp`, `dstOp`, and `--expect-last-id`.
+
+To copy a version 2 store, create the target with `--now` equal to the source genesis time.
+
+Then send `event list` output after the genesis event to `batch --replay`.
+
+```
+flygraph --dir source event list
+flygraph --dir target --now GENESIS init
+flygraph --dir source event list | jq -c '.events[1:]' | flygraph --dir target batch --replay
+```
+
+A wall-clock `init` writes a genesis time later than historical ops.
+
+`batch --replay` then returns `clockRewind`.
 
 A batch op can name a node by integer id, by key, or by an earlier `createNode` index in the same batch.
 
@@ -646,6 +684,58 @@ If any op is rejected, the store stays unchanged.
 The success object writes `"ids"`.
 
 An empty batch is a usage error.
+
+### Export a version 1 log
+
+```
+flygraph export-v1 [DIR]
+```
+
+`export-v1` reads a version 1 log.
+
+The command does not change that log.
+
+`DIR` is optional. Without `DIR`, the command uses `--dir`.
+
+If `DIR` and `--dir` are both present, `DIR` selects the version 1 store.
+
+If a version 1 event has no lossless version 2 form, `export-v1` fails.
+
+An empty kind is `emptyKind`.
+
+A second live edge with the same source, destination, and kind is `edgeExists`.
+
+The error object writes `expectedSeq` as the version 1 event id.
+
+The success object writes `genesisTime` and `ops`.
+
+Each op has `time` and the version 2 op fields.
+
+A version 1 `createNode` becomes `createNode` with `key` `null`.
+
+A version 1 `labelNode` with the same kind becomes `setNodeKind`.
+
+A version 1 `labelNode` that changes kind becomes `unsetNodeKind` of the old kind, then `setNodeKind` of the new kind.
+
+Later ids can then differ from the version 1 ids.
+
+Create a new version 2 store with `--now` equal to `genesisTime`.
+
+Send `ops` to `batch --replay`.
+
+```
+flygraph --dir old export-v1
+flygraph --dir new --now GENESIS init
+flygraph --dir old export-v1 | jq -c '.ops' | flygraph --dir new batch --replay
+```
+
+`--format text` writes `genesisTime MS` and then one JSON op per line.
+
+If the log is a version 2 log, the exit code is 6.
+
+The code is `badVersion`.
+
+If the directory is absent, the exit code is 3.
 
 ### Entity and unknown kinds
 
@@ -865,7 +955,7 @@ If the header bytes are damaged, the result is the same.
 
 ## Version 1 and 0.x stores
 
-Version 2 does not read a version 1 log.
+A normal version 2 open does not read a version 1 log.
 
 The code is `badVersion`.
 
@@ -873,7 +963,7 @@ The exit code is 6.
 
 The error object includes a hint.
 
-The hint states that version 2 cannot read a version 1 log.
+The hint names `export-v1`.
 
 A 0.x store uses `flygraph.db`.
 
@@ -881,11 +971,25 @@ Version 2 does not read `flygraph.db`.
 
 `--version` writes JSON.
 
-Export a version 1 store with the version 1 program, then write the data into a new version 2 store.
+## Migration from version 1.x
 
-`event list` on version 2 writes the full op payload.
+Keep the version 1 directory unchanged.
 
-`batch` can import those ops.
+Run `flygraph --dir OLD export-v1`.
+
+Read `genesisTime` from the success object.
+
+Create a new store:
+
+```
+flygraph --dir NEW --now GENESIS init
+```
+
+Send the `ops` array to `flygraph --dir NEW batch --replay`.
+
+The replay writes each original timestamp.
+
+Lease expiry uses that timestamp.
 
 ## Migration from version 0.2.0
 
@@ -912,13 +1016,13 @@ Skip a second record of a live edge id.
 
 A second live record is `edgeExists`.
 
-Write one batch per original `recorded_at`.
+Put `time` on each op.
 
-Pass `--now` equal to `recorded_at` times 1000.
+`time` is `recorded_at` times 1000.
 
-Create a new empty version 2 store.
+Create a new version 2 store with `--now` equal to the first `time`.
 
-Send each batch on stdin to `flygraph batch`.
+Send the ops to `flygraph batch --replay`.
 
 ## Agent pattern
 

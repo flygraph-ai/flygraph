@@ -2,7 +2,7 @@ use crate::args::Format;
 use crate::json::{array, bool_text, escape, i64_text, object, opt_string, string_list, u64_text};
 use flygraph_core::{
     ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, EdgeView, LogEvent, NodeAction, NodeKindAction,
-    NodeKindRow, NodeRow, NodeView, Op, Record, decode_record,
+    NodeKindRow, NodeRow, NodeView, Op, Record, V1Export, V1TimedOp, decode_record,
 };
 
 pub fn ok_id(id: u64) -> String {
@@ -267,6 +267,29 @@ fn push_op_fields(fields: &mut Vec<(&'static str, String)>, op: &Op) {
 pub fn batch_json(ids: &[u64]) -> String {
     let items: Vec<String> = ids.iter().map(|id| u64_text(*id)).collect();
     object(&[("ok", bool_text(true)), ("ids", array(&items))])
+}
+
+pub fn export_v1_json(exported: &V1Export) -> String {
+    let items: Vec<String> = exported.ops.iter().map(timed_op_json).collect();
+    object(&[
+        ("ok", bool_text(true)),
+        ("genesisTime", i64_text(exported.genesis_time)),
+        ("ops", array(&items)),
+    ])
+}
+
+fn timed_op_json(item: &V1TimedOp) -> String {
+    let mut fields = vec![("time", i64_text(item.time))];
+    push_op_fields(&mut fields, &item.op);
+    object(&fields)
+}
+
+pub fn export_v1_text(exported: &V1Export) -> String {
+    let mut lines = vec![format!("genesisTime {}", exported.genesis_time)];
+    for item in &exported.ops {
+        lines.push(timed_op_json(item));
+    }
+    lines.join("\n")
 }
 
 pub fn entity_json(id: u64, kind: &str) -> String {

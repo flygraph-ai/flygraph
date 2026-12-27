@@ -106,34 +106,6 @@ flygraph --dir ./store --now 1000 init
 
 Stay inside the project directory. Use a relative `--dir` path or `$CWD/.flygraph/`. The later examples use the default `$CWD/.flygraph/` store.
 
-## Multiple subgraphs in one store
-
-One `.flygraph/` ledger can hold more than one logical subgraph.
-
-Give each node a namespaced key of the form `<scope>:<name>`:
-
-```
-flygraph --now 1000 node create --key alpha:task-1 --kind scope --value alpha --kind task
-flygraph --now 1000 node create --key beta:task-1 --kind scope=beta --kind task
-```
-
-`--kind KIND=VALUE` sets that kind value on create.
-
-A per-subgraph kind also works: `--kind alpha-task`.
-
-Read one subgraph with the real list filters:
-
-```
-flygraph --now 1000 node list --kind scope --value alpha
-flygraph --now 1000 node list --value alpha --value-kind scope
-flygraph --now 1000 node list --kind alpha-task
-flygraph --now 1000 edge list --kind depends
-```
-
-`event list`, `node ready`, and `batch --expect-last-id` operate on the whole store.
-
-Use a separate `--dir` store when two subgraphs need independent write contention or history isolation.
-
 A normal version 2 open does not read a version 1 log. The error code is `badVersion`. The hint names `export-v1`. Version 2 does not open a 0.x `flygraph.db` store. `status` then returns `notFound` with a legacy hint that names `docs/guide.md`. `init` refuses that directory with `legacyStore`. `--version` writes JSON.
 
 To migrate a version 1 store, run `flygraph --dir OLD export-v1`. Create the new store with `--now` equal to `genesisTime`. Send `ops` to `batch --replay`. The command does not change the version 1 log. If a version 1 event has no lossless version 2 form, `export-v1` fails with `emptyKind` or `edgeExists` and writes `expectedSeq`.
@@ -167,6 +139,57 @@ The program writes:
 ```
 {"ok":true,"kinds":["person","task","depends","reviews","answered"]}
 ```
+
+## Multiple subgraphs in one store
+
+One `.flygraph/` ledger can hold more than one logical subgraph.
+
+These commands use a separate store so the later tutorial ids stay unchanged. Register every node kind and every edge kind before use:
+
+```
+flygraph --dir ./subgraphs --now 1000 init
+flygraph --dir ./subgraphs --now 1000 vocab add task
+flygraph --dir ./subgraphs --now 1000 vocab add scope
+flygraph --dir ./subgraphs --now 1000 vocab add alpha:depends
+flygraph --dir ./subgraphs --now 1000 vocab add beta:depends
+```
+
+Give each node a namespaced key of the form `<scope>:<name>`:
+
+```
+flygraph --dir ./subgraphs --now 1000 node create --key alpha:task-1 --kind scope --value alpha --kind task
+flygraph --dir ./subgraphs --now 1000 node create --key alpha:task-2 --kind scope --value alpha --kind task
+flygraph --dir ./subgraphs --now 1000 node create --key beta:task-1 --kind scope=beta --kind task
+flygraph --dir ./subgraphs --now 1000 node create --key beta:task-2 --kind scope=beta --kind task
+```
+
+`--kind KIND=VALUE` sets that kind value on create.
+
+A per-subgraph kind also works: `--kind alpha-task`. Register that kind with `vocab add` before use.
+
+Read the nodes of one subgraph with the node list filters:
+
+```
+flygraph --dir ./subgraphs --now 1000 node list --kind scope --value alpha
+flygraph --dir ./subgraphs --now 1000 node list --value alpha --value-kind scope
+```
+
+`edge list --kind KIND` filters by edge kind on the whole store. `edge list --kind depends` returns `depends` edges from every subgraph.
+
+To keep edges inside one subgraph, record a namespaced edge kind and list that kind:
+
+```
+flygraph --dir ./subgraphs --now 1000 edge record --src-key alpha:task-1 --dst-key alpha:task-2 alpha:depends
+flygraph --dir ./subgraphs --now 1000 edge record --src-key beta:task-1 --dst-key beta:task-2 beta:depends
+flygraph --dir ./subgraphs --now 1000 edge list --kind alpha:depends
+flygraph --dir ./subgraphs --now 1000 edge list --src-key alpha:task-1
+```
+
+`--src-key KEY` and `--dst-key KEY` keep edges whose endpoints have those keys.
+
+`event list`, `node ready`, and `batch --expect-last-id` operate on the whole store.
+
+Use a separate `--dir` store when two subgraphs need independent write contention or history isolation.
 
 ## Nodes
 
@@ -365,7 +388,7 @@ flygraph --now 1000 event list --after 1 --limit 10
 flygraph --now 1000 event list --tail 10
 ```
 
-`--limit N` keeps the first `N` events. `--tail N` keeps the last `N` events. Both keep ascending event-id order. When `--limit` or `--tail` is active, JSON includes `total` and `truncated`. `truncated` is `true` when more events remain after that page. `truncated` is `false` when the page holds every remaining event. `--after` and `--as-of` apply before `--limit` or `--tail`. `--limit` and `--tail` together are a usage error. Unbounded `event list` omits `total` and `truncated`.
+`--limit N` keeps the first `N` events. `--tail N` keeps the last `N` events. Both keep ascending event-id order. When `--limit` or `--tail` is active, JSON includes `total` and `truncated`. `truncated` is `true` when the window omits any matching event. `truncated` is `false` when the page holds every matching event. `--after` and `--as-of` apply before `--limit` or `--tail`. `--limit` and `--tail` together are a usage error. Unbounded `event list` omits `total` and `truncated`.
 
 Write many ops as one frame:
 

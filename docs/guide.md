@@ -36,9 +36,9 @@ The command does not create files.
 
 One store can hold more than one logical subgraph.
 
-Use namespaced keys such as `alpha:task-1`. Mark a subgraph with `--kind scope --value alpha`, or with a per-subgraph kind.
+Use namespaced keys such as `alpha:task-1`. Mark a subgraph with `--kind scope --value alpha`, or with a per-subgraph kind. Register each kind with `vocab add` before `node create`.
 
-Read one subgraph with `node list --kind scope --value alpha` or `edge list --kind depends`.
+Read the nodes of one subgraph with `node list --kind scope --value alpha`. `edge list --kind KIND` filters by edge kind on the whole store. Use a namespaced edge kind such as `alpha:depends`, or `--src-key` and `--dst-key`, to keep edges inside one subgraph.
 
 `event list`, `node ready`, and `--expect-last-id` operate on the whole store. Use a separate `--dir` store when two subgraphs need independent write contention or history isolation.
 
@@ -590,9 +590,9 @@ When `--limit` or `--tail` is active, JSON includes `"total"` and `"truncated"`.
 
 The program omits those fields when the result is unbounded.
 
-`"truncated"` is `true` when more events remain after the page.
+`"truncated"` is `true` when the window omits any matching event.
 
-`"truncated"` is `false` when the page holds every remaining event.
+`"truncated"` is `false` when the page holds every matching event.
 
 `--after ID` and `--as-of ID` apply before `--limit` or `--tail`.
 

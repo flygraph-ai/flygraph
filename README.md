@@ -60,7 +60,9 @@ Use `--now` to set the clock in Unix milliseconds.
 
 Use `--as-of` to read a past event id.
 
-Use `--key KEY` to name a live node on `node set-kind`, `node unset-kind`, `node retire`, and `node history`.
+Use `--key KEY` to name a node on `node set-kind`, `node unset-kind`, `node retire`, and `node history`.
+
+`node history --key KEY` can read a live key or a retired key.
 
 Use `--src-key KEY` and `--dst-key KEY` on `edge record` and `edge list`.
 

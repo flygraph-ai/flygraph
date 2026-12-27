@@ -1767,4 +1767,51 @@ proptest! {
         prop_assert_eq!(missing.status.code(), Some(3));
         prop_assert!(!stderr_text(&missing).contains("\"id\":0"));
     }
+
+    #[test]
+    fn timed_batch_replay_matches_oracle(count in 1usize..6, rewind in any::<bool>()) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
+        let mut body = String::from("[");
+        let mut index = 0usize;
+        while index < count {
+            if index > 0 {
+                body.push(',');
+            }
+            let time = 20 + index as i64;
+            body.push_str(&format!(
+                "{{\"time\":{time},\"op\":\"createNode\",\"key\":\"k{index}\",\"kind\":\"task\",\"value\":\"v{index}\"}}"
+            ));
+            index += 1;
+        }
+        body.push(']');
+        let batch = run_stdin(&store, &["batch", "--replay"], &body);
+        prop_assert_eq!(batch.status.code(), Some(0));
+        let state = oracle_state(&store);
+        prop_assert_eq!(oracle::active_nodes(&state).len(), count);
+        for view in oracle::active_nodes(&state) {
+            prop_assert_eq!(
+                ok(&store, &["node", "get", &view.node.to_string()]),
+                json_line(&node_get_json(&view))
+            );
+        }
+        let last = state.last_id();
+        if rewind {
+            let bad = "[{\"time\":1,\"op\":\"addKind\",\"kind\":\"late\"}]";
+            let rejected = run_stdin(&store, &["batch", "--replay"], bad);
+            prop_assert_eq!(rejected.status.code(), Some(5));
+            prop_assert!(stderr_text(&rejected).contains("clockRewind"));
+            prop_assert_eq!(oracle_state(&store).last_id(), last);
+        }
+        let stale = run_stdin(
+            &store,
+            &["batch", "--replay", "--expect-last-id", "1"],
+            "[{\"time\":40,\"op\":\"addKind\",\"kind\":\"late\"}]",
+        );
+        prop_assert_eq!(stale.status.code(), Some(4));
+        prop_assert!(stderr_text(&stale).contains("expectLastId"));
+        prop_assert_eq!(oracle_state(&store).last_id(), last);
+    }
 }

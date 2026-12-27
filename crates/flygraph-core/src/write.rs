@@ -1,6 +1,6 @@
 use crate::error::CoreError;
 use crate::observe::{KeyLookup, key_lookup};
-use crate::replay::write_event;
+use crate::replay::stage_event;
 use crate::state::State;
 use flygraph_spec::{ClaimId, EdgeId, EventId, LogEvent, NodeId, Op, Reject};
 
@@ -143,13 +143,12 @@ pub fn apply_write_ops(
     for (index, write_op) in ops.iter().enumerate() {
         let op = lower_write_op(&current, ops, &created, index, write_op)?;
         let creates_node = matches!(op, Op::CreateNode { .. });
-        let (event, next) = write_event(&current, now, &op)
+        let event = stage_event(&mut current, now, &op)
             .map_err(|reject| CoreError::BatchRejected { index, reject })?;
         let seq = event.seq;
         ids.push(EventId::new(seq));
         events.push(event);
         created.push(creates_node.then_some(NodeId::new(seq)));
-        current = next;
     }
     Ok((events, ids, current))
 }
@@ -182,14 +181,13 @@ pub fn apply_timed_write_ops(
         }
         let op = lower_write_op(&current, &write_ops, &created, index, write_op)?;
         let creates_node = matches!(op, Op::CreateNode { .. });
-        let (event, next) = write_event(&current, *op_time, &op)
+        let event = stage_event(&mut current, *op_time, &op)
             .map_err(|reject| CoreError::BatchRejected { index, reject })?;
         prev_time = event.timestamp;
         let seq = event.seq;
         ids.push(EventId::new(seq));
         events.push(event);
         created.push(creates_node.then_some(NodeId::new(seq)));
-        current = next;
     }
     Ok((events, ids, current))
 }

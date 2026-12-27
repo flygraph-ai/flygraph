@@ -2339,3 +2339,105 @@ fn retire_mine_and_reject_key(graph: &mut Graph) {
         other => panic!("retired key {other:?}"),
     }
 }
+
+#[test]
+fn failed_batch_op_rolls_back_state_and_log() {
+    let dir = TempDir::new();
+    let mut graph = open_graph(dir.path());
+    seed_rollback_graph(&mut graph);
+    let before_state = match graph.state() {
+        Some(state) => state.clone(),
+        None => panic!("state"),
+    };
+    let before_log = read_log(dir.path());
+    reject_rollback_batch(&mut graph);
+    match graph.state() {
+        Some(state) => assert_eq!(state, &before_state),
+        None => panic!("state after reject"),
+    }
+    assert_eq!(read_log(dir.path()), before_log);
+    assert_rollback_followup(&mut graph);
+}
+
+fn seed_rollback_graph(graph: &mut Graph) {
+    write_op(
+        graph,
+        Op::AddKind {
+            kind: "task".to_string(),
+        },
+    );
+    write_op(
+        graph,
+        Op::CreateNode {
+            key: Some("keep".to_string()),
+            kind: "task".to_string(),
+            value: Some("v".to_string()),
+        },
+    );
+}
+
+fn read_log(dir: &Path) -> Vec<u8> {
+    match fs::read(log_path(dir)) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("read"),
+    }
+}
+
+fn reject_rollback_batch(graph: &mut Graph) {
+    match graph.write_batch(&[
+        Op::AddKind {
+            kind: "note".to_string(),
+        },
+        Op::CreateNode {
+            key: Some("next".to_string()),
+            kind: "task".to_string(),
+            value: Some("w".to_string()),
+        },
+        Op::AddKind {
+            kind: "task".to_string(),
+        },
+        Op::CreateNode {
+            key: Some("later".to_string()),
+            kind: "task".to_string(),
+            value: None,
+        },
+    ]) {
+        Err(CoreError::BatchRejected {
+            index: 2,
+            reject: Reject::KindExists,
+        }) => {}
+        other => panic!("batch reject {other:?}"),
+    }
+}
+
+fn assert_rollback_followup(graph: &mut Graph) {
+    write_op(
+        graph,
+        Op::AddKind {
+            kind: "note".to_string(),
+        },
+    );
+    write_op(
+        graph,
+        Op::CreateNode {
+            key: Some("next".to_string()),
+            kind: "task".to_string(),
+            value: Some("w".to_string()),
+        },
+    );
+    assert_eq!(
+        graph.kinds_of(),
+        vec!["task".to_string(), "note".to_string()]
+    );
+    match graph.node_by_key("next") {
+        Some(view) => assert_eq!(
+            view.kinds,
+            vec![("task".to_string(), Some("w".to_string()))]
+        ),
+        None => panic!("next"),
+    }
+    match graph.node_by_key("later") {
+        None => {}
+        Some(_) => panic!("later leaked"),
+    }
+}

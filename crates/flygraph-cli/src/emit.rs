@@ -116,8 +116,8 @@ pub fn edge_json(state: &State, view: &EdgeView) -> String {
         ("src", u64_text(view.src.get())),
         ("dst", u64_text(view.dst.get())),
         ("kind", escape(&view.kind)),
-        ("src_key", opt_string(&node_key(state, view.src))),
-        ("dst_key", opt_string(&node_key(state, view.dst))),
+        ("srcKey", opt_string(&node_key(state, view.src))),
+        ("dstKey", opt_string(&node_key(state, view.dst))),
     ])
 }
 
@@ -128,8 +128,8 @@ pub fn edge_get_json(state: &State, view: &EdgeView) -> String {
         ("src", u64_text(view.src.get())),
         ("dst", u64_text(view.dst.get())),
         ("kind", escape(&view.kind)),
-        ("src_key", opt_string(&node_key(state, view.src))),
-        ("dst_key", opt_string(&node_key(state, view.dst))),
+        ("srcKey", opt_string(&node_key(state, view.src))),
+        ("dstKey", opt_string(&node_key(state, view.dst))),
     ])
 }
 

@@ -7,6 +7,10 @@ pub struct CliClock {
 }
 
 impl CliClock {
+    pub fn explicit(now_flag: Option<i64>) -> bool {
+        now_flag.is_some() || std::env::var_os(NOW_ENV).is_some()
+    }
+
     pub fn from_flag(now: Option<i64>) -> Result<Self, ()> {
         if let Some(value) = now {
             return Ok(Self { fixed: Some(value) });

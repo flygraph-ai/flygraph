@@ -117,6 +117,17 @@ fn run(dir: &Path, args: &[&str]) -> Output {
     run_now(dir, "10", args)
 }
 
+fn run_wall(dir: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(flygraph_bin());
+    command.arg("--dir").arg(dir);
+    command.args(args);
+    command.env_remove("FLYGRAPH_NOW");
+    match command.output() {
+        Ok(output) => output,
+        Err(_) => panic!("spawn {}", flygraph_bin().display()),
+    }
+}
+
 fn run_now(dir: &Path, now: &str, args: &[&str]) -> Output {
     let mut command = Command::new(flygraph_bin());
     command.arg("--dir").arg(dir);
@@ -221,11 +232,8 @@ fn view_state(dir: &Path, as_of: Option<u64>) -> oracle::Store {
     }
 }
 
-fn view_ts(state: &oracle::Store, now: i64, as_of: Option<u64>) -> i64 {
-    match as_of {
-        Some(_) => state.last_time(),
-        None => oracle::effective_time(state, now),
-    }
+fn view_ts(state: &oracle::Store, now: i64, _as_of: Option<u64>) -> i64 {
+    oracle::effective_time(state, now)
 }
 
 fn escape(text: &str) -> String {
@@ -383,8 +391,8 @@ fn edge_json(state: &oracle::Store, view: &EdgeView) -> String {
         ("src", view.src.to_string()),
         ("dst", view.dst.to_string()),
         ("kind", escape(&view.kind)),
-        ("src_key", node_key_json(state, view.src)),
-        ("dst_key", node_key_json(state, view.dst)),
+        ("srcKey", node_key_json(state, view.src)),
+        ("dstKey", node_key_json(state, view.dst)),
     ])
 }
 
@@ -1915,19 +1923,17 @@ fn seed_prop_claim(store: &Path) -> (u64, u64) {
 }
 
 fn assert_as_of_stable(store: &Path, as_of: &str, args: &[&str]) -> String {
-    let mut early_args = vec!["--as-of", as_of];
-    early_args.extend_from_slice(args);
-    let mut late_args = vec!["--as-of", as_of];
-    late_args.extend_from_slice(args);
-    let early = run_now(store, "15", &early_args);
-    let late = run_now(store, "40", &late_args);
-    if early.status.code() != Some(0) || late.status.code() != Some(0) {
+    let mut as_of_args = vec!["--as-of", as_of];
+    as_of_args.extend_from_slice(args);
+    let first = run_wall(store, &as_of_args);
+    let second = run_wall(store, &as_of_args);
+    if first.status.code() != Some(0) || second.status.code() != Some(0) {
         panic!("as-of command");
     }
-    if stdout_text(&early) != stdout_text(&late) {
+    if stdout_text(&first) != stdout_text(&second) {
         panic!("as-of drifted");
     }
-    stdout_text(&late)
+    stdout_text(&second)
 }
 
 #[test]
@@ -1948,12 +1954,19 @@ fn as_of_claim_and_ready_ignore_advanced_now() {
     if stdout_text(&live).contains(&format!("\"claim\":{claim}")) {
         panic!("live list kept expired {}", stdout_text(&live));
     }
-    let got = run_now(
+    let got = run_wall(
         &store,
-        "40",
         &["--as-of", &as_of, "claim", "get", &claim.to_string()],
     );
     if !stdout_text(&got).contains("\"status\":\"leased\"") {
         panic!("as-of get {}", stdout_text(&got));
+    }
+    let expired = run_now(
+        &store,
+        "40",
+        &["--as-of", &as_of, "claim", "get", &claim.to_string()],
+    );
+    if !stdout_text(&expired).contains("\"status\":\"expired\"") {
+        panic!("explicit now as-of get {}", stdout_text(&expired));
     }
 }

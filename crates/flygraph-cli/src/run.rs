@@ -768,7 +768,18 @@ fn view_state(graph: &Graph, as_of_id: Option<u64>) -> CliResult<State> {
 }
 
 fn view_ts(invocation: &Invocation, state: &State, graph: &Graph) -> i64 {
-    observation_time(state, graph.now_ms(), invocation.as_of.is_some())
+    observation_time(
+        state,
+        graph.now_ms(),
+        historical_as_of(invocation, state) && !CliClock::explicit(invocation.now),
+    )
+}
+
+fn historical_as_of(invocation: &Invocation, state: &State) -> bool {
+    match invocation.as_of {
+        Some(id) => id <= state.last_id(),
+        None => false,
+    }
 }
 
 fn write_status(invocation: &Invocation, graph: &Graph) -> CliResult<()> {

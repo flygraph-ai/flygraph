@@ -88,6 +88,17 @@ fn run(dir: &Path, args: &[&str]) -> Output {
     run_now(dir, "10", args)
 }
 
+fn run_wall(dir: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(flygraph_bin());
+    command.arg("--dir").arg(dir);
+    command.args(args);
+    command.env_remove("FLYGRAPH_NOW");
+    match command.output() {
+        Ok(output) => output,
+        Err(_) => panic!("spawn"),
+    }
+}
+
 fn stdout_text(output: &Output) -> String {
     match String::from_utf8(output.stdout.clone()) {
         Ok(text) => text,
@@ -162,18 +173,16 @@ fn seed_claim(dir: &Path) -> (u64, u64) {
 }
 
 fn assert_same_as_of(dir: &Path, as_of: &str, args: &[&str]) -> String {
-    let mut early_args = vec!["--as-of", as_of];
-    early_args.extend_from_slice(args);
-    let mut late_args = vec!["--as-of", as_of];
-    late_args.extend_from_slice(args);
-    let early = run_now(dir, "15", &early_args);
-    let late = run_now(dir, "40", &late_args);
-    assert_ok(&early);
-    assert_ok(&late);
-    if stdout_text(&early) != stdout_text(&late) {
+    let mut as_of_args = vec!["--as-of", as_of];
+    as_of_args.extend_from_slice(args);
+    let first = run_wall(dir, &as_of_args);
+    let second = run_wall(dir, &as_of_args);
+    assert_ok(&first);
+    assert_ok(&second);
+    if stdout_text(&first) != stdout_text(&second) {
         panic!("as-of drifted");
     }
-    stdout_text(&late)
+    stdout_text(&second)
 }
 
 #[test]
@@ -235,14 +244,91 @@ fn claim_get_expiry_boundaries_match_list() {
     if !stdout_text(&text).contains(" expired ") {
         panic!("text {}", stdout_text(&text));
     }
-    let as_of = run_now(
+    let as_of = run_wall(
         store.as_path(),
-        "40",
         &["--as-of", &claim_text, "claim", "get", &claim_text],
     );
     assert_ok(&as_of);
     if !stdout_text(&as_of).contains("\"status\":\"leased\"") {
         panic!("as-of get {}", stdout_text(&as_of));
+    }
+}
+
+fn assert_as_of_claims(dir: &Path, as_of: &str, claim: u64, present: bool) {
+    let listed = run_wall(dir, &["--as-of", as_of, "claim", "list"]);
+    assert_ok(&listed);
+    let found = stdout_text(&listed).contains(&format!("\"claim\":{claim}"));
+    if found != present {
+        panic!("as-of {as_of} {}", stdout_text(&listed));
+    }
+}
+
+fn assert_as_of_effective(dir: &Path, as_of: &str, effective: &str) {
+    let status = run_wall(dir, &["--as-of", as_of, "status"]);
+    assert_ok(&status);
+    if !stdout_text(&status).contains(&format!("\"effectiveTime\":{effective}")) {
+        panic!("status as-of {as_of} {}", stdout_text(&status));
+    }
+}
+
+#[test]
+fn as_of_past_last_event_uses_live_effective_time() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let (_node, claim) = seed_claim(store.as_path());
+    let last = claim.to_string();
+    let next = (claim + 1).to_string();
+    assert_as_of_claims(store.as_path(), &last, claim, true);
+    assert_as_of_effective(store.as_path(), &last, "10");
+    assert_as_of_claims(store.as_path(), &next, claim, false);
+    assert_as_of_claims(store.as_path(), "999999", claim, false);
+    let live = run_wall(store.as_path(), &["claim", "list"]);
+    assert_ok(&live);
+    if stdout_text(&live).contains(&format!("\"claim\":{claim}")) {
+        panic!("live {}", stdout_text(&live));
+    }
+    let future_status = run_wall(store.as_path(), &["--as-of", &next, "status"]);
+    assert_ok(&future_status);
+    if stdout_text(&future_status).contains("\"effectiveTime\":10") {
+        panic!("future status {}", stdout_text(&future_status));
+    }
+}
+
+#[test]
+fn as_of_honors_explicit_now_after_expiry() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let (_node, claim) = seed_claim(store.as_path());
+    let as_of = claim.to_string();
+    let listed = run(
+        store.as_path(),
+        &["--as-of", &as_of, "--now", "25", "claim", "list"],
+    );
+    assert_ok(&listed);
+    if stdout_text(&listed).contains(&format!("\"claim\":{claim}")) {
+        panic!("explicit now list {}", stdout_text(&listed));
+    }
+    let got = run(
+        store.as_path(),
+        &["--as-of", &as_of, "--now", "25", "claim", "get", &as_of],
+    );
+    assert_ok(&got);
+    if !stdout_text(&got).contains("\"status\":\"expired\"") {
+        panic!("explicit now get {}", stdout_text(&got));
+    }
+    let status = run(
+        store.as_path(),
+        &["--as-of", &as_of, "--now", "25", "status"],
+    );
+    assert_ok(&status);
+    let status_text = stdout_text(&status);
+    if !status_text.contains("\"now\":25") || !status_text.contains("\"effectiveTime\":25") {
+        panic!("explicit now status {status_text}");
+    }
+    let clock = run_wall(store.as_path(), &["--as-of", &as_of, "clock"]);
+    assert_ok(&clock);
+    if !stdout_text(&clock).contains("\"effectiveTime\":10") {
+        panic!("default as-of clock {}", stdout_text(&clock));
     }
 }
 
@@ -273,15 +359,15 @@ fn edge_list_and_get_include_endpoint_keys() {
     let listed_text = stdout_text(&listed);
     if !listed_text.contains(&format!("\"src\":{src}"))
         || !listed_text.contains(&format!("\"dst\":{dst}"))
-        || !listed_text.contains("\"src_key\":\"src-a\"")
-        || !listed_text.contains("\"dst_key\":null")
+        || !listed_text.contains("\"srcKey\":\"src-a\"")
+        || !listed_text.contains("\"dstKey\":null")
     {
         panic!("edge list {listed_text}");
     }
     let got = run(store.as_path(), &["edge", "get", &edge.to_string()]);
     assert_ok(&got);
     let got_text = stdout_text(&got);
-    if !got_text.contains("\"src_key\":\"src-a\"") || !got_text.contains("\"dst_key\":null") {
+    if !got_text.contains("\"srcKey\":\"src-a\"") || !got_text.contains("\"dstKey\":null") {
         panic!("edge get {got_text}");
     }
     let text = run(

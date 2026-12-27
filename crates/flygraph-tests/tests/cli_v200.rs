@@ -697,3 +697,93 @@ fn review_blockers_and_flag_nits() {
         "invalidUtf8",
     );
 }
+
+#[test]
+fn batch_surrogate_pairs_and_unknown_fields() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed_kinds(store.as_path());
+    assert_ok(&run(store.as_path(), &["vocab", "add", "doc"]));
+    let array = run_stdin(
+        store.as_path(),
+        &["batch"],
+        "[{\"op\":\"createNode\",\"kind\":\"doc\",\"key\":\"\\ud83d\\ude00\",\"value\":\"\\uD83D\\uDE00\"}]",
+    );
+    assert_ok(&array);
+    let listed = run(store.as_path(), &["node", "list", "--key", "😀"]);
+    assert_ok(&listed);
+    if !stdout_text(&listed).contains("😀") {
+        panic!("array surrogate {}", stdout_text(&listed));
+    }
+    let lines = run_stdin(
+        store.as_path(),
+        &["batch"],
+        "{\"op\":\"createNode\",\"kind\":\"doc\",\"value\":\"\\ud83d\\ude00\"}\n",
+    );
+    assert_ok(&lines);
+    let got = run(
+        store.as_path(),
+        &["node", "list", "--value", "😀", "--value-kind", "doc"],
+    );
+    assert_ok(&got);
+    if stdout_text(&got).matches("\"node\":").count() < 2 {
+        panic!("lines surrogate {}", stdout_text(&got));
+    }
+    assert_fail(
+        &run_stdin(
+            store.as_path(),
+            &["batch"],
+            "[{\"op\":\"createNode\",\"kind\":\"doc\",\"value\":\"\\ud83d\"}]",
+        ),
+        2,
+        "batch",
+    );
+    assert_fail(
+        &run_stdin(
+            store.as_path(),
+            &["batch"],
+            "[{\"op\":\"createNode\",\"kind\":\"doc\",\"value\":\"\\ude00\"}]",
+        ),
+        2,
+        "batch",
+    );
+    assert_fail(
+        &run_stdin(
+            store.as_path(),
+            &["batch"],
+            "[{\"op\":\"addKind\",\"kind\":\"zz\",\"bogus\":1}]",
+        ),
+        2,
+        "batch",
+    );
+    assert_fail(
+        &run_stdin(
+            store.as_path(),
+            &["batch"],
+            "[{\"op\":\"createNode\",\"kind\":\"doc\",\"value\":1}]",
+        ),
+        2,
+        "batch",
+    );
+    assert_ok(&run_stdin(
+        store.as_path(),
+        &["batch"],
+        "[{\"op\":\"createNode\",\"kind\":\"doc\",\"key\":null,\"value\":null}]",
+    ));
+    let events = run(
+        store.as_path(),
+        &["event", "list", "--after", "1", "--limit", "1"],
+    );
+    assert_ok(&events);
+    let event_text = stdout_text(&events);
+    let start = match event_text.find("{\"id\":") {
+        Some(index) => index,
+        None => panic!("event object {event_text}"),
+    };
+    let end = match event_text[start..].find('}') {
+        Some(index) => start + index + 1,
+        None => panic!("event end {event_text}"),
+    };
+    let imported = run_stdin(store.as_path(), &["batch"], &event_text[start..end]);
+    assert_fail(&imported, 5, "kindExists");
+}

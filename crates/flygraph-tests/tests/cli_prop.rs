@@ -1,9 +1,10 @@
 use flygraph_store::log_path;
-use flygraph_tests::oracle::{self, Opened};
+use flygraph_tests::oracle::{self, ClaimRow, ClaimStatus, EdgeView, EntityType, NodeView, Opened};
 use proptest::prelude::*;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -34,6 +35,13 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+struct GraphSeed {
+    nodes: Vec<u64>,
+    edges: Vec<u64>,
+    claims: Vec<u64>,
+    vocab: u64,
 }
 
 fn bin_name() -> &'static str {
@@ -105,26 +113,64 @@ fn build_bin() {
     }
 }
 
-fn run(dir: &Path, args: &[&str]) -> std::process::Output {
+fn run(dir: &Path, args: &[&str]) -> Output {
+    run_now(dir, "10", args)
+}
+
+fn run_now(dir: &Path, now: &str, args: &[&str]) -> Output {
     let mut command = Command::new(flygraph_bin());
     command.arg("--dir").arg(dir);
     command.args(args);
-    command.env("FLYGRAPH_NOW", "10");
+    command.env("FLYGRAPH_NOW", now);
     match command.output() {
         Ok(output) => output,
         Err(_) => panic!("spawn {}", flygraph_bin().display()),
     }
 }
 
+fn run_stdin(dir: &Path, args: &[&str], stdin: &str) -> Output {
+    let mut command = Command::new(flygraph_bin());
+    command.arg("--dir").arg(dir);
+    command.args(args);
+    command.env("FLYGRAPH_NOW", "10");
+    command.stdin(Stdio::piped());
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => panic!("spawn"),
+    };
+    if let Some(mut pipe) = child.stdin.take()
+        && pipe.write_all(stdin.as_bytes()).is_err()
+    {
+        panic!("stdin");
+    }
+    match child.wait_with_output() {
+        Ok(output) => output,
+        Err(_) => panic!("wait"),
+    }
+}
+
+fn stdout_text(output: &Output) -> String {
+    match String::from_utf8(output.stdout.clone()) {
+        Ok(text) => text,
+        Err(_) => panic!("stdout"),
+    }
+}
+
+fn stderr_text(output: &Output) -> String {
+    match String::from_utf8(output.stderr.clone()) {
+        Ok(text) => text,
+        Err(_) => panic!("stderr"),
+    }
+}
+
 fn ok(dir: &Path, args: &[&str]) -> String {
     let output = run(dir, args);
     if output.status.code() != Some(0) {
-        panic!("exit {:?}", output.status.code());
+        panic!("exit {:?} {}", output.status.code(), stderr_text(&output));
     }
-    match String::from_utf8(output.stdout) {
-        Ok(text) => text,
-        Err(_) => panic!("utf8"),
-    }
+    stdout_text(&output)
 }
 
 fn json_id(text: &str) -> u64 {
@@ -167,34 +213,606 @@ fn replay_ready(batches: &[Vec<oracle::LogEvent>]) -> oracle::Store {
     }
 }
 
+fn view_state(dir: &Path, as_of: Option<u64>) -> oracle::Store {
+    let state = oracle_state(dir);
+    match as_of {
+        Some(id) => oracle::as_of(&state, id),
+        None => state,
+    }
+}
+
+fn view_ts(state: &oracle::Store, now: i64) -> i64 {
+    oracle::effective_time(state, now)
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        push_escaped(&mut out, ch);
+    }
+    out.push('"');
+    out
+}
+
+fn push_escaped(out: &mut String, ch: char) {
+    match ch {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\u{08}' => out.push_str("\\b"),
+        '\u{0C}' => out.push_str("\\f"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        c if c.is_control() => push_hex(out, c),
+        c => out.push(c),
+    }
+}
+
+fn push_hex(out: &mut String, ch: char) {
+    out.push_str("\\u");
+    let code = ch as u32;
+    push_nibble(out, (code >> 12) & 0xF);
+    push_nibble(out, (code >> 8) & 0xF);
+    push_nibble(out, (code >> 4) & 0xF);
+    push_nibble(out, code & 0xF);
+}
+
+fn push_nibble(out: &mut String, value: u32) {
+    let digit = match value {
+        0..=9 => b'0' + value as u8,
+        _ => b'a' + (value as u8 - 10),
+    };
+    out.push(digit as char);
+}
+
+fn object(fields: &[(&str, String)]) -> String {
+    let mut out = String::from("{");
+    for (index, (key, value)) in fields.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&escape(key));
+        out.push(':');
+        out.push_str(value);
+    }
+    out.push('}');
+    out
+}
+
+fn array(items: &[String]) -> String {
+    let mut out = String::from("[");
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(item);
+    }
+    out.push(']');
+    out
+}
+
+fn opt_string(value: &Option<String>) -> String {
+    match value {
+        Some(text) => escape(text),
+        None => String::from("null"),
+    }
+}
+
+fn string_list(items: &[String]) -> String {
+    let encoded: Vec<String> = items.iter().map(|item| escape(item)).collect();
+    array(&encoded)
+}
+
+fn bool_text(value: bool) -> String {
+    if value {
+        String::from("true")
+    } else {
+        String::from("false")
+    }
+}
+
+fn kinds_json_array(kinds: &[(String, Option<String>)]) -> String {
+    let items: Vec<String> = kinds
+        .iter()
+        .map(|(kind, value)| object(&[("kind", escape(kind)), ("value", opt_string(value))]))
+        .collect();
+    array(&items)
+}
+
+fn node_json(view: &NodeView) -> String {
+    object(&[
+        ("node", view.node.to_string()),
+        ("key", opt_string(&view.key)),
+        ("kinds", kinds_json_array(&view.kinds)),
+    ])
+}
+
+fn list_json(
+    key: &'static str,
+    items: String,
+    total: Option<u64>,
+    truncated: Option<bool>,
+    unknown: &[String],
+) -> String {
+    let mut fields = vec![("ok", String::from("true")), (key, items)];
+    if let Some(total) = total {
+        fields.push(("total", total.to_string()));
+    }
+    if let Some(truncated) = truncated {
+        fields.push(("truncated", bool_text(truncated)));
+    }
+    if !unknown.is_empty() {
+        fields.push(("unknownKinds", string_list(unknown)));
+    }
+    object(&fields)
+}
+
+fn nodes_json(
+    nodes: &[NodeView],
+    total: Option<u64>,
+    truncated: Option<bool>,
+    unknown: &[String],
+) -> String {
+    let items: Vec<String> = nodes.iter().map(node_json).collect();
+    list_json("nodes", array(&items), total, truncated, unknown)
+}
+
+fn ids_json(
+    ids: &[u64],
+    total: Option<u64>,
+    truncated: Option<bool>,
+    unknown: &[String],
+) -> String {
+    let items: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    list_json("ids", array(&items), total, truncated, unknown)
+}
+
+fn edge_json(view: &EdgeView) -> String {
+    object(&[
+        ("edge", view.edge.to_string()),
+        ("src", view.src.to_string()),
+        ("dst", view.dst.to_string()),
+        ("kind", escape(&view.kind)),
+    ])
+}
+
+fn edges_json(edges: &[EdgeView], unknown: &[String]) -> String {
+    let items: Vec<String> = edges.iter().map(edge_json).collect();
+    list_json("edges", array(&items), None, None, unknown)
+}
+
+fn claim_status(status: ClaimStatus) -> &'static str {
+    match status {
+        ClaimStatus::Leased => "leased",
+        ClaimStatus::Retired => "retired",
+    }
+}
+
+fn claim_json(row: &ClaimRow) -> String {
+    object(&[
+        ("eventId", row.event_id.to_string()),
+        ("claim", row.claim.to_string()),
+        ("node", row.node.to_string()),
+        ("holder", escape(&row.holder)),
+        ("status", escape(claim_status(row.status))),
+        ("expiresAt", row.expires_at.to_string()),
+    ])
+}
+
+fn claims_json(claims: &[ClaimRow], unknown: &[String]) -> String {
+    let items: Vec<String> = claims.iter().map(claim_json).collect();
+    let mut fields = vec![("ok", String::from("true")), ("claims", array(&items))];
+    if !unknown.is_empty() {
+        fields.push(("unknownKinds", string_list(unknown)));
+    }
+    object(&fields)
+}
+
+fn kinds_json(kinds: &[String]) -> String {
+    object(&[("ok", String::from("true")), ("kinds", string_list(kinds))])
+}
+
+fn node_get_json(view: &NodeView) -> String {
+    object(&[
+        ("ok", String::from("true")),
+        ("node", view.node.to_string()),
+        ("key", opt_string(&view.key)),
+        ("kinds", kinds_json_array(&view.kinds)),
+    ])
+}
+
+fn claim_get_json(row: &ClaimRow) -> String {
+    object(&[
+        ("ok", String::from("true")),
+        ("eventId", row.event_id.to_string()),
+        ("claim", row.claim.to_string()),
+        ("node", row.node.to_string()),
+        ("holder", escape(&row.holder)),
+        ("status", escape(claim_status(row.status))),
+        ("expiresAt", row.expires_at.to_string()),
+    ])
+}
+
+fn entity_json(id: u64, kind: &str) -> String {
+    object(&[
+        ("ok", String::from("true")),
+        ("id", id.to_string()),
+        ("type", escape(kind)),
+    ])
+}
+
+fn batch_json(ids: &[u64]) -> String {
+    let items: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    object(&[("ok", String::from("true")), ("ids", array(&items))])
+}
+
+fn json_line(body: &str) -> String {
+    let mut out = String::from(body);
+    out.push('\n');
+    out
+}
+
+fn text_line(body: &str) -> String {
+    let mut out = String::from(body);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn text_node(view: &NodeView) -> String {
+    let kinds = view
+        .kinds
+        .iter()
+        .map(|(kind, value)| match value {
+            Some(text) => format!("{kind}={text}"),
+            None => kind.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    match &view.key {
+        Some(key) => format!("{} {} {}", view.node, key, kinds),
+        None => format!("{} {}", view.node, kinds),
+    }
+}
+
+fn text_nodes(nodes: &[NodeView]) -> String {
+    nodes.iter().map(text_node).collect::<Vec<_>>().join("\n")
+}
+
+fn text_ids(ids: &[u64]) -> String {
+    ids.iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn text_edges(edges: &[EdgeView]) -> String {
+    edges
+        .iter()
+        .map(|view| format!("{} {} {} {}", view.edge, view.src, view.dst, view.kind))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn text_claims(claims: &[ClaimRow]) -> String {
+    claims
+        .iter()
+        .map(|row| {
+            format!(
+                "{} {} {} {} {}",
+                row.claim,
+                row.node,
+                row.holder,
+                claim_status(row.status),
+                row.expires_at
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn window_nodes(
+    nodes: Vec<NodeView>,
+    limit: Option<usize>,
+    tail: Option<usize>,
+) -> (Vec<NodeView>, Option<u64>, Option<bool>) {
+    let total = nodes.len() as u64;
+    if let Some(count) = limit {
+        let truncated = nodes.len() > count;
+        return (
+            nodes.into_iter().take(count).collect(),
+            Some(total),
+            Some(truncated),
+        );
+    }
+    if let Some(count) = tail {
+        let truncated = nodes.len() > count;
+        let skip = nodes.len().saturating_sub(count);
+        return (
+            nodes.into_iter().skip(skip).collect(),
+            Some(total),
+            Some(truncated),
+        );
+    }
+    (nodes, None, None)
+}
+
+fn entity_name(kind: EntityType) -> &'static str {
+    match kind {
+        EntityType::Genesis => "genesis",
+        EntityType::Vocab => "vocab",
+        EntityType::RetiredVocab => "retiredVocab",
+        EntityType::Node => "node",
+        EntityType::RetiredNode => "retiredNode",
+        EntityType::Edge => "edge",
+        EntityType::RetiredEdge => "retiredEdge",
+        EntityType::Claim => "claim",
+        EntityType::RetiredClaim => "retiredClaim",
+        EntityType::Event => "event",
+        EntityType::Unknown => "unknown",
+    }
+}
+
+fn not_found_json(kind: &str, id: u64, actual: Option<&str>) -> String {
+    let mut message = format!("notFound {kind} {id}");
+    if let Some(actual) = actual {
+        message = format!("{message} actualType {actual}");
+    }
+    let mut fields = vec![
+        ("ok", String::from("false")),
+        ("category", escape("notFound")),
+        ("code", escape("notFound")),
+        ("exit", String::from("3")),
+        ("message", escape(&message)),
+        ("kind", escape(kind)),
+        ("id", id.to_string()),
+    ];
+    if let Some(actual) = actual {
+        fields.push(("actualType", escape(actual)));
+    }
+    json_line(&object(&fields))
+}
+
+fn strict_json(unknown: &[String]) -> String {
+    json_line(&object(&[
+        ("ok", String::from("false")),
+        ("category", escape("notFound")),
+        ("code", escape("notFound")),
+        ("exit", String::from("3")),
+        ("message", escape("notFound unknownKinds")),
+        ("unknownKinds", string_list(unknown)),
+    ]))
+}
+
+fn reject_json(code: &str, actual: &str) -> String {
+    let message = format!("{code} actualType {actual}");
+    json_line(&object(&[
+        ("ok", String::from("false")),
+        ("category", escape("notFound")),
+        ("code", escape(code)),
+        ("exit", String::from("3")),
+        ("message", escape(&message)),
+        ("reason", escape("rejected")),
+        ("reject", escape(code)),
+        ("actualType", escape(actual)),
+    ]))
+}
+
+fn usage_json(code: &str, message: &str) -> String {
+    json_line(&object(&[
+        ("ok", String::from("false")),
+        ("category", escape("invalidInput")),
+        ("code", escape(code)),
+        ("exit", String::from("2")),
+        ("message", escape(message)),
+    ]))
+}
+
+fn claim_has_kind(state: &oracle::Store, node: u64, kinds: &[String]) -> bool {
+    match oracle::node_view(state, node) {
+        Some(view) => kinds
+            .iter()
+            .any(|kind| view.kinds.iter().any(|pair| pair.0 == *kind)),
+        None => false,
+    }
+}
+
+fn filtered_claims(
+    state: &oracle::Store,
+    ts: i64,
+    node: Option<u64>,
+    kinds: &[String],
+) -> Vec<ClaimRow> {
+    let mut claims = oracle::claims_filtered(state, ts, node);
+    if !kinds.is_empty() {
+        claims.retain(|row| claim_has_kind(state, row.node, kinds));
+    }
+    claims
+}
+
+fn live_lookup(kind: &str, actual: EntityType) -> bool {
+    matches!(
+        (kind, actual),
+        ("node", EntityType::Node) | ("edge", EntityType::Edge) | ("claim", EntityType::Claim)
+    )
+}
+
+fn latest_claim(state: &oracle::Store, claim: u64) -> ClaimRow {
+    match state.claims.iter().rev().find(|row| row.claim == claim) {
+        Some(row) => row.clone(),
+        None => panic!("claim {claim}"),
+    }
+}
+
+fn seed_vocab(store: &Path) -> u64 {
+    if run(store, &["init"]).status.code() != Some(0) {
+        panic!("init");
+    }
+    let vocab = json_id(&ok(store, &["vocab", "add", "task"]));
+    for kind in ["done", "depends", "knows"] {
+        if run(store, &["vocab", "add", kind]).status.code() != Some(0) {
+            panic!("vocab {kind}");
+        }
+    }
+    vocab
+}
+
+fn seed_nodes(store: &Path, node_count: usize) -> Vec<u64> {
+    let mut nodes = Vec::new();
+    let mut index = 0usize;
+    while index < node_count {
+        let key = format!("k{index}");
+        let value = format!("v{index}");
+        let kind = if index % 2 == 0 { "task" } else { "done" };
+        let created = ok(
+            store,
+            &[
+                "node", "create", "--key", &key, "--kind", kind, "--value", &value,
+            ],
+        );
+        nodes.push(json_id(&created));
+        index += 1;
+    }
+    nodes
+}
+
+fn seed_edges(store: &Path, nodes: &[u64], edge_count: usize) -> Vec<u64> {
+    let mut edges = Vec::new();
+    let mut index = 0usize;
+    while index < edge_count && nodes.len() >= 2 {
+        let src = nodes[index % nodes.len()];
+        let dst = nodes[(index + 1) % nodes.len()];
+        let kind = if index % 2 == 0 { "depends" } else { "knows" };
+        let recorded = ok(
+            store,
+            &["edge", "record", &src.to_string(), &dst.to_string(), kind],
+        );
+        edges.push(json_id(&recorded));
+        index += 1;
+    }
+    edges
+}
+
+fn seed_claims(store: &Path, nodes: &[u64], claim_count: usize) -> Vec<u64> {
+    let mut claims = Vec::new();
+    let mut index = 0usize;
+    while index < claim_count && !nodes.is_empty() {
+        let node = nodes[index % nodes.len()];
+        let holder = format!("h{index}");
+        let acquired = ok(
+            store,
+            &[
+                "claim",
+                "acquire",
+                &node.to_string(),
+                &holder,
+                "--expires-at",
+                "50",
+            ],
+        );
+        claims.push(json_id(&acquired));
+        index += 1;
+    }
+    claims
+}
+
+fn seed_graph(
+    store: &Path,
+    node_count: usize,
+    edge_count: usize,
+    claim_count: usize,
+    retire_last: bool,
+) -> GraphSeed {
+    let vocab = seed_vocab(store);
+    let nodes = seed_nodes(store, node_count);
+    let edges = seed_edges(store, &nodes, edge_count);
+    let claims = seed_claims(store, &nodes, claim_count);
+    if retire_last && nodes.len() > 1 && claim_count == 0 {
+        let last = nodes[nodes.len() - 1];
+        if run(store, &["node", "retire", &last.to_string()])
+            .status
+            .code()
+            != Some(0)
+        {
+            panic!("retire");
+        }
+    }
+    GraphSeed {
+        nodes,
+        edges,
+        claims,
+        vocab,
+    }
+}
+
+fn assert_stdout(output: &Output, expected: &str) {
+    if output.status.code() != Some(0) {
+        panic!("exit {:?} {}", output.status.code(), stderr_text(output));
+    }
+    let got = stdout_text(output);
+    if got != expected {
+        panic!("stdout {got} expected {expected}");
+    }
+}
+
+fn assert_nodes(dir: &Path, args: &[&str], nodes: &[NodeView], unknown: &[String]) {
+    assert_stdout(
+        &run(dir, args),
+        &json_line(&nodes_json(nodes, None, None, unknown)),
+    );
+    let mut text_args = vec!["--format", "text"];
+    text_args.extend_from_slice(args);
+    assert_stdout(&run(dir, &text_args), &text_line(&text_nodes(nodes)));
+}
+
+fn assert_windowed(
+    dir: &Path,
+    args: &[&str],
+    nodes: &[NodeView],
+    total: u64,
+    truncated: bool,
+    ids_only: bool,
+) {
+    if ids_only {
+        let ids: Vec<u64> = nodes.iter().map(|view| view.node).collect();
+        assert_stdout(
+            &run(dir, args),
+            &json_line(&ids_json(&ids, Some(total), Some(truncated), &[])),
+        );
+        let mut text_args = vec!["--format", "text"];
+        text_args.extend_from_slice(args);
+        assert_stdout(&run(dir, &text_args), &text_line(&text_ids(&ids)));
+        return;
+    }
+    assert_stdout(
+        &run(dir, args),
+        &json_line(&nodes_json(nodes, Some(total), Some(truncated), &[])),
+    );
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(8))]
+    #![proptest_config(ProptestConfig::with_cases(24))]
 
     #[test]
-    fn vocab_add_list_roundtrip(count in 1usize..5) {
+    fn vocab_add_list_roundtrip(count in 1usize..6) {
         let temp = TempDir::new();
         let store = temp.store();
-        let init = run(&store, &["init"]);
-        prop_assert_eq!(init.status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
         let mut index = 0usize;
         while index < count {
             let kind = format!("k{index}");
-            let added = run(&store, &["vocab", "add", &kind]);
-            prop_assert_eq!(added.status.code(), Some(0));
+            prop_assert_eq!(run(&store, &["vocab", "add", &kind]).status.code(), Some(0));
             index += 1;
         }
-        let listed = ok(&store, &["vocab", "list"]);
-        prop_assert!(listed.contains("\"ok\":true"));
         let state = oracle_state(&store);
         let kinds = oracle::kinds_of(&state);
         prop_assert_eq!(kinds.len(), count);
-        let mut seen = 0usize;
-        while seen < count {
-            let kind = format!("k{seen}");
-            prop_assert!(listed.contains(&kind));
-            prop_assert!(kinds.iter().any(|item| item == &kind));
-            seen += 1;
-        }
+        prop_assert_eq!(ok(&store, &["vocab", "list"]), json_line(&kinds_json(&kinds)));
+        prop_assert_eq!(
+            ok(&store, &["--format", "text", "vocab", "list"]),
+            text_line(&kinds.join("\n"))
+        );
         let status = ok(&store, &["status"]);
         let last = 1 + count as u64;
         let needle = format!("\"lastId\":{last}");
@@ -203,7 +821,7 @@ proptest! {
     }
 
     #[test]
-    fn node_record_list_matches_oracle(count in 1usize..4) {
+    fn node_record_list_matches_oracle(count in 1usize..6) {
         let temp = TempDir::new();
         let store = temp.store();
         prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
@@ -215,24 +833,18 @@ proptest! {
             prop_assert_eq!(recorded.status.code(), Some(0));
             index += 1;
         }
-        let listed = ok(&store, &["node", "list"]);
         let state = oracle_state(&store);
         let nodes = oracle::active_nodes(&state);
         prop_assert_eq!(nodes.len(), count);
-        for node in &nodes {
-            let id = format!("\"node\":{}", node.node);
-            prop_assert!(listed.contains(&id));
-            for (kind, value) in &node.kinds {
-                prop_assert!(listed.contains(kind));
-                if let Some(text) = value {
-                    prop_assert!(listed.contains(text));
-                }
-            }
+        assert_nodes(&store, &["node", "list"], &nodes, &[]);
+        for view in &nodes {
+            let got = ok(&store, &["node", "get", &view.node.to_string()]);
+            prop_assert_eq!(got, json_line(&node_get_json(view)));
         }
     }
 
     #[test]
-    fn edge_claim_commands_match_oracle(holders in 1usize..3) {
+    fn edge_claim_commands_match_oracle(holders in 1usize..4) {
         let temp = TempDir::new();
         let store = temp.store();
         prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
@@ -271,54 +883,72 @@ proptest! {
             ));
             index += 1;
         }
-        let edges = ok(&store, &["edge", "list"]);
-        let claims = ok(&store, &["claim", "list"]);
         let state = oracle_state(&store);
         let oracle_edges = oracle::active_edges(&state);
         let oracle_claims = oracle::active_claims(&state, 10);
         prop_assert_eq!(oracle_edges.len(), 1);
         prop_assert_eq!(oracle_edges[0].edge, edge);
-        let edge_needle = format!("\"edge\":{edge}");
-        prop_assert!(edges.contains(&edge_needle));
         prop_assert_eq!(oracle_claims.len(), 1);
         prop_assert_eq!(oracle_claims[0].claim, last_claim);
-        let claim_needle = format!("\"claim\":{last_claim}");
-        prop_assert!(claims.contains(&claim_needle));
-        let holder = format!("h{}", holders - 1);
-        prop_assert!(claims.contains(&holder));
+        prop_assert_eq!(
+            ok(&store, &["edge", "list"]),
+            json_line(&edges_json(&oracle_edges, &[]))
+        );
+        prop_assert_eq!(
+            ok(&store, &["--format", "text", "edge", "list"]),
+            text_line(&text_edges(&oracle_edges))
+        );
+        prop_assert_eq!(
+            ok(&store, &["claim", "list"]),
+            json_line(&claims_json(&oracle_claims, &[]))
+        );
+        prop_assert_eq!(
+            ok(&store, &["--format", "text", "claim", "list"]),
+            text_line(&text_claims(&oracle_claims))
+        );
     }
 
     #[test]
-    fn multi_kind_and_filters_match_oracle(extra in 0usize..3) {
+    fn generated_reads_match_oracle(
+        node_count in 3usize..8,
+        edge_count in 0usize..5,
+        claim_count in 0usize..3,
+        retire_last in 0usize..2,
+        as_of_shift in 0usize..2,
+    ) {
         let temp = TempDir::new();
         let store = temp.store();
-        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
-        prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
-        prop_assert_eq!(run(&store, &["vocab", "add", "done"]).status.code(), Some(0));
-        let node = json_id(&ok(
-            &store,
-            &["node", "create", "--kind", "task", "--value", "v0"],
-        ));
-        let mut index = 0usize;
-        while index < extra {
-            let kind_ok = run(
-                &store,
-                &[
-                    "node",
-                    "set-kind",
-                    &node.to_string(),
-                    "--kind",
-                    "done",
-                ],
-            );
-            if index == 0 {
-                prop_assert_eq!(kind_ok.status.code(), Some(0));
-            }
-            index += 1;
+        let seed = seed_graph(&store, node_count, edge_count, claim_count, retire_last == 1);
+        let live = oracle_state(&store);
+        let as_of = if as_of_shift == 1 {
+            Some(live.last_id().saturating_sub(1).max(1))
+        } else {
+            None
+        };
+        let state = view_state(&store, as_of);
+        let ts = view_ts(&state, 10);
+        let as_of_text = as_of.map(|id| id.to_string());
+        let mut prefix: Vec<&str> = Vec::new();
+        if let Some(text) = as_of_text.as_deref() {
+            prefix.push("--as-of");
+            prefix.push(text);
         }
-        let listed = ok(&store, &["node", "list", "--all-of", "task"]);
-        let state = oracle_state(&store);
-        let nodes = oracle::nodes_filtered(
+        let listed = oracle::nodes_filtered(&state, &[], &[], &[], None, None);
+        let mut list_args = prefix.clone();
+        list_args.extend_from_slice(&["node", "list"]);
+        assert_nodes(&store, &list_args, &listed, &[]);
+        let kinded = oracle::nodes_filtered(
+            &state,
+            &[],
+            &["task".to_string()],
+            &[],
+            None,
+            None,
+        );
+        let mut kind_args = prefix.clone();
+        kind_args.extend_from_slice(&["node", "list", "--kind", "task"]);
+        assert_nodes(&store, &kind_args, &kinded, &[]);
+        let all_of = oracle::nodes_filtered(
             &state,
             &["task".to_string()],
             &[],
@@ -326,79 +956,508 @@ proptest! {
             None,
             None,
         );
-        prop_assert_eq!(nodes.len(), 1);
-        let needle = format!("\"node\":{node}");
-        prop_assert!(listed.contains(&needle));
-        let got = ok(&store, &["node", "get", &node.to_string()]);
-        prop_assert!(got.contains("\"kind\":\"task\""));
-        if extra > 0 {
-            prop_assert!(got.contains("\"kind\":\"done\""));
-        }
-    }
-
-    #[test]
-    fn ready_done_kind_matches_oracle(done in 0usize..2) {
-        let temp = TempDir::new();
-        let store = temp.store();
-        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
-        prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
-        prop_assert_eq!(run(&store, &["vocab", "add", "done"]).status.code(), Some(0));
-        prop_assert_eq!(run(&store, &["vocab", "add", "depends"]).status.code(), Some(0));
-        let src = json_id(&ok(&store, &["node", "create", "--kind", "task"]));
-        let dst = json_id(&ok(&store, &["node", "create", "--kind", "task"]));
-        prop_assert_eq!(
-            run(
-                &store,
-                &[
-                    "edge",
-                    "record",
-                    &src.to_string(),
-                    &dst.to_string(),
-                    "depends",
-                ],
-            )
-            .status
-            .code(),
-            Some(0)
-        );
-        if done == 1 {
-            prop_assert_eq!(
-                run(
-                    &store,
-                    &["node", "set-kind", &dst.to_string(), "--kind", "done"],
-                )
-                .status
-                .code(),
-                Some(0)
-            );
-        }
-        let ready = ok(
-            &store,
-            &[
-                "node",
-                "ready",
-                "--depends-on",
-                "depends",
-                "--done-kind",
-                "done",
-            ],
-        );
-        let state = oracle_state(&store);
-        let oracle_ready = oracle::ready_filtered(
+        let mut all_args = prefix.clone();
+        all_args.extend_from_slice(&["node", "list", "--all-of", "task"]);
+        assert_nodes(&store, &all_args, &all_of, &[]);
+        let ready_all = oracle::ready_filtered(
             &state,
-            10,
+            ts,
+            &[],
+            &[],
+            &["task".to_string()],
+            &[],
+            &[],
+        );
+        let mut ready_all_args = prefix.clone();
+        ready_all_args.extend_from_slice(&["node", "ready", "--all-of", "task"]);
+        assert_nodes(&store, &ready_all_args, &ready_all, &[]);
+        let valued = oracle::nodes_filtered(
+            &state,
+            &[],
+            &[],
+            &[],
+            Some(String::from("task")),
+            Some(String::from("v0")),
+        );
+        let mut value_args = prefix.clone();
+        value_args.extend_from_slice(&["node", "list", "--value", "v0", "--value-kind", "task"]);
+        assert_nodes(&store, &value_args, &valued, &[]);
+        if let Some(view) = oracle::node_by_key(&state, "k0") {
+            let mut key_args = prefix.clone();
+            key_args.extend_from_slice(&["node", "get", "--key", "k0"]);
+            assert_stdout(&run(&store, &key_args), &json_line(&node_get_json(&view)));
+            let mut list_key = prefix.clone();
+            list_key.extend_from_slice(&["node", "list", "--key", "k0"]);
+            assert_nodes(&store, &list_key, std::slice::from_ref(&view), &[]);
+        }
+        let ready = oracle::ready_filtered(&state, ts, &[], &[], &[], &[], &[]);
+        let mut ready_args = prefix.clone();
+        ready_args.extend_from_slice(&["node", "ready"]);
+        assert_nodes(&store, &ready_args, &ready, &[]);
+        let ready_done = oracle::ready_filtered(
+            &state,
+            ts,
             &["depends".to_string()],
             &["done".to_string()],
             &[],
             &[],
             &[],
         );
-        for view in &oracle_ready {
-            let needle = format!("\"node\":{}", view.node);
-            prop_assert!(ready.contains(&needle));
+        let mut done_args = prefix.clone();
+        done_args.extend_from_slice(&[
+            "node",
+            "ready",
+            "--depends-on",
+            "depends",
+            "--done-kind",
+            "done",
+        ]);
+        assert_nodes(&store, &done_args, &ready_done, &[]);
+        let unclaimed = oracle::unclaimed_filtered(&state, ts, &[], &[], &[]);
+        let mut unclaimed_args = prefix.clone();
+        unclaimed_args.extend_from_slice(&["node", "unclaimed"]);
+        assert_nodes(&store, &unclaimed_args, &unclaimed, &[]);
+        let edges = oracle::edges_filtered(&state, Some(String::from("depends")), None, None);
+        let mut edge_args = prefix.clone();
+        edge_args.extend_from_slice(&["edge", "list", "--kind", "depends"]);
+        assert_stdout(
+            &run(&store, &edge_args),
+            &json_line(&edges_json(&edges, &[])),
+        );
+        if let Some(src) = seed.nodes.first() {
+            let src_edges = oracle::edges_filtered(&state, None, Some(*src), None);
+            let src_text = src.to_string();
+            let mut src_args = prefix.clone();
+            src_args.extend_from_slice(&["edge", "list", "--src", &src_text]);
+            assert_stdout(
+                &run(&store, &src_args),
+                &json_line(&edges_json(&src_edges, &[])),
+            );
         }
-        let src_needle = format!("\"node\":{src}");
-        prop_assert_eq!(ready.contains(&src_needle), done == 1);
+        let claims = filtered_claims(&state, ts, seed.nodes.first().copied(), &[]);
+        if let Some(node) = seed.nodes.first() {
+            let node_text = node.to_string();
+            let mut claim_args = prefix.clone();
+            claim_args.extend_from_slice(&["claim", "list", "--node", &node_text]);
+            assert_stdout(
+                &run(&store, &claim_args),
+                &json_line(&claims_json(&claims, &[])),
+            );
+        }
+        let unknown = oracle::unknown_kinds(&state, &["missing".to_string(), "ghost".to_string()]);
+        let mut unknown_args = prefix.clone();
+        unknown_args.extend_from_slice(&["node", "list", "--kind", "missing", "--kind", "ghost"]);
+        assert_nodes(
+            &store,
+            &unknown_args,
+            &oracle::nodes_filtered(
+                &state,
+                &[],
+                &["missing".to_string(), "ghost".to_string()],
+                &[],
+                None,
+                None,
+            ),
+            &unknown,
+        );
+        let mut claim_unknown = prefix.clone();
+        claim_unknown.extend_from_slice(&["claim", "list", "--kind", "missing"]);
+        let claim_rows = filtered_claims(&state, ts, None, &["missing".to_string()]);
+        let claim_unknown_kinds = oracle::unknown_kinds(&state, &["missing".to_string()]);
+        assert_stdout(
+            &run(&store, &claim_unknown),
+            &json_line(&claims_json(&claim_rows, &claim_unknown_kinds)),
+        );
+        let mut strict_args = prefix.clone();
+        strict_args.extend_from_slice(&["node", "ready", "--kind", "missing", "--strict"]);
+        let strict = run(&store, &strict_args);
+        prop_assert_eq!(strict.status.code(), Some(3));
+        prop_assert_eq!(stderr_text(&strict), strict_json(&claim_unknown_kinds));
+        let unknown_cmd = ok(&store, &["unknown-kinds", "--kind", "missing", "--kind", "task"]);
+        prop_assert_eq!(unknown_cmd, json_line(&kinds_json(&claim_unknown_kinds)));
+        if let Some(id) = seed.nodes.first() {
+            let entity = ok(&store, &["entity", &id.to_string()]);
+            prop_assert_eq!(
+                entity,
+                json_line(&entity_json(*id, entity_name(oracle::entity_type(&live, *id))))
+            );
+        }
+        let _ = seed.edges;
+        let _ = seed.claims;
+        let _ = seed.vocab;
+    }
+
+    #[test]
+    fn windowing_matches_oracle(node_count in 3usize..8, limit in 1usize..4, tail in 1usize..4) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        seed_graph(&store, node_count, 0, 0, false);
+        let state = oracle_state(&store);
+        let listed = oracle::nodes_filtered(&state, &[], &[], &[], None, None);
+        let (limited, total, truncated) = window_nodes(listed.clone(), Some(limit), None);
+        let limit_text = limit.to_string();
+        assert_windowed(
+            &store,
+            &["node", "list", "--limit", &limit_text],
+            &limited,
+            total.unwrap_or(0),
+            truncated.unwrap_or(false),
+            false,
+        );
+        let (tailed, tail_total, tail_truncated) = window_nodes(listed.clone(), None, Some(tail));
+        let tail_text = tail.to_string();
+        assert_windowed(
+            &store,
+            &["node", "list", "--tail", &tail_text],
+            &tailed,
+            tail_total.unwrap_or(0),
+            tail_truncated.unwrap_or(false),
+            false,
+        );
+        assert_windowed(
+            &store,
+            &["node", "list", "--limit", &limit_text, "--ids-only"],
+            &limited,
+            total.unwrap_or(0),
+            truncated.unwrap_or(false),
+            true,
+        );
+        let ready = oracle::ready_filtered(&state, 10, &[], &[], &[], &[], &[]);
+        let (ready_limited, ready_total, ready_truncated) =
+            window_nodes(ready, Some(limit), None);
+        assert_windowed(
+            &store,
+            &["node", "ready", "--limit", &limit_text],
+            &ready_limited,
+            ready_total.unwrap_or(0),
+            ready_truncated.unwrap_or(false),
+            false,
+        );
+        let unclaimed = oracle::unclaimed_filtered(&state, 10, &[], &[], &[]);
+        let (unclaimed_limited, unclaimed_total, unclaimed_truncated) =
+            window_nodes(unclaimed, Some(limit), None);
+        assert_windowed(
+            &store,
+            &["node", "unclaimed", "--limit", &limit_text],
+            &unclaimed_limited,
+            unclaimed_total.unwrap_or(0),
+            unclaimed_truncated.unwrap_or(false),
+            false,
+        );
+    }
+
+    #[test]
+    fn ttl_ms_matches_oracle(ttl in 1u64..20) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
+        let node = json_id(&ok(&store, &["node", "create", "--kind", "task"]));
+        let zero = run(
+            &store,
+            &["claim", "acquire", &node.to_string(), "holder", "--ttl-ms", "0"],
+        );
+        prop_assert_eq!(zero.status.code(), Some(2));
+        prop_assert_eq!(stderr_text(&zero), usage_json("ttlMs", "0"));
+        let negative = run(
+            &store,
+            &[
+                "claim",
+                "acquire",
+                &node.to_string(),
+                "holder",
+                "--ttl-ms",
+                "-1",
+            ],
+        );
+        prop_assert_eq!(negative.status.code(), Some(2));
+        prop_assert_eq!(stderr_text(&negative), usage_json("ttlMs", "-1"));
+        let exclusive = run(
+            &store,
+            &[
+                "claim",
+                "acquire",
+                &node.to_string(),
+                "holder",
+                "--expires-at",
+                "50",
+                "--ttl-ms",
+                "5",
+            ],
+        );
+        prop_assert_eq!(exclusive.status.code(), Some(2));
+        prop_assert_eq!(
+            stderr_text(&exclusive),
+            usage_json("exclusiveFlag", "--expires-at --ttl-ms")
+        );
+        prop_assert_eq!(
+            run_now(&store, "100", &["vocab", "add", "note"]).status.code(),
+            Some(0)
+        );
+        let ttl_text = ttl.to_string();
+        let acquired = run_now(
+            &store,
+            "10",
+            &[
+                "claim",
+                "acquire",
+                &node.to_string(),
+                "holder",
+                "--ttl-ms",
+                &ttl_text,
+            ],
+        );
+        prop_assert_eq!(acquired.status.code(), Some(0));
+        let claim = json_id(&stdout_text(&acquired));
+        let state = oracle_state(&store);
+        let row = latest_claim(&state, claim);
+        let expected = oracle::effective_time(&state, 10).saturating_add(ttl as i64);
+        prop_assert_eq!(row.expires_at, expected);
+        prop_assert_eq!(
+            ok(&store, &["claim", "get", &claim.to_string()]),
+            json_line(&claim_get_json(&row))
+        );
+        let transferred = run_now(
+            &store,
+            "10",
+            &[
+                "claim",
+                "transfer",
+                &claim.to_string(),
+                "next",
+                "--ttl-ms",
+                &ttl_text,
+            ],
+        );
+        prop_assert_eq!(transferred.status.code(), Some(0));
+        let moved = json_id(&stdout_text(&transferred));
+        let after = oracle_state(&store);
+        let moved_row = latest_claim(&after, moved);
+        prop_assert_eq!(
+            moved_row.expires_at,
+            oracle::effective_time(&after, 10).saturating_add(ttl as i64)
+        );
+        let overflow = run_now(
+            &store,
+            "9223372036854775807",
+            &[
+                "claim",
+                "transfer",
+                &moved.to_string(),
+                "later",
+                "--ttl-ms",
+                "1",
+            ],
+        );
+        prop_assert_eq!(overflow.status.code(), Some(2));
+        prop_assert_eq!(stderr_text(&overflow), usage_json("ttlMs", "--ttl-ms"));
+    }
+
+    #[test]
+    fn actual_type_matrix_matches_oracle(retire in 0usize..2) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        let seed = seed_graph(&store, 2, 1, 1, false);
+        if retire == 1 {
+            prop_assert_eq!(
+                run(&store, &["vocab", "retire", "knows"]).status.code(),
+                Some(0)
+            );
+            if let Some(node) = seed.nodes.get(1) {
+                prop_assert_eq!(
+                    run(&store, &["node", "retire", &node.to_string()])
+                        .status
+                        .code(),
+                    Some(0)
+                );
+            }
+            if let Some(edge) = seed.edges.first() {
+                prop_assert_eq!(
+                    run(&store, &["edge", "retire", &edge.to_string()])
+                        .status
+                        .code(),
+                    Some(0)
+                );
+            }
+            if let Some(claim) = seed.claims.first() {
+                prop_assert_eq!(
+                    run(&store, &["claim", "retire", &claim.to_string()])
+                        .status
+                        .code(),
+                    Some(0)
+                );
+            }
+        }
+        let state = oracle_state(&store);
+        let lookups = [
+            ("node", 1u64),
+            ("node", seed.vocab),
+            ("node", seed.nodes[0]),
+            ("node", seed.edges[0]),
+            ("node", seed.claims[0]),
+            ("node", 99),
+            ("edge", seed.nodes[0]),
+            ("claim", seed.nodes[0]),
+        ];
+        for (kind, id) in lookups {
+            let command = match kind {
+                "edge" => vec!["edge", "get"],
+                "claim" => vec!["claim", "get"],
+                _ => vec!["node", "get"],
+            };
+            let id_text = id.to_string();
+            let mut args = command;
+            args.push(&id_text);
+            let output = run(&store, &args);
+            let actual = oracle::entity_type(&state, id);
+            if live_lookup(kind, actual) {
+                prop_assert_eq!(output.status.code(), Some(0));
+                continue;
+            }
+            prop_assert_eq!(output.status.code(), Some(3));
+            let actual_name = if matches!(actual, EntityType::Unknown) {
+                None
+            } else {
+                Some(entity_name(actual))
+            };
+            prop_assert_eq!(stderr_text(&output), not_found_json(kind, id, actual_name));
+        }
+        let write = run(&store, &["node", "retire", "1"]);
+        prop_assert_eq!(write.status.code(), Some(3));
+        prop_assert_eq!(stderr_text(&write), reject_json("nodeUnknown", "genesis"));
+        let vocab_write = run(
+            &store,
+            &[
+                "node",
+                "set-kind",
+                &seed.vocab.to_string(),
+                "--kind",
+                "task",
+            ],
+        );
+        prop_assert_eq!(vocab_write.status.code(), Some(3));
+        prop_assert_eq!(
+            stderr_text(&vocab_write),
+            reject_json("nodeUnknown", "vocab")
+        );
+        let edge_write = run(
+            &store,
+            &["edge", "retire", &seed.claims[0].to_string()],
+        );
+        prop_assert_eq!(edge_write.status.code(), Some(3));
+        prop_assert_eq!(
+            stderr_text(&edge_write),
+            reject_json(
+                "edgeUnknown",
+                entity_name(oracle::entity_type(&state, seed.claims[0]))
+            )
+        );
+    }
+
+    #[test]
+    fn key_unset_batch_and_value_file(extra in 0usize..3) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "done"]).status.code(), Some(0));
+        let node = json_id(&ok(
+            &store,
+            &[
+                "node",
+                "create",
+                "--key",
+                "keep",
+                "--kind",
+                "task",
+                "--kind",
+                "done",
+                "--value",
+                "one",
+            ],
+        ));
+        if extra > 0 {
+            prop_assert_eq!(
+                run(
+                    &store,
+                    &["node", "unset-kind", &node.to_string(), "--kind", "done"],
+                )
+                .status
+                .code(),
+                Some(0)
+            );
+        }
+        let state = oracle_state(&store);
+        match oracle::node_by_key(&state, "keep") {
+            Some(view) => {
+                prop_assert_eq!(
+                    ok(&store, &["node", "get", "--key", "keep"]),
+                    json_line(&node_get_json(&view))
+                );
+                if extra > 0 {
+                    prop_assert!(!view.kinds.iter().any(|pair| pair.0 == "done"));
+                }
+            }
+            None => panic!("key"),
+        }
+        let value_path = temp.path.join("value.txt");
+        if fs::write(&value_path, "from-file").is_err() {
+            panic!("value file");
+        }
+        let filed = json_id(&ok(
+            &store,
+            &[
+                "node",
+                "create",
+                "--kind",
+                "task",
+                "--value-file",
+                value_path.to_str().unwrap_or("value.txt"),
+            ],
+        ));
+        let after_file = oracle_state(&store);
+        match oracle::node_view(&after_file, filed) {
+            Some(view) => {
+                prop_assert_eq!(
+                    ok(&store, &["node", "get", &filed.to_string()]),
+                    json_line(&node_get_json(&view))
+                );
+            }
+            None => panic!("file node"),
+        }
+        let batch = run_stdin(
+            &store,
+            &["batch"],
+            "[{\"op\":\"addKind\",\"kind\":\"batchk\"},{\"op\":\"createNode\",\"kind\":\"batchk\",\"key\":\"bk\",\"value\":\"bv\"}]",
+        );
+        prop_assert_eq!(batch.status.code(), Some(0));
+        let after_batch = oracle_state(&store);
+        let batch_id = after_batch.last_id();
+        prop_assert_eq!(
+            stdout_text(&batch),
+            json_line(&batch_json(&[batch_id - 1, batch_id]))
+        );
+        match oracle::node_by_key(&after_batch, "bk") {
+            Some(view) => {
+                prop_assert_eq!(
+                    ok(&store, &["node", "get", "--key", "bk"]),
+                    json_line(&node_get_json(&view))
+                );
+            }
+            None => panic!("batch key"),
+        }
+        let legacy_dir = temp.path.join("legacy");
+        if fs::create_dir_all(&legacy_dir).is_err() {
+            panic!("legacy dir");
+        }
+        if fs::write(legacy_dir.join("flygraph.db"), b"legacy").is_err() {
+            panic!("legacy db");
+        }
+        let legacy = run(&legacy_dir, &["init"]);
+        prop_assert_eq!(legacy.status.code(), Some(2));
+        let legacy_err = stderr_text(&legacy);
+        prop_assert!(legacy_err.contains("legacyStore"));
+        prop_assert!(legacy_err.contains("legacy flygraph.db store; v2 uses log"));
     }
 
     #[test]
@@ -408,17 +1467,11 @@ proptest! {
         prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
         let surplus = run(&store, &["vocab", "add", "task", "extra"]);
         prop_assert_eq!(surplus.status.code(), Some(2));
-        let surplus_err = match String::from_utf8(surplus.stderr) {
-            Ok(text) => text,
-            Err(_) => panic!("stderr"),
-        };
+        let surplus_err = stderr_text(&surplus);
         prop_assert!(surplus_err.contains("unexpectedArg"));
         let unexpected = run(&store, &["vocab", "list", "--kind", "task"]);
         prop_assert_eq!(unexpected.status.code(), Some(2));
-        let unexpected_err = match String::from_utf8(unexpected.stderr) {
-            Ok(text) => text,
-            Err(_) => panic!("stderr"),
-        };
+        let unexpected_err = stderr_text(&unexpected);
         prop_assert!(unexpected_err.contains("unexpectedFlag"));
         prop_assert!(unexpected_err.contains("validFlags"));
         let waited = run(&store, &["--wait", "5", "status"]);
@@ -430,12 +1483,25 @@ proptest! {
         prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
         let listed = run(&store, &["claim", "list", "--kind", "missing"]);
         prop_assert_eq!(listed.status.code(), Some(0));
-        let listed_text = match String::from_utf8(listed.stdout) {
-            Ok(text) => text,
-            Err(_) => panic!("stdout"),
-        };
-        prop_assert!(listed_text.contains("unknownKinds"));
+        let state = oracle_state(&store);
+        let unknown = oracle::unknown_kinds(&state, &["missing".to_string()]);
+        let claims = filtered_claims(&state, 10, None, &["missing".to_string()]);
+        prop_assert_eq!(
+            stdout_text(&listed),
+            json_line(&claims_json(&claims, &unknown))
+        );
         let value_file = run(&store, &["node", "list", "--value-file", "x"]);
         prop_assert_eq!(value_file.status.code(), Some(2));
+        let now_status = run_now(&store, "25", &["status"]);
+        prop_assert_eq!(now_status.status.code(), Some(0));
+        prop_assert!(stdout_text(&now_status).contains("\"now\":25"));
+        let as_of = run(&store, &["--as-of", "1", "node", "list"]);
+        prop_assert_eq!(as_of.status.code(), Some(0));
+        let genesis = oracle::as_of(&state, 1);
+        let genesis_nodes = oracle::nodes_filtered(&genesis, &[], &[], &[], None, None);
+        prop_assert_eq!(
+            stdout_text(&as_of),
+            json_line(&nodes_json(&genesis_nodes, None, None, &[]))
+        );
     }
 }

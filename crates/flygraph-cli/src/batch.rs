@@ -48,6 +48,10 @@ fn op_from_json(value: Json, index: usize) -> CliResult<Op> {
         _ => return Err(batch_item(index, "object")),
     };
     let op = field_str(&object, "op").ok_or_else(|| batch_item(index, "op"))?;
+    if !known_op(op) {
+        return Err(batch_item(index, op));
+    }
+    reject_unknown(&object, allowed_fields(op), index)?;
     match op {
         "addKind" => Ok(Op::AddKind {
             kind: need_str(&object, "kind", index)?,
@@ -56,14 +60,14 @@ fn op_from_json(value: Json, index: usize) -> CliResult<Op> {
             kind: need_str(&object, "kind", index)?,
         }),
         "createNode" => Ok(Op::CreateNode {
-            key: opt_str(&object, "key"),
+            key: opt_str(&object, "key", index)?,
             kind: need_str(&object, "kind", index)?,
-            value: opt_str(&object, "value"),
+            value: opt_str(&object, "value", index)?,
         }),
         "setNodeKind" => Ok(Op::SetNodeKind {
             node: NodeId::new(need_u64(&object, "node", index)?),
             kind: need_str(&object, "kind", index)?,
-            value: opt_str(&object, "value"),
+            value: opt_str(&object, "value", index)?,
         }),
         "unsetNodeKind" => Ok(Op::UnsetNodeKind {
             node: NodeId::new(need_u64(&object, "node", index)?),
@@ -101,6 +105,57 @@ fn op_from_json(value: Json, index: usize) -> CliResult<Op> {
     }
 }
 
+fn known_op(op: &str) -> bool {
+    matches!(
+        op,
+        "addKind"
+            | "retireKind"
+            | "createNode"
+            | "setNodeKind"
+            | "unsetNodeKind"
+            | "retireNode"
+            | "createEdge"
+            | "labelEdge"
+            | "retireEdge"
+            | "acquireClaim"
+            | "retireClaim"
+            | "transferClaim"
+    )
+}
+
+fn allowed_fields(op: &str) -> &'static [&'static str] {
+    match op {
+        "addKind" | "retireKind" => &["op", "kind"],
+        "createNode" => &["op", "key", "kind", "value"],
+        "setNodeKind" => &["op", "node", "kind", "value"],
+        "unsetNodeKind" => &["op", "node", "kind"],
+        "retireNode" => &["op", "node"],
+        "createEdge" => &["op", "src", "dst", "kind"],
+        "labelEdge" => &["op", "edge", "kind"],
+        "retireEdge" => &["op", "edge"],
+        "acquireClaim" => &["op", "node", "holder", "expiresAt"],
+        "retireClaim" => &["op", "claim"],
+        "transferClaim" => &["op", "claim", "holder", "expiresAt"],
+        _ => &["op"],
+    }
+}
+
+fn reject_unknown(object: &[(String, Json)], allowed: &[&str], index: usize) -> CliResult<()> {
+    for (name, _) in object {
+        if envelope_field(name) {
+            continue;
+        }
+        if !allowed.iter().any(|field| *field == name) {
+            return Err(batch_item(index, name));
+        }
+    }
+    Ok(())
+}
+
+fn envelope_field(name: &str) -> bool {
+    matches!(name, "id" | "time" | "payload")
+}
+
 fn batch_item(index: usize, message: &str) -> Box<Fail> {
     Fail::usage("batch", &format!("{index} {message}"))
 }
@@ -126,11 +181,11 @@ fn need_str(object: &[(String, Json)], key: &str, index: usize) -> CliResult<Str
     }
 }
 
-fn opt_str(object: &[(String, Json)], key: &str) -> Option<String> {
+fn opt_str(object: &[(String, Json)], key: &str, index: usize) -> CliResult<Option<String>> {
     match field(object, key) {
-        Some(Json::String(text)) => Some(text.clone()),
-        Some(Json::Null) | None => None,
-        _ => None,
+        Some(Json::String(text)) => Ok(Some(text.clone())),
+        Some(Json::Null) | None => Ok(None),
+        _ => Err(batch_item(index, key)),
     }
 }
 
@@ -292,6 +347,17 @@ impl Parser<'_> {
     }
 
     fn unicode(&mut self) -> CliResult<char> {
+        let code = self.hex_escape()?;
+        if (0xD800..=0xDBFF).contains(&code) {
+            return self.surrogate_pair(code);
+        }
+        if (0xDC00..=0xDFFF).contains(&code) {
+            return Err(Fail::usage("batch", "json"));
+        }
+        char::from_u32(code).ok_or_else(|| Fail::usage("batch", "json"))
+    }
+
+    fn hex_escape(&mut self) -> CliResult<u32> {
         self.index += 1;
         if self.index + 4 > self.bytes.len() {
             return Err(Fail::usage("batch", "json"));
@@ -300,7 +366,20 @@ impl Parser<'_> {
             .map_err(|_| Fail::usage("batch", "json"))?;
         let code = u32::from_str_radix(hex, 16).map_err(|_| Fail::usage("batch", "json"))?;
         self.index += 4;
-        char::from_u32(code).ok_or_else(|| Fail::usage("batch", "json"))
+        Ok(code)
+    }
+
+    fn surrogate_pair(&mut self, high: u32) -> CliResult<char> {
+        self.expect_byte(b'\\')?;
+        if self.peek() != Some(b'u') {
+            return Err(Fail::usage("batch", "json"));
+        }
+        let low = self.hex_escape()?;
+        if !(0xDC00..=0xDFFF).contains(&low) {
+            return Err(Fail::usage("batch", "json"));
+        }
+        let scalar = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+        char::from_u32(scalar).ok_or_else(|| Fail::usage("batch", "json"))
     }
 
     fn number(&mut self) -> CliResult<String> {

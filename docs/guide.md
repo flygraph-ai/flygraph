@@ -490,6 +490,10 @@ The input is a JSON array of op objects, or one JSON object per line.
 
 Each object needs `"op"` and the fields of that op.
 
+`batch` rejects an unknown field.
+
+`batch` ignores `id`, `time`, and `payload`.
+
 `batch` writes one frame.
 
 If any op is rejected, the store stays unchanged.

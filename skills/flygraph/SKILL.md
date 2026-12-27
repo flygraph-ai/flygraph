@@ -319,7 +319,7 @@ Write many ops as one frame:
 flygraph --now 1000 batch
 ```
 
-Send a JSON array or one JSON object per line on stdin. Each object needs `"op"` and the fields of that op.
+Send a JSON array or one JSON object per line on stdin. Each object needs `"op"` and the fields of that op. `batch` rejects an unknown field. `batch` decodes a UTF-16 surrogate-pair escape.
 
 Use `--as-of ID` to read the state after event `ID`:
 
@@ -366,7 +366,7 @@ If an id lookup or write fails for a minted id, the error object writes `actualT
 
 `flygraph entity ID` writes the entity type of that id.
 
-If a usage error is `unknownFlag` or `unexpectedFlag`, the object writes `validFlags`.
+If a usage error is `unknownFlag`, `unexpectedFlag`, or `missingFlag`, the object writes `validFlags`.
 
 ## Complete leased work
 

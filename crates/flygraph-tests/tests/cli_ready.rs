@@ -498,3 +498,83 @@ fn actual_type_covers_nine_classes_and_missing_ids() {
     );
     assert_eq!(exit_code(&text), 0);
 }
+
+#[test]
+fn mutation_event_ids_report_event_actual_type() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let ids = seed_typed(&store);
+    let node_label = json_id(&run(
+        &store,
+        &["node", "label", &ids.node.to_string(), "task"],
+    ));
+    assert_actual(
+        &run(&store, &["node", "get", &node_label.to_string()]),
+        3,
+        "notFound",
+        Some("event"),
+    );
+    let edge_label = json_id(&run(
+        &store,
+        &["edge", "label", &ids.edge.to_string(), "depends_on"],
+    ));
+    assert_actual(
+        &run(&store, &["edge", "get", &edge_label.to_string()]),
+        3,
+        "notFound",
+        Some("event"),
+    );
+}
+
+#[test]
+fn endpoint_unknown_uses_the_unknown_destination() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    init_store(&store);
+    let vocab = json_id(&run(&store, &["vocab", "add", "task"]));
+    assert_ok(&run(&store, &["vocab", "add", "depends_on"]));
+    let src = json_id(&run(&store, &["node", "record", "task"]));
+    assert_ok(&run(&store, &["node", "retire", &src.to_string()]));
+    assert_actual(
+        &run(
+            &store,
+            &[
+                "edge",
+                "record",
+                &src.to_string(),
+                &vocab.to_string(),
+                "depends_on",
+            ],
+        ),
+        3,
+        "endpointUnknown",
+        Some("vocab"),
+    );
+    assert_actual(
+        &run(
+            &store,
+            &["edge", "record", &src.to_string(), "999", "depends_on"],
+        ),
+        3,
+        "endpointUnknown",
+        None,
+    );
+}
+
+#[test]
+fn edge_label_endpoint_retired_reports_retired_node() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let ids = seed_typed(&store);
+    assert_ok(&run(&store, &["claim", "retire", &ids.claim.to_string()]));
+    assert_ok(&run(&store, &["node", "retire", &ids.other.to_string()]));
+    assert_actual(
+        &run(
+            &store,
+            &["edge", "label", &ids.edge.to_string(), "depends_on"],
+        ),
+        5,
+        "endpointRetired",
+        Some("retiredNode"),
+    );
+}

@@ -15,6 +15,7 @@ pub enum EntityType {
     RetiredEdge,
     Claim,
     RetiredClaim,
+    Event,
 }
 
 impl EntityType {
@@ -29,6 +30,7 @@ impl EntityType {
             Self::RetiredEdge => "retiredEdge",
             Self::Claim => "claim",
             Self::RetiredClaim => "retiredClaim",
+            Self::Event => "event",
         }
     }
 }
@@ -246,7 +248,10 @@ pub fn entity_type(state: &State, id: EventId) -> Option<EntityType> {
     if let Some(found) = edge_entity(state, id) {
         return Some(found);
     }
-    claim_entity(state, id)
+    if let Some(found) = claim_entity(state, id) {
+        return Some(found);
+    }
+    Some(EntityType::Event)
 }
 
 fn kind_entity(state: &State, id: EventId) -> Option<EntityType> {
@@ -269,10 +274,10 @@ fn node_life(state: &State, node: NodeId) -> EntityType {
 fn node_entity(state: &State, id: EventId) -> Option<EntityType> {
     let node = NodeId::new(id.get());
     if node_known(&state.graph.nodes, node) {
-        return Some(node_life(state, node));
+        Some(node_life(state, node))
+    } else {
+        None
     }
-    let row = state.graph.nodes.iter().find(|row| row.event_id == id)?;
-    Some(node_life(state, row.node))
 }
 
 fn edge_known_id(state: &State, edge: EdgeId) -> bool {
@@ -290,10 +295,10 @@ fn edge_life(state: &State, edge: EdgeId) -> EntityType {
 fn edge_entity(state: &State, id: EventId) -> Option<EntityType> {
     let edge = EdgeId::new(id.get());
     if edge_known_id(state, edge) {
-        return Some(edge_life(state, edge));
+        Some(edge_life(state, edge))
+    } else {
+        None
     }
-    let row = state.graph.edges.iter().find(|row| row.event_id == id)?;
-    Some(edge_life(state, row.edge))
 }
 
 fn claim_known_id(state: &State, claim: ClaimId) -> bool {
@@ -311,10 +316,10 @@ fn claim_life(state: &State, claim: ClaimId) -> EntityType {
 fn claim_entity(state: &State, id: EventId) -> Option<EntityType> {
     let claim = ClaimId::new(id.get());
     if claim_known_id(state, claim) {
-        return Some(claim_life(state, claim));
+        Some(claim_life(state, claim))
+    } else {
+        None
     }
-    let row = state.graph.claims.iter().find(|row| row.event_id == id)?;
-    Some(claim_life(state, row.claim))
 }
 
 pub fn event_of(state: &State, id: EventId) -> Option<&Event> {

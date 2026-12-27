@@ -369,7 +369,25 @@ fn entity_type_covers_retired_classes_and_as_of() {
     assert_type(&retired, 6, Some(EntityType::RetiredEdge));
     assert_type(&retired, 4, Some(EntityType::RetiredNode));
     assert_type(&retired, 2, Some(EntityType::RetiredVocab));
+    assert_type(&retired, 8, Some(EntityType::Event));
+    assert_type(&retired, 9, Some(EntityType::Event));
+    assert_type(&retired, 10, Some(EntityType::Event));
     let past = as_of(&retired, 4);
     assert_type(&past, 4, Some(EntityType::Node));
     assert_type(&past, 6, None);
+}
+
+#[test]
+fn label_event_ids_are_events() {
+    let live = live_typed_state();
+    let labeled = apply(
+        live,
+        Op::LabelNode {
+            node: NodeId::new(4),
+            kind: "task".to_string(),
+            value: None,
+        },
+    );
+    assert_type(&labeled, 8, Some(EntityType::Event));
+    assert_type(&labeled, 4, Some(EntityType::Node));
 }

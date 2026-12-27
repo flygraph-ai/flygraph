@@ -263,9 +263,13 @@ An error object has this form:
 
 `category` is `invalidInput`, `notFound`, `conflict`, `invariant`, or `storage`.
 
-If an id lookup or write fails for an id, and that id belongs to a minted entity, the object also writes `actualType`.
+If an id lookup or write fails for an id, and that id is minted, the object also writes `actualType`.
 
-`actualType` is `genesis`, `vocab`, `retiredVocab`, `node`, `retiredNode`, `edge`, `retiredEdge`, `claim`, or `retiredClaim`.
+`actualType` is `genesis`, `vocab`, `retiredVocab`, `node`, `retiredNode`, `edge`, `retiredEdge`, `claim`, `retiredClaim`, or `event`.
+
+`node`, `edge`, and `claim` apply only to the canonical entity id.
+
+A `node label`, `edge label`, or retire event id is `event`.
 
 If the id was never minted, the object omits `actualType`.
 

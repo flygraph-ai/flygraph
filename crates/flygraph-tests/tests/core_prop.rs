@@ -334,10 +334,10 @@ fn oracle_kind_type(store: &OracleStore, id: u64) -> Option<&'static str> {
 
 fn oracle_node_type(store: &OracleStore, id: u64) -> Option<&'static str> {
     if store.nodes.iter().any(|row| row.node == id) {
-        return Some(node_life_name(store, id));
+        Some(node_life_name(store, id))
+    } else {
+        None
     }
-    let row = store.nodes.iter().find(|row| row.event_id == id)?;
-    Some(node_life_name(store, row.node))
 }
 
 fn node_life_name(store: &OracleStore, node: u64) -> &'static str {
@@ -350,10 +350,10 @@ fn node_life_name(store: &OracleStore, node: u64) -> &'static str {
 
 fn oracle_edge_type(store: &OracleStore, id: u64) -> Option<&'static str> {
     if store.edges.iter().any(|row| row.edge == id) {
-        return Some(edge_life_name(store, id));
+        Some(edge_life_name(store, id))
+    } else {
+        None
     }
-    let row = store.edges.iter().find(|row| row.event_id == id)?;
-    Some(edge_life_name(store, row.edge))
 }
 
 fn edge_life_name(store: &OracleStore, edge: u64) -> &'static str {
@@ -366,10 +366,10 @@ fn edge_life_name(store: &OracleStore, edge: u64) -> &'static str {
 
 fn oracle_claim_type(store: &OracleStore, id: u64) -> Option<&'static str> {
     if store.claims.iter().any(|row| row.claim == id) {
-        return Some(claim_life_name(store, id));
+        Some(claim_life_name(store, id))
+    } else {
+        None
     }
-    let row = store.claims.iter().find(|row| row.event_id == id)?;
-    Some(claim_life_name(store, row.claim))
 }
 
 fn claim_life_name(store: &OracleStore, claim: u64) -> &'static str {
@@ -391,6 +391,7 @@ fn oracle_entity_type(store: &OracleStore, id: u64) -> Option<&'static str> {
         .or_else(|| oracle_node_type(store, id))
         .or_else(|| oracle_edge_type(store, id))
         .or_else(|| oracle_claim_type(store, id))
+        .or(Some("event"))
 }
 
 fn assert_entity_types(state: &State, oracle_state: &OracleStore) {

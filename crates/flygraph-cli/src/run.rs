@@ -154,9 +154,10 @@ fn write_lookup_id(state: Option<&State>, command: &Command, fail: &Fail) -> Opt
         Command::NodeLabel { node, .. }
         | Command::NodeRetire { node }
         | Command::ClaimAcquire { node, .. } => Some(*node),
-        Command::EdgeLabel { edge, .. } | Command::EdgeRetire { edge } => Some(*edge),
+        Command::EdgeLabel { edge, .. } => Some(edge_label_id(state, *edge, &fail.code)),
+        Command::EdgeRetire { edge } => Some(*edge),
         Command::ClaimTransfer { claim, .. } | Command::ClaimRetire { claim } => Some(*claim),
-        Command::EdgeRecord { src, dst, .. } => Some(bad_endpoint(state, *src, *dst)),
+        Command::EdgeRecord { src, dst, .. } => Some(bad_endpoint(state, &fail.code, *src, *dst)),
         _ => None,
     }
 }
@@ -177,11 +178,47 @@ fn id_reject(code: &str) -> bool {
     )
 }
 
-fn bad_endpoint(state: Option<&State>, src: u64, dst: u64) -> u64 {
-    match state.and_then(|state| entity_type(state, EventId::new(src))) {
-        Some(EntityType::Node) => dst,
-        _ => src,
+fn known_node(state: Option<&State>, id: u64) -> bool {
+    matches!(
+        state.and_then(|state| entity_type(state, EventId::new(id))),
+        Some(EntityType::Node | EntityType::RetiredNode)
+    )
+}
+
+fn retired_node(state: Option<&State>, id: u64) -> bool {
+    matches!(
+        state.and_then(|state| entity_type(state, EventId::new(id))),
+        Some(EntityType::RetiredNode)
+    )
+}
+
+fn bad_endpoint(state: Option<&State>, code: &str, src: u64, dst: u64) -> u64 {
+    if code == "endpointRetired" {
+        if retired_node(state, src) { src } else { dst }
+    } else if !known_node(state, src) {
+        src
+    } else {
+        dst
     }
+}
+
+fn edge_label_id(state: Option<&State>, edge: u64, code: &str) -> u64 {
+    if code != "endpointRetired" {
+        return edge;
+    }
+    match state.and_then(|state| edge_ends(state, edge)) {
+        Some((src, dst)) => bad_endpoint(state, code, src, dst),
+        None => edge,
+    }
+}
+
+fn edge_ends(state: &State, edge: u64) -> Option<(u64, u64)> {
+    state
+        .graph
+        .edges
+        .iter()
+        .find(|row| row.edge.get() == edge)
+        .map(|row| (row.src.get(), row.dst.get()))
 }
 
 fn attach_actual(fail: &mut Fail, state: Option<&State>, id: u64) {

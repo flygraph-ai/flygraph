@@ -9,7 +9,7 @@ compatibility: Requires the flygraph 1.x CLI on macOS, Linux, or Windows. Keep t
 
 Flygraph is a general-purpose append-only graph. The program stores people, tasks, reviews, decisions, documents, and other records as nodes. The program stores relations as typed edges. The program writes an event log under `$CWD/.flygraph/`. Use `--dir PATH` to set a different store directory.
 
-The program is not interactive. The program writes JSON on stdout by default. The program writes a JSON error object on stderr. Each write returns a log-assigned integer `id`. Use that integer `id` in later commands. Keep each command as one process. Read the JSON object. Use the exit code to select the next action.
+The program is not interactive. The program writes JSON on stdout by default. The program writes a JSON error object on stderr. A record, label, retire, acquire, or transfer write returns a log-assigned integer `id`. Use that integer `id` in later commands. `init` returns a status object. Keep each command as one process. Read the JSON object. Use the exit code to select the next action.
 
 The examples below use `--now 1000` on a fresh store. The integer ids match that fresh-store order. On a live store, read each new `id` from stdout.
 
@@ -46,7 +46,7 @@ grep '  flygraph-v1.1.0-aarch64-apple-darwin.tar.gz' SHA256SUMS.txt > SHA256SUMS
 shasum -a 256 -c SHA256SUMS.local.txt
 ```
 
-On Windows, run the matching `sha256sum -c` command in a shell that provides `sha256sum`. Stop when the checksum check fails.
+On Windows, run the matching `sha256sum -c` command in a shell that provides `sha256sum`. On Windows PowerShell, run `Get-FileHash -Algorithm SHA256` on the archive and compare the hash to the matching line in `SHA256SUMS.txt`. Stop when the checksum check fails.
 
 Extract a verified `.tar.gz` archive:
 
@@ -54,7 +54,9 @@ Extract a verified `.tar.gz` archive:
 tar -xzf flygraph-v1.1.0-x86_64-unknown-linux-gnu.tar.gz
 ```
 
-Extract a verified `.zip` archive with the host unzip tool. The archive holds the `flygraph` executable, `LICENSE`, and `README.md`. Put the executable on `PATH`.
+The unpacked program path is `./flygraph-v1.1.0-x86_64-unknown-linux-gnu/flygraph`.
+
+Extract a verified `.zip` archive with the host unzip tool. The unpacked Windows program path is `.\flygraph-v1.1.0-x86_64-pc-windows-msvc\flygraph.exe`. The archive holds the `flygraph` executable, `LICENSE`, and `README.md`. Put the executable on `PATH`.
 
 Confirm the program version:
 
@@ -128,11 +130,17 @@ flygraph --now 1000 node record person --value ada
 flygraph --now 1000 node record task --value write-spec
 ```
 
-On the fresh store above, those ids are `6` and `7`. A new node id is the event id of the record command.
+On the fresh store above, those ids are `6` and `7`. A new node id is the event id of the record command. A second `node record` appends a new node. The command does not update an earlier node.
 
 ## Graph rule
 
-Record a typed edge when one node refers to another node. This rule applies to dependency, review, governance, supersession, and ownership. Write the edge with `flygraph edge record` and the `src` id, the `dst` id, and the kind. Keep the related integer ids on that edge. Put descriptive text in `--value`.
+Record a typed edge when one node refers to another node. This rule applies to dependency, review, governance, supersession, and ownership. Write the edge at once with `flygraph edge record` and the `src` id, the `dst` id, and the kind.
+
+Do not hide a related node id in a JSON `--value` field. Do not hide a related node id in a naming convention. Put descriptive text in `--value`. Keep the related integer ids on the edge.
+
+Bad pattern: `flygraph node record task --value {"phase":3}` stores the related id `3` inside `--value`.
+
+Good pattern: record the node, then record `flygraph edge record SRC 3 depends` or another typed kind.
 
 Use this two-command pattern after the referred node exists. Record the new node:
 
@@ -215,7 +223,7 @@ Record a typed edge from `src` to `dst`:
 flygraph --now 1000 edge record 7 6 depends
 ```
 
-On the fresh store above, that edge id is `13`. A new edge id is the event id of the record command. The `src` node depends on the `dst` node when the kind marks a blocker.
+On the fresh store above, that edge id is `13`. A new edge id is the event id of the record command. The `src` node depends on the `dst` node when the kind marks a blocker. Use the same `src` to `dst` direction when one task depends on another task.
 
 Read one live edge:
 
@@ -259,6 +267,12 @@ flygraph --now 1000 node ready --depends-on depends --exclude-kind person
 ```
 
 Repeat `--depends-on`, `--kind`, or `--exclude-kind` to name more than one kind. `--kind` keeps ready nodes of that kind. `--exclude-kind` drops ready nodes of that kind.
+
+`node unclaimed` returns live nodes that have no active claim. `node unclaimed` does not inspect edges.
+
+```
+flygraph --now 1000 node unclaimed
+```
 
 ## Claims
 
@@ -343,13 +357,15 @@ flygraph claim --help --format text
 | 0 | The command succeeds. |
 | 2 | The command line is not valid. |
 | 3 | The store or the id is not found. |
-| 4 | A conflict occurs. |
+| 4 | A conflict occurs. Codes include `locked`, `nodeHeld`, and `claimExpired`. |
 | 5 | An invariant fails. |
 | 6 | A storage fault occurs. |
 
 ## Typed id diagnostics
 
 If an id lookup or write fails for a minted id, the error object writes `actualType`. `actualType` is `genesis`, `vocab`, `retiredVocab`, `node`, `retiredNode`, `edge`, `retiredEdge`, `claim`, `retiredClaim`, or `event`.
+
+`node`, `edge`, and `claim` apply to the canonical entity id. The canonical `vocab add` event id is `vocab` or `retiredVocab`. A `node label`, `edge label`, `vocab retire`, or other retire event id is `event`.
 
 ```
 flygraph --now 1000 node get 2
@@ -404,7 +420,7 @@ flygraph --now 1000 node list
 1. Create the store with `flygraph init`.
 2. Add each kind with `vocab add`.
 3. Record nodes with `node record`.
-4. Record a typed edge at once when a node refers to another node.
+4. Record a typed edge at once when a node refers to another node. Keep related ids on that edge.
 5. Read work with `node ready --depends-on KIND`.
 6. Acquire a claim with `claim acquire NODE HOLDER --expires-at MS`.
 7. Change node metadata with `node label`. Pass `--value` to keep a value.

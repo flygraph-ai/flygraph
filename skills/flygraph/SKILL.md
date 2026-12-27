@@ -9,7 +9,7 @@ compatibility: Requires the flygraph 2.x CLI on macOS, Linux, or Windows. Keep t
 
 Flygraph is not a mutable graph database. It is an event-sourced coordination ledger whose canonical projection is a typed, leased directed multigraph. The source of truth is an append-only event log under `$CWD/.flygraph/` (or `--dir PATH`). Every node, kind, edge, and claim you read is derived by folding that log — nothing is updated in place.
 
-The program stores people, tasks, reviews, decisions, documents, and other records as nodes. A live node can hold many kinds. Each kind can hold one value. Relations are recorded as typed edges. Use `--dir PATH` to set a different store directory.
+The program stores people, tasks, reviews, decisions, documents, and other records as nodes. A live node can hold many kinds. Each kind can hold one value. Relations are recorded as typed edges.
 
 The program is not interactive. The program writes JSON on stdout by default. The program writes a JSON error object on stderr. A create, set-kind, unset-kind, retire, acquire, or transfer write returns a log-assigned integer `id`. Use that integer `id` in later commands. `init` returns a status object. Keep each command as one process. Read the JSON object. Use the exit code to select the next action.
 
@@ -18,8 +18,8 @@ The examples below use `--now 1000` on a fresh store. The integer ids match that
 ## Mental model
 
 - **Headless Turing machine — you are the head, the ledger is the tape.** Flygraph has no built-in traversal engine, query language, scheduler, or daemon. Its 12-operation algebra is deliberately not Turing complete; every write and replay terminates deterministically. You provide the traversal, reasoning, and control flow. The ledger provides durable, shared state.
-- **Express through the vocabulary, never bend the spine.** The 12-op core (`vocab`, `node`, `edge`, `claim`) is fixed, formally verified law. Do not bypass it by hiding node ids, workflow state, or ownership inside `--value` blobs. Model your domain with `vocab add`, multi-kind nodes (`node set-kind`), typed edges (`edge record`), and expiring leases (`claim acquire`).
-- **History is append-only.** Retiring a node, edge, kind, or claim appends a new event rather than deleting state. Any prior projection stays readable with `--as-of ID` and `event list`.
+- **Express through the vocabulary, never bend the spine.** The 12 ops (`vocab`, `node`, `edge`, `claim`) are specified and proved in Lean, and the program is tested against that specification. Do not put a node id or an owner in a `--value`. Record a typed edge or a claim instead. `node ready` reads kinds and edges and does not read values, so put state that `node ready` or another agent must act on in a kind. Model your domain with `vocab add`, multi-kind nodes (`node set-kind`), typed edges (`edge record`), and expiring leases (`claim acquire`).
+- **History is append-only.** Retiring a node, edge, kind, or claim appends a new event rather than deleting state. Nodes, kinds, and edges stay readable with `--as-of ID` and `event list`. Pass `--now` with `--as-of` to read leases as they were at that time.
 
 ## Safe install and setup
 

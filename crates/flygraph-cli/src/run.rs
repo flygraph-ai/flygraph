@@ -1,14 +1,15 @@
 use crate::args::{
-    Command, Format, Invocation, allows_depends_on, allows_exclude_kind, allows_kind, allows_value,
-    help_for, is_write, needs_expires, parse,
+    Command, Format, Invocation, allows_depends_on, allows_exclude_kind, allows_kind,
+    allows_strict, allows_ttl_ms, allows_value, allows_window, help_for, is_write, needs_expires,
+    parse,
 };
 use crate::clock::CliClock;
-use crate::emit;
+use crate::emit::{self, ListMeta};
 use crate::fail::{CliResult, Fail, io_fail};
 use flygraph_core::{
-    ClaimId, CoreError, EdgeId, EntityType, EventId, Graph, NodeId, Op, State, active_claims,
-    active_edges, active_nodes, effective_time, entity_type, kinds_of, node_view, ready,
-    ready_filtered,
+    ClaimId, CoreError, EdgeId, EntityType, EventId, Graph, NodeId, NodeView, Op, State,
+    active_claims, effective_time, entity_type, kinds_of, list_edges, list_nodes, node_view,
+    ready_filtered, unclaimed_filtered, unknown_kinds,
 };
 use std::fs;
 use std::io::{self, ErrorKind, Write};
@@ -81,17 +82,30 @@ fn check_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
     if invocation.value.is_some() && !allows_value(command) {
         return Err(Fail::usage("unexpectedFlag", "--value"));
     }
-    if needs_expires(command) && invocation.expires_at.is_none() {
-        return Err(Fail::usage_flags(
-            "missingFlag",
-            "--expires-at",
-            &["--expires-at"],
-        ));
-    }
+    check_expiry_flags(invocation, command)?;
+    check_filter_flags(invocation, command)?;
+    check_window_flags(invocation, command)
+}
+
+fn check_expiry_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
     if invocation.expires_at.is_some() && !needs_expires(command) {
         return Err(Fail::usage("unexpectedFlag", "--expires-at"));
     }
-    check_filter_flags(invocation, command)
+    if invocation.ttl_ms.is_some() && !allows_ttl_ms(command) {
+        return Err(Fail::usage("unexpectedFlag", "--ttl-ms"));
+    }
+    if !needs_expires(command) {
+        return Ok(());
+    }
+    match (invocation.expires_at, invocation.ttl_ms) {
+        (Some(_), None) | (None, Some(_)) => Ok(()),
+        (None, None) => Err(Fail::usage_flags(
+            "missingFlag",
+            "--expires-at",
+            &["--expires-at", "--ttl-ms"],
+        )),
+        (Some(_), Some(_)) => Err(Fail::usage("exclusiveFlag", "--expires-at --ttl-ms")),
+    }
 }
 
 fn check_filter_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
@@ -103,6 +117,25 @@ fn check_filter_flags(invocation: &Invocation, command: &Command) -> CliResult<(
     }
     if !invocation.exclude_kinds.is_empty() && !allows_exclude_kind(command) {
         return Err(Fail::usage("unexpectedFlag", "--exclude-kind"));
+    }
+    if invocation.strict && !allows_strict(command) {
+        return Err(Fail::usage("unexpectedFlag", "--strict"));
+    }
+    Ok(())
+}
+
+fn check_window_flags(invocation: &Invocation, command: &Command) -> CliResult<()> {
+    if invocation.limit.is_some() && invocation.tail.is_some() {
+        return Err(Fail::usage("exclusiveFlag", "--limit --tail"));
+    }
+    if invocation.limit.is_some() && !allows_window(command) {
+        return Err(Fail::usage("unexpectedFlag", "--limit"));
+    }
+    if invocation.tail.is_some() && !allows_window(command) {
+        return Err(Fail::usage("unexpectedFlag", "--tail"));
+    }
+    if invocation.ids_only && !allows_window(command) {
+        return Err(Fail::usage("unexpectedFlag", "--ids-only"));
     }
     Ok(())
 }
@@ -127,7 +160,7 @@ fn run_init(invocation: &Invocation, clock: CliClock) -> CliResult<()> {
 
 fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> CliResult<()> {
     let mut graph = Graph::try_open_with_clock(&invocation.dir, clock).map_err(Fail::from_core)?;
-    let op = write_op(command, invocation)?;
+    let op = write_op(command, invocation, &graph)?;
     let id = match graph.write(op) {
         Ok(id) => id,
         Err(error) => return Err(write_fail(&graph, command, error)),
@@ -234,7 +267,7 @@ fn read_fail(state: &State, kind: &'static str, id: u64) -> Box<Fail> {
     fail
 }
 
-fn write_op(command: &Command, invocation: &Invocation) -> CliResult<Op> {
+fn write_op(command: &Command, invocation: &Invocation, graph: &Graph) -> CliResult<Op> {
     match command {
         Command::VocabAdd { kind } => Ok(Op::AddKind { kind: kind.clone() }),
         Command::VocabRetire { kind } => Ok(Op::RetireKind { kind: kind.clone() }),
@@ -262,8 +295,10 @@ fn write_op(command: &Command, invocation: &Invocation) -> CliResult<Op> {
         Command::EdgeRetire { edge } => Ok(Op::RetireEdge {
             edge: EdgeId::new(*edge),
         }),
-        Command::ClaimAcquire { node, holder } => claim_acquire(*node, holder, invocation),
-        Command::ClaimTransfer { claim, holder } => claim_transfer(*claim, holder, invocation),
+        Command::ClaimAcquire { node, holder } => claim_acquire(*node, holder, invocation, graph),
+        Command::ClaimTransfer { claim, holder } => {
+            claim_transfer(*claim, holder, invocation, graph)
+        }
         Command::ClaimRetire { claim } => Ok(Op::RetireClaim {
             claim: ClaimId::new(*claim),
         }),
@@ -271,33 +306,47 @@ fn write_op(command: &Command, invocation: &Invocation) -> CliResult<Op> {
     }
 }
 
-fn claim_acquire(node: u64, holder: &str, invocation: &Invocation) -> CliResult<Op> {
-    match invocation.expires_at {
-        Some(expires_at) => Ok(Op::AcquireClaim {
-            node: NodeId::new(node),
-            holder: holder.to_string(),
-            expires_at,
-        }),
-        None => Err(Fail::usage_flags(
+fn claim_acquire(node: u64, holder: &str, invocation: &Invocation, graph: &Graph) -> CliResult<Op> {
+    Ok(Op::AcquireClaim {
+        node: NodeId::new(node),
+        holder: holder.to_string(),
+        expires_at: resolve_expires(invocation, graph)?,
+    })
+}
+
+fn claim_transfer(
+    claim: u64,
+    holder: &str,
+    invocation: &Invocation,
+    graph: &Graph,
+) -> CliResult<Op> {
+    Ok(Op::TransferClaim {
+        old: ClaimId::new(claim),
+        holder: holder.to_string(),
+        expires_at: resolve_expires(invocation, graph)?,
+    })
+}
+
+fn resolve_expires(invocation: &Invocation, graph: &Graph) -> CliResult<i64> {
+    match (invocation.expires_at, invocation.ttl_ms) {
+        (Some(expires_at), None) => Ok(expires_at),
+        (None, Some(ttl_ms)) => add_ttl(graph.effective_time(), ttl_ms),
+        _ => Err(Fail::usage_flags(
             "missingFlag",
             "--expires-at",
-            &["--expires-at"],
+            &["--expires-at", "--ttl-ms"],
         )),
     }
 }
 
-fn claim_transfer(claim: u64, holder: &str, invocation: &Invocation) -> CliResult<Op> {
-    match invocation.expires_at {
-        Some(expires_at) => Ok(Op::TransferClaim {
-            old: ClaimId::new(claim),
-            holder: holder.to_string(),
-            expires_at,
-        }),
-        None => Err(Fail::usage_flags(
-            "missingFlag",
-            "--expires-at",
-            &["--expires-at"],
-        )),
+fn add_ttl(effective: i64, ttl_ms: u64) -> CliResult<i64> {
+    let ttl = match i64::try_from(ttl_ms) {
+        Ok(value) => value,
+        Err(_) => return Err(Fail::usage("ttlMs", "--ttl-ms")),
+    };
+    match effective.checked_add(ttl) {
+        Some(expires_at) => Ok(expires_at),
+        None => Err(Fail::usage("ttlMs", "--ttl-ms")),
     }
 }
 
@@ -381,73 +430,111 @@ fn kind_refs(kinds: &[String]) -> Vec<&str> {
     kinds.iter().map(String::as_str).collect()
 }
 
-fn filter_node_kinds(
-    nodes: Vec<flygraph_core::NodeView>,
-    kinds: &[String],
-) -> Vec<flygraph_core::NodeView> {
-    if kinds.is_empty() {
-        return nodes;
-    }
-    nodes
-        .into_iter()
-        .filter(|view| kinds.iter().any(|kind| kind == &view.kind))
-        .collect()
+fn filter_names(invocation: &Invocation) -> Vec<&str> {
+    let mut names = kind_refs(&invocation.depends_on);
+    names.extend(kind_refs(&invocation.kinds));
+    names.extend(kind_refs(&invocation.exclude_kinds));
+    names
 }
 
-fn filter_edge_kinds(
-    edges: Vec<flygraph_core::EdgeView>,
-    kinds: &[String],
-) -> Vec<flygraph_core::EdgeView> {
-    if kinds.is_empty() {
-        return edges;
+fn read_unknown(invocation: &Invocation, state: &State) -> CliResult<Vec<String>> {
+    let unknown = unknown_kinds(state, &filter_names(invocation));
+    if invocation.strict && !unknown.is_empty() {
+        return Err(Fail::unknown_kinds(unknown));
     }
-    edges
-        .into_iter()
-        .filter(|view| kinds.iter().any(|kind| kind == &view.kind))
-        .collect()
+    Ok(unknown)
 }
 
-fn write_nodes(invocation: &Invocation, nodes: &[flygraph_core::NodeView]) -> CliResult<()> {
+fn window_nodes(
+    nodes: Vec<NodeView>,
+    limit: Option<usize>,
+    tail: Option<usize>,
+) -> (Vec<NodeView>, Option<u64>, Option<bool>) {
+    let total = nodes.len() as u64;
+    if let Some(count) = limit {
+        let truncated = nodes.len() > count;
+        return (
+            nodes.into_iter().take(count).collect(),
+            Some(total),
+            Some(truncated),
+        );
+    }
+    if let Some(count) = tail {
+        let truncated = nodes.len() > count;
+        let skip = nodes.len().saturating_sub(count);
+        return (
+            nodes.into_iter().skip(skip).collect(),
+            Some(total),
+            Some(truncated),
+        );
+    }
+    (nodes, None, None)
+}
+
+fn write_nodes(
+    invocation: &Invocation,
+    nodes: &[NodeView],
+    unknown: &[String],
+    total: Option<u64>,
+    truncated: Option<bool>,
+) -> CliResult<()> {
+    let meta = ListMeta {
+        total,
+        truncated,
+        unknown_kinds: unknown,
+    };
+    if invocation.ids_only {
+        let ids: Vec<u64> = nodes.iter().map(|view| view.node.get()).collect();
+        return write_ok(
+            invocation.format,
+            &emit::ids_json(&ids, meta),
+            &emit::text_ids(&ids),
+        );
+    }
     write_ok(
         invocation.format,
-        &emit::nodes_json(nodes),
+        &emit::nodes_json(nodes, meta),
         &emit::text_nodes(nodes),
     )
 }
 
 fn read_node_list(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
-    let nodes = filter_node_kinds(active_nodes(&state), &invocation.kinds);
-    write_nodes(invocation, &nodes)
+    let unknown = read_unknown(invocation, &state)?;
+    let nodes = list_nodes(
+        &state,
+        &kind_refs(&invocation.kinds),
+        &kind_refs(&invocation.exclude_kinds),
+    );
+    let (nodes, total, truncated) = window_nodes(nodes, invocation.limit, invocation.tail);
+    write_nodes(invocation, &nodes, &unknown, total, truncated)
 }
 
 fn read_unclaimed(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
-    let nodes = ready(&state, view_ts(&state, graph));
-    write_nodes(invocation, &nodes)
+    let unknown = read_unknown(invocation, &state)?;
+    let nodes = unclaimed_filtered(
+        &state,
+        view_ts(&state, graph),
+        &kind_refs(&invocation.kinds),
+        &kind_refs(&invocation.exclude_kinds),
+    );
+    let (nodes, total, truncated) = window_nodes(nodes, invocation.limit, invocation.tail);
+    write_nodes(invocation, &nodes, &unknown, total, truncated)
 }
 
 fn read_ready(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
-    let ts = view_ts(&state, graph);
-    let nodes = if ready_filtered_flags(invocation) {
-        ready_filtered(
-            &state,
-            ts,
-            &kind_refs(&invocation.depends_on),
-            &kind_refs(&invocation.kinds),
-            &kind_refs(&invocation.exclude_kinds),
-        )
-    } else {
-        ready(&state, ts)
-    };
-    write_nodes(invocation, &nodes)
-}
-
-fn ready_filtered_flags(invocation: &Invocation) -> bool {
-    !invocation.depends_on.is_empty()
-        || !invocation.kinds.is_empty()
-        || !invocation.exclude_kinds.is_empty()
+    let unknown = read_unknown(invocation, &state)?;
+    let nodes = ready_filtered(
+        &state,
+        view_ts(&state, graph),
+        &kind_refs(&invocation.depends_on),
+        &kind_refs(&invocation.kinds),
+        &kind_refs(&invocation.exclude_kinds),
+    );
+    let (nodes, total, truncated) = window_nodes(nodes, invocation.limit, invocation.tail);
+    write_nodes(invocation, &nodes, &unknown, total, truncated)
 }
 
 fn read_node(invocation: &Invocation, graph: &Graph, node: u64) -> CliResult<()> {
@@ -483,10 +570,16 @@ fn read_node_history(invocation: &Invocation, graph: &Graph, node: u64) -> CliRe
 
 fn read_edges(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
-    let edges = filter_edge_kinds(active_edges(&state), &invocation.kinds);
+    let unknown = read_unknown(invocation, &state)?;
+    let edges = list_edges(&state, &kind_refs(&invocation.kinds));
+    let meta = ListMeta {
+        total: None,
+        truncated: None,
+        unknown_kinds: &unknown,
+    };
     write_ok(
         invocation.format,
-        &emit::edges_json(&edges),
+        &emit::edges_json(&edges, meta),
         &emit::text_edges(&edges),
     )
 }

@@ -48,9 +48,34 @@ pub fn kinds_json(kinds: &[String]) -> String {
     object(&[("ok", bool_text(true)), ("kinds", string_list(kinds))])
 }
 
-pub fn nodes_json(nodes: &[NodeView]) -> String {
+pub struct ListMeta<'a> {
+    pub total: Option<u64>,
+    pub truncated: Option<bool>,
+    pub unknown_kinds: &'a [String],
+}
+
+pub fn nodes_json(nodes: &[NodeView], meta: ListMeta<'_>) -> String {
     let items: Vec<String> = nodes.iter().map(node_json).collect();
-    object(&[("ok", bool_text(true)), ("nodes", array(&items))])
+    list_json("nodes", array(&items), meta)
+}
+
+pub fn ids_json(ids: &[u64], meta: ListMeta<'_>) -> String {
+    let items: Vec<String> = ids.iter().map(|id| u64_text(*id)).collect();
+    list_json("ids", array(&items), meta)
+}
+
+fn list_json(key: &'static str, items: String, meta: ListMeta<'_>) -> String {
+    let mut fields = vec![("ok", bool_text(true)), (key, items)];
+    if let Some(total) = meta.total {
+        fields.push(("total", u64_text(total)));
+    }
+    if let Some(truncated) = meta.truncated {
+        fields.push(("truncated", bool_text(truncated)));
+    }
+    if !meta.unknown_kinds.is_empty() {
+        fields.push(("unknownKinds", string_list(meta.unknown_kinds)));
+    }
+    object(&fields)
 }
 
 pub fn node_json(view: &NodeView) -> String {
@@ -70,9 +95,9 @@ pub fn node_get_json(view: &NodeView) -> String {
     ])
 }
 
-pub fn edges_json(edges: &[EdgeView]) -> String {
+pub fn edges_json(edges: &[EdgeView], meta: ListMeta<'_>) -> String {
     let items: Vec<String> = edges.iter().map(edge_json).collect();
-    object(&[("ok", bool_text(true)), ("edges", array(&items))])
+    list_json("edges", array(&items), meta)
 }
 
 pub fn edge_json(view: &EdgeView) -> String {
@@ -271,6 +296,13 @@ pub fn text_clock(now: i64, effective: i64, last_time: i64) -> String {
 
 pub fn text_kinds(kinds: &[String]) -> String {
     kinds.join("\n")
+}
+
+pub fn text_ids(ids: &[u64]) -> String {
+    ids.iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn text_nodes(nodes: &[NodeView]) -> String {

@@ -18,6 +18,7 @@ pub struct Fail {
     pub actual_type: Option<&'static str>,
     pub valid_flags: Option<Vec<&'static str>>,
     pub hint: Option<String>,
+    pub unknown_kinds: Option<Vec<String>>,
 }
 
 impl Fail {
@@ -53,6 +54,7 @@ impl Fail {
             actual_type: None,
             valid_flags: None,
             hint: None,
+            unknown_kinds: None,
         }
     }
 
@@ -84,9 +86,30 @@ impl Fail {
             actual_type: None,
             valid_flags: None,
             hint: None,
+            unknown_kinds: None,
         };
         fill_core_fields(&mut fail, &error);
         fail
+    }
+
+    pub fn unknown_kinds(kinds: Vec<String>) -> Box<Self> {
+        Box::new(Self {
+            exit: Category::NotFound.exit_code() as u8,
+            category: Category::NotFound.as_str(),
+            code: String::from("notFound"),
+            message: String::from("notFound unknownKinds"),
+            expected_seq: None,
+            reason: None,
+            reject: None,
+            offset: None,
+            damage: None,
+            kind: None,
+            id: None,
+            actual_type: None,
+            valid_flags: None,
+            hint: None,
+            unknown_kinds: Some(kinds),
+        })
     }
 
     pub fn set_actual_type(&mut self, actual: &'static str) {
@@ -115,6 +138,9 @@ impl Fail {
             fields.push(("validFlags", string_list(&items)));
         }
         push_opt_str(&mut fields, "hint", self.hint.as_deref());
+        if let Some(kinds) = &self.unknown_kinds {
+            fields.push(("unknownKinds", string_list(kinds)));
+        }
         object(&fields)
     }
 }

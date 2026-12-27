@@ -60,7 +60,7 @@ The code is `repeatedFlag`.
 
 `--depends-on`, `--kind`, and `--exclude-kind` can repeat. Help marks those flags with `...`.
 
-If `--now`, `--as-of`, `--value`, or `--expires-at` is repeated, the program uses the last value.
+If `--now`, `--as-of`, `--value`, `--expires-at`, `--ttl-ms`, `--limit`, or `--tail` is repeated, the program uses the last value.
 
 `--help`, `-h`, `help`, `--version`, and `-V` return at once.
 
@@ -116,7 +116,7 @@ Help writes that `status` and `store` are aliases.
 
 Help writes that `--depends-on` follows the edge direction. The `src` node depends on the `dst` node.
 
-`claim acquire` and `claim transfer` need `--expires-at MS`.
+`claim acquire` and `claim transfer` need exactly one of `--expires-at MS` or `--ttl-ms MS`.
 
 Help writes the exit-code summary.
 
@@ -167,9 +167,9 @@ flygraph node record KIND [--value TEXT]
 flygraph node label NODE KIND [--value TEXT]
 flygraph node retire NODE
 flygraph node get NODE
-flygraph node list [--kind KIND]...
-flygraph node ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]...
-flygraph node unclaimed
+flygraph node list [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]
+flygraph node ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]
+flygraph node unclaimed [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]
 flygraph node history NODE
 ```
 
@@ -181,9 +181,13 @@ A retired node is not found.
 
 `node list` returns live nodes in node-id order.
 
-`--kind KIND` on `node list` keeps nodes of that kind.
+`--kind KIND` on `node list`, `node ready`, and `node unclaimed` keeps nodes of that kind.
 
-Repeat `--kind` to keep more than one kind.
+`--exclude-kind KIND` on those commands drops nodes of that kind.
+
+`--exclude-kind` wins over `--kind`.
+
+Repeat `--kind` or `--exclude-kind` to name more than one node kind.
 
 Bare `node list` returns every live node.
 
@@ -205,15 +209,49 @@ A self-loop on an active node blocks that node.
 
 Repeat `--depends-on` to use more than one edge kind.
 
-`--kind KIND` on `node ready` keeps ready nodes of that kind.
-
-`--exclude-kind KIND` on `node ready` drops ready nodes of that kind.
-
-Repeat `--kind` or `--exclude-kind` to name more than one node kind.
-
 An empty `--depends-on`, `--kind`, or `--exclude-kind` value is a usage error.
 
 The exit code is 2.
+
+A filter kind is known when the vocabulary registered that name at or before the read snapshot.
+
+A retired kind stays known.
+
+A never-registered kind is unknown.
+
+When a read filter names an unknown kind, `node list`, `node ready`, `node unclaimed`, and `edge list` keep exit code 0.
+
+The JSON object then appends `"unknownKinds"` with the sorted unique unknown names.
+
+The program omits `unknownKinds` when every filter kind is known.
+
+`--format text` stdout stays unchanged.
+
+`--strict` on those four commands fails when `unknownKinds` is not empty.
+
+The exit code is 3.
+
+The code is `notFound`.
+
+The error object includes `unknownKinds`.
+
+`--limit N` keeps the first `N` matches.
+
+`--tail N` keeps the last `N` matches.
+
+`N` is an integer of 1 or more.
+
+`--limit` and `--tail` together are a usage error.
+
+The window keeps canonical ascending node-id order.
+
+When `--limit` or `--tail` is active, JSON includes `"total"` and `"truncated"`.
+
+The program omits those fields when the result is unbounded.
+
+`--ids-only` writes `"ids"` in place of `"nodes"`.
+
+`--format text` with `--ids-only` writes one node id per line.
 
 `node history` returns the stored rows for one node.
 
@@ -242,7 +280,7 @@ flygraph edge record SRC DST KIND
 flygraph edge label EDGE KIND
 flygraph edge retire EDGE
 flygraph edge get EDGE
-flygraph edge list [--kind KIND]...
+flygraph edge list [--kind KIND]... [--strict]
 flygraph edge history EDGE
 ```
 
@@ -255,6 +293,8 @@ A new edge id is the event id of the record command.
 Repeat `--kind` to keep more than one kind.
 
 Bare `edge list` returns every live edge with two live endpoints.
+
+An unknown `--kind` on `edge list` follows the same `unknownKinds` and `--strict` rules as `node list`.
 
 An empty `--kind` value is a usage error.
 
@@ -270,12 +310,26 @@ The new kind replaces the prior kind.
 
 ```
 flygraph claim acquire NODE HOLDER --expires-at MS
+flygraph claim acquire NODE HOLDER --ttl-ms MS
 flygraph claim transfer CLAIM HOLDER --expires-at MS
+flygraph claim transfer CLAIM HOLDER --ttl-ms MS
 flygraph claim retire CLAIM
 flygraph claim get CLAIM
 flygraph claim list
 flygraph claim history CLAIM
 ```
+
+`claim acquire` and `claim transfer` need exactly one of `--expires-at` or `--ttl-ms`.
+
+`--ttl-ms MS` is a positive integer.
+
+The program sets `expiresAt` to the write-lock `effectiveTime` plus `MS`.
+
+If that sum overflows, the exit code is 2.
+
+The code is `ttlMs`.
+
+If both flags are absent or both flags are present, the exit code is 2.
 
 `claim retire` uses the claim id.
 
@@ -349,6 +403,12 @@ Each node has `node`, `kind`, and `value`.
 
 `value` is a string or `null`.
 
+`--ids-only` writes `ids` in place of `nodes`.
+
+When `--limit` or `--tail` is active, the object also writes `total` and `truncated`.
+
+When a filter kind is unknown, the object also writes `unknownKinds`.
+
 `edge list` writes `edges`.
 
 Each edge has `edge`, `src`, `dst`, and `kind`.
@@ -371,11 +431,15 @@ An error object has this form:
 
 `category` is `invalidInput`, `notFound`, `conflict`, `invariant`, or `storage`.
 
-On exit code 3, a `notFound` object writes `kind` as the expected entity type.
+On exit code 3, a `notFound` object writes `code` as `notFound`.
+
+An id lookup writes `kind` as the expected entity type.
 
 `kind` is `store`, `node`, `edge`, `claim`, or `event`.
 
 `kind` is not a user vocabulary kind.
+
+A `--strict` unknown-kind failure writes `unknownKinds` and omits `kind`.
 
 If an id lookup or write fails for an id, and that id is minted, the object also writes `actualType` beside `kind`.
 
@@ -411,7 +475,7 @@ The error object does not contain raw operating-system error text.
 |---|---|---|
 | 0 | ok | The command succeeds. |
 | 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. `--dir` is empty. |
-| 3 | notFound | The store is absent. A `*Unknown` reject occurs. A live node is absent. |
+| 3 | notFound | The store is absent. A `*Unknown` reject occurs. A live node is absent. `--strict` finds an unknown filter kind. |
 | 4 | conflict | `nodeHeld`. `claimExpired`. The store is locked. |
 | 5 | invariant | Other rejects. A replay halt. |
 | 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. A torn tail on a read. A 0-byte or damaged header. The store directory is not accessible. The `lock` file is absent on a read. |
@@ -488,8 +552,8 @@ If the header bytes are damaged, the result is the same.
 2. Add each kind with `vocab add`.
 3. Record nodes with `node record`.
 4. Record relations with `edge record`.
-5. Read work with `node ready`. Use `--depends-on` when an edge kind marks a blocker.
-6. Acquire a claim with `claim acquire`.
+5. Read work with `node ready`. Use `--depends-on` when an edge kind marks a blocker. Use `--strict` to fail on an unknown filter kind.
+6. Acquire a claim with `claim acquire`. Pass `--expires-at` or `--ttl-ms`.
 7. Change node metadata with `node label`. Pass `--value` to keep a value.
 8. Read the claim id with `claim list`.
 9. Retire the claim with `claim retire`.

@@ -17,32 +17,32 @@ The examples below use `--now 1000` on a fresh store. The integer ids match that
 
 Install the `flygraph` binary from a GitHub Release archive. Open `https://github.com/flygraph-ai/flygraph/releases`. Download the archive for the host and `SHA256SUMS.txt` from the same release.
 
-Use these archive names for release `v1.1.0`:
+Use these archive names for release `v1.2.0`:
 
 | Host | Archive |
 |---|---|
-| Linux x86_64 GNU | `flygraph-v1.1.0-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux aarch64 GNU | `flygraph-v1.1.0-aarch64-unknown-linux-gnu.tar.gz` |
-| Linux x86_64 MUSL | `flygraph-v1.1.0-x86_64-unknown-linux-musl.tar.gz` |
-| Linux aarch64 MUSL | `flygraph-v1.1.0-aarch64-unknown-linux-musl.tar.gz` |
-| macOS x86_64 | `flygraph-v1.1.0-x86_64-apple-darwin.tar.gz` |
-| macOS aarch64 | `flygraph-v1.1.0-aarch64-apple-darwin.tar.gz` |
-| Windows x86_64 | `flygraph-v1.1.0-x86_64-pc-windows-msvc.zip` |
-| Windows aarch64 | `flygraph-v1.1.0-aarch64-pc-windows-msvc.zip` |
+| Linux x86_64 GNU | `flygraph-v1.2.0-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux aarch64 GNU | `flygraph-v1.2.0-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux x86_64 MUSL | `flygraph-v1.2.0-x86_64-unknown-linux-musl.tar.gz` |
+| Linux aarch64 MUSL | `flygraph-v1.2.0-aarch64-unknown-linux-musl.tar.gz` |
+| macOS x86_64 | `flygraph-v1.2.0-x86_64-apple-darwin.tar.gz` |
+| macOS aarch64 | `flygraph-v1.2.0-aarch64-apple-darwin.tar.gz` |
+| Windows x86_64 | `flygraph-v1.2.0-x86_64-pc-windows-msvc.zip` |
+| Windows aarch64 | `flygraph-v1.2.0-aarch64-pc-windows-msvc.zip` |
 
 Put the archive and `SHA256SUMS.txt` in one directory. Verify the archive checksum before extract.
 
 On Linux, run:
 
 ```
-grep '  flygraph-v1.1.0-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
+grep '  flygraph-v1.2.0-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
 sha256sum -c SHA256SUMS.local.txt
 ```
 
 On macOS, run:
 
 ```
-grep '  flygraph-v1.1.0-aarch64-apple-darwin.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
+grep '  flygraph-v1.2.0-aarch64-apple-darwin.tar.gz' SHA256SUMS.txt > SHA256SUMS.local.txt
 shasum -a 256 -c SHA256SUMS.local.txt
 ```
 
@@ -51,12 +51,12 @@ On Windows, run the matching `sha256sum -c` command in a shell that provides `sh
 Extract a verified `.tar.gz` archive:
 
 ```
-tar -xzf flygraph-v1.1.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf flygraph-v1.2.0-x86_64-unknown-linux-gnu.tar.gz
 ```
 
-The unpacked program path is `./flygraph-v1.1.0-x86_64-unknown-linux-gnu/flygraph`.
+The unpacked program path is `./flygraph-v1.2.0-x86_64-unknown-linux-gnu/flygraph`.
 
-Extract a verified `.zip` archive with the host unzip tool. The unpacked Windows program path is `.\flygraph-v1.1.0-x86_64-pc-windows-msvc\flygraph.exe`. The archive holds the `flygraph` executable, `LICENSE`, and `README.md`. Put the executable on `PATH`.
+Extract a verified `.zip` archive with the host unzip tool. The unpacked Windows program path is `.\flygraph-v1.2.0-x86_64-pc-windows-msvc\flygraph.exe`. The archive holds the `flygraph` executable, `LICENSE`, and `README.md`. Put the executable on `PATH`.
 
 Confirm the program version:
 
@@ -67,7 +67,7 @@ flygraph --version
 The program writes:
 
 ```
-{"ok":true,"name":"flygraph","version":"1.1.0"}
+{"ok":true,"name":"flygraph","version":"1.2.0"}
 ```
 
 Work in the project directory. Keep the store on a local disk. The default store directory is `.flygraph` in the current working directory.
@@ -178,10 +178,18 @@ List live nodes:
 flygraph --now 1000 node list
 ```
 
-Keep one kind. Repeat `--kind` to keep more than one kind. Help marks that flag as `[--kind KIND]...`:
+Keep one kind. Repeat `--kind` to keep more than one kind. `--exclude-kind KIND` drops that kind. `--exclude-kind` wins over `--kind`. Help marks those flags as `[--kind KIND]...` and `[--exclude-kind KIND]...`:
 
 ```
 flygraph --now 1000 node list --kind task
+flygraph --now 1000 node list --kind task --exclude-kind note
+```
+
+`--limit N` keeps the first `N` matches. `--tail N` keeps the last `N` matches. Both keep ascending node-id order. JSON then includes `total` and `truncated`. `--ids-only` writes `ids` in place of `nodes`. `--format text --ids-only` writes one node id per line.
+
+```
+flygraph --now 1000 node list --limit 2
+flygraph --now 1000 node ready --ids-only --tail 1
 ```
 
 `node label` writes a new kind on the node. The new kind replaces the prior kind. Pass `--value` to keep or replace the value:
@@ -246,7 +254,7 @@ flygraph --now 1000 edge list
 flygraph --now 1000 edge list --kind depends
 ```
 
-Repeat `--kind` on `edge list` to keep more than one kind. Help marks that flag as `[--kind KIND]...`.
+Repeat `--kind` on `edge list` to keep more than one kind. Help marks that flag as `[--kind KIND]...`. `--strict` on `edge list` fails when a filter kind is unknown.
 
 `edge label` writes a new kind on the edge. The new kind replaces the prior kind:
 
@@ -270,20 +278,33 @@ flygraph --now 1000 node ready --depends-on depends --kind task
 flygraph --now 1000 node ready --depends-on depends --exclude-kind person
 ```
 
-Repeat `--depends-on`, `--kind`, or `--exclude-kind` to name more than one kind. `--kind` keeps ready nodes of that kind. `--exclude-kind` drops ready nodes of that kind. If `--dir` or `--format` is repeated, the exit code is 2 and the code is `repeatedFlag`.
+Repeat `--depends-on`, `--kind`, or `--exclude-kind` to name more than one kind. `--kind` keeps ready nodes of that kind. `--exclude-kind` drops ready nodes of that kind. `--exclude-kind` wins over `--kind`. If `--dir` or `--format` is repeated, the exit code is 2 and the code is `repeatedFlag`.
 
-`node unclaimed` returns live nodes that have no active claim. `node unclaimed` does not inspect edges.
+A filter kind is known when the vocabulary registered that name. A retired kind stays known. A never-registered kind is unknown. By default an unknown filter kind keeps exit code 0. JSON then appends `unknownKinds`. `--format text` stdout stays unchanged. `--strict` fails with exit code 3 and code `notFound` when `unknownKinds` is not empty.
+
+```
+flygraph --now 1000 node ready --depends-on depends --strict
+```
+
+`node unclaimed` returns live nodes that have no active claim. `node unclaimed` does not inspect edges. `node unclaimed` accepts `--kind`, `--exclude-kind`, `--limit`, `--tail`, `--ids-only`, and `--strict`.
 
 ```
 flygraph --now 1000 node unclaimed
+flygraph --now 1000 node unclaimed --kind task --limit 5
 ```
 
 ## Claims
 
-Acquire a lease with `--expires-at MS`. `MS` is Unix milliseconds.
+Acquire a lease with exactly one of `--expires-at MS` or `--ttl-ms MS`. `--expires-at MS` is Unix milliseconds. `--ttl-ms MS` adds `MS` to the write-lock `effectiveTime`.
 
 ```
 flygraph --now 1000 claim acquire 7 agent-a --expires-at 5000
+```
+
+`--ttl-ms 4000` is the relative form of the same lease length on this fresh store:
+
+```
+flygraph --now 1000 claim acquire 7 agent-a --ttl-ms 4000
 ```
 
 The program writes `{"ok":true,"id":N}`. That `id` is the claim id. On the fresh store above, that claim id is `15`.
@@ -301,6 +322,8 @@ Transfer a lease to a new holder:
 ```
 flygraph --now 1000 claim transfer 15 agent-b --expires-at 8000
 ```
+
+`--ttl-ms` is the relative form of that transfer expiry.
 
 `claim transfer` retires the old claim and writes a new claim. The new claim id is the transfer event id. The command writes that id in the stdout `id` field. On the fresh store above, the new claim id is `16`. Read the new id from stdout. Use the new id in later `claim retire` and `claim get` commands.
 
@@ -364,14 +387,14 @@ flygraph claim --help --format text
 |---|---|
 | 0 | The command succeeds. |
 | 2 | The command line is not valid. |
-| 3 | The store or the id is not found. |
+| 3 | The store or the id is not found. The error `code` is `notFound`. `--strict` also uses this code when a filter kind is unknown. |
 | 4 | A conflict occurs. Codes include `locked`, `nodeHeld`, and `claimExpired`. |
 | 5 | An invariant fails. |
 | 6 | A storage fault occurs. |
 
 ## Typed id diagnostics
 
-On exit code 3, a `notFound` error writes `kind` as the expected entity type. `kind` is `store`, `node`, `edge`, `claim`, or `event`. `kind` is not a user vocabulary kind such as `person` or `task`.
+On exit code 3, the error `code` is `notFound`. An id lookup writes `kind` as the expected entity type. `kind` is `store`, `node`, `edge`, `claim`, or `event`. `kind` is not a user vocabulary kind such as `person` or `task`. A `--strict` unknown-kind failure writes `unknownKinds` and omits `kind`.
 
 If an id lookup or write fails for a minted id, the error object writes `actualType` beside `kind`. `actualType` is `genesis`, `vocab`, `retiredVocab`, `node`, `retiredNode`, `edge`, `retiredEdge`, `claim`, `retiredClaim`, or `event`.
 
@@ -431,8 +454,8 @@ flygraph --now 1000 node list
 2. Add each kind with `vocab add`.
 3. Record nodes with `node record`.
 4. Record a typed edge at once when a node refers to another node. Keep related ids on that edge.
-5. Read work with `node ready --depends-on KIND`.
-6. Acquire a claim with `claim acquire NODE HOLDER --expires-at MS`.
+5. Read work with `node ready --depends-on KIND`. Pass `--strict` to fail on an unknown filter kind.
+6. Acquire a claim with `claim acquire NODE HOLDER` and exactly one of `--expires-at MS` or `--ttl-ms MS`.
 7. Change node metadata with `node label`. Pass `--value` to keep a value.
 8. Read the claim id with `claim list`.
 9. Retire the claim with `claim retire CLAIM`.

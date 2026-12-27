@@ -18,9 +18,14 @@ pub struct Invocation {
     pub command: Option<Command>,
     pub value: Option<String>,
     pub expires_at: Option<i64>,
+    pub ttl_ms: Option<u64>,
     pub depends_on: Vec<String>,
     pub kinds: Vec<String>,
     pub exclude_kinds: Vec<String>,
+    pub limit: Option<usize>,
+    pub tail: Option<usize>,
+    pub ids_only: bool,
+    pub strict: bool,
 }
 
 pub enum Command {
@@ -64,9 +69,14 @@ struct Parsed {
     version: bool,
     value: Option<String>,
     expires_at: Option<i64>,
+    ttl_ms: Option<u64>,
     depends_on: Vec<String>,
     kinds: Vec<String>,
     exclude_kinds: Vec<String>,
+    limit: Option<usize>,
+    tail: Option<usize>,
+    ids_only: bool,
+    strict: bool,
     positionals: Vec<String>,
 }
 
@@ -95,9 +105,14 @@ pub fn parse(args: &[String]) -> CliResult<Invocation> {
         command,
         value: parsed.value,
         expires_at: parsed.expires_at,
+        ttl_ms: parsed.ttl_ms,
         depends_on: parsed.depends_on,
         kinds: parsed.kinds,
         exclude_kinds: parsed.exclude_kinds,
+        limit: parsed.limit,
+        tail: parsed.tail,
+        ids_only: parsed.ids_only,
+        strict: parsed.strict,
     })
 }
 
@@ -190,9 +205,14 @@ fn scan(args: &[String]) -> CliResult<Parsed> {
         version: false,
         value: None,
         expires_at: None,
+        ttl_ms: None,
         depends_on: Vec::new(),
         kinds: Vec::new(),
         exclude_kinds: Vec::new(),
+        limit: None,
+        tail: None,
+        ids_only: false,
+        strict: false,
         positionals: Vec::new(),
     };
     let mut index = 0;
@@ -232,9 +252,14 @@ fn take_flag(args: &[String], index: usize, token: &str, parsed: &mut Parsed) ->
         "--as-of" => take_as_of(args, index, parsed, inline),
         "--value" => take_value(args, index, parsed, inline),
         "--expires-at" => take_expires(args, index, parsed, inline),
+        "--ttl-ms" => take_ttl_ms(args, index, parsed, inline),
         "--depends-on" => take_depends_on(args, index, parsed, inline),
         "--kind" => take_kind(args, index, parsed, inline),
         "--exclude-kind" => take_exclude_kind(args, index, parsed, inline),
+        "--limit" => take_limit(args, index, parsed, inline),
+        "--tail" => take_tail(args, index, parsed, inline),
+        "--ids-only" => take_ids_only(index, inline, token, parsed),
+        "--strict" => take_strict(index, inline, token, parsed),
         _ => Err(unknown_flag(token, parsed)),
     }
 }
@@ -348,6 +373,68 @@ fn take_expires(
     Ok(next_index(index, inline))
 }
 
+fn take_ttl_ms(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    parsed.ttl_ms = Some(parse_ttl_ms(need_value(args, index, "--ttl-ms", inline)?)?);
+    Ok(next_index(index, inline))
+}
+
+fn take_limit(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    parsed.limit = Some(parse_window(
+        need_value(args, index, "--limit", inline)?,
+        "limit",
+    )?);
+    Ok(next_index(index, inline))
+}
+
+fn take_tail(
+    args: &[String],
+    index: usize,
+    parsed: &mut Parsed,
+    inline: Option<&str>,
+) -> CliResult<usize> {
+    parsed.tail = Some(parse_window(
+        need_value(args, index, "--tail", inline)?,
+        "tail",
+    )?);
+    Ok(next_index(index, inline))
+}
+
+fn take_ids_only(
+    index: usize,
+    inline: Option<&str>,
+    token: &str,
+    parsed: &mut Parsed,
+) -> CliResult<usize> {
+    if inline.is_some() {
+        return Err(unknown_flag(token, parsed));
+    }
+    parsed.ids_only = true;
+    Ok(index + 1)
+}
+
+fn take_strict(
+    index: usize,
+    inline: Option<&str>,
+    token: &str,
+    parsed: &mut Parsed,
+) -> CliResult<usize> {
+    if inline.is_some() {
+        return Err(unknown_flag(token, parsed));
+    }
+    parsed.strict = true;
+    Ok(index + 1)
+}
+
 fn take_repeat(
     args: &[String],
     index: usize,
@@ -454,6 +541,20 @@ fn parse_u64(text: &str, code: &'static str) -> CliResult<u64> {
 
 fn parse_i64(text: &str, code: &'static str) -> CliResult<i64> {
     text.parse::<i64>().map_err(|_| Fail::usage(code, text))
+}
+
+fn parse_ttl_ms(text: &str) -> CliResult<u64> {
+    match text.parse::<u64>() {
+        Ok(value) if value > 0 => Ok(value),
+        _ => Err(Fail::usage("ttlMs", text)),
+    }
+}
+
+fn parse_window(text: &str, code: &'static str) -> CliResult<usize> {
+    match text.parse::<usize>() {
+        Ok(value) if value >= 1 => Ok(value),
+        _ => Err(Fail::usage(code, text)),
+    }
 }
 
 fn parse_command(parsed: &Parsed) -> CliResult<Command> {
@@ -647,6 +748,10 @@ pub fn needs_expires(command: &Command) -> bool {
     )
 }
 
+pub fn allows_ttl_ms(command: &Command) -> bool {
+    needs_expires(command)
+}
+
 pub fn allows_value(command: &Command) -> bool {
     matches!(
         command,
@@ -657,7 +762,7 @@ pub fn allows_value(command: &Command) -> bool {
 pub fn allows_kind(command: &Command) -> bool {
     matches!(
         command,
-        Command::NodeReady | Command::NodeList | Command::EdgeList
+        Command::NodeReady | Command::NodeList | Command::NodeUnclaimed | Command::EdgeList
     )
 }
 
@@ -666,7 +771,24 @@ pub fn allows_depends_on(command: &Command) -> bool {
 }
 
 pub fn allows_exclude_kind(command: &Command) -> bool {
-    matches!(command, Command::NodeReady)
+    matches!(
+        command,
+        Command::NodeReady | Command::NodeList | Command::NodeUnclaimed
+    )
+}
+
+pub fn allows_window(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::NodeList | Command::NodeReady | Command::NodeUnclaimed
+    )
+}
+
+pub fn allows_strict(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::NodeList | Command::NodeReady | Command::NodeUnclaimed | Command::EdgeList
+    )
 }
 
 pub fn help_for(topic: &[String]) -> String {
@@ -682,7 +804,7 @@ pub fn help_for(topic: &[String]) -> String {
 
 fn global_help() -> String {
     let mut text = String::from(
-        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node>\nnode list [--kind KIND]...\nnode ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]...\nnode unclaimed\nnode history <node>\nedge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]...\nedge history <edge>\nclaim acquire <node> <holder> --expires-at MS\nclaim transfer <claim> <holder> --expires-at MS\nclaim retire <claim>\nclaim get <claim>\nclaim list\nclaim history <claim>\nevent list\nhelp [<group> [<subcommand>]]\n",
+        "flygraph [--dir PATH] [--format json|text] [--now MS] [--as-of ID] <command>\ninit\nstatus\nstore\nclock\nvocab add <kind>\nvocab retire <kind>\nvocab list\nnode record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node>\nnode list [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode unclaimed [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict]\nnode history <node>\nedge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge>\nedge list [--kind KIND]... [--strict]\nedge history <edge>\nclaim acquire <node> <holder> --expires-at MS|--ttl-ms MS\nclaim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nclaim retire <claim>\nclaim get <claim>\nclaim list\nclaim history <claim>\nevent list\nhelp [<group> [<subcommand>]]\n",
     );
     text.push_str(alias_help());
     text.push_str(flag_repeat_help());
@@ -700,7 +822,7 @@ fn group_help(group: &str) -> String {
         "node" => node_group_help(),
         "edge" => edge_group_help(),
         "claim" => String::from(
-            "claim acquire <node> <holder> --expires-at MS\nclaim transfer <claim> <holder> --expires-at MS\nclaim retire <claim>\nclaim get <claim> [--as-of ID]\nclaim list [--as-of ID]\nclaim history <claim> [--as-of ID]\nrequired flags: --expires-at MS\n",
+            "claim acquire <node> <holder> --expires-at MS|--ttl-ms MS\nclaim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nclaim retire <claim>\nclaim get <claim> [--as-of ID]\nclaim list [--as-of ID]\nclaim history <claim> [--as-of ID]\nrequired flags: --expires-at MS or --ttl-ms MS\n",
         ),
         "event" => String::from("event list [--as-of ID]\n"),
         _ => global_help(),
@@ -716,21 +838,25 @@ fn command_help(group: &str, sub: &str) -> String {
         ("node", "label") => String::from("node label <node> <kind> [--value TEXT]\n"),
         ("node", "retire") => String::from("node retire <node>\n"),
         ("node", "get") => String::from("node get <node> [--as-of ID]\n"),
-        ("node", "list") => kind_list_help("node list [--kind KIND]... [--as-of ID]\n"),
+        ("node", "list") => node_window_help(
+            "node list [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\n",
+        ),
         ("node", "ready") => ready_help(),
-        ("node", "unclaimed") => String::from("node unclaimed [--as-of ID]\n"),
+        ("node", "unclaimed") => node_window_help(
+            "node unclaimed [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\n",
+        ),
         ("node", "history") => String::from("node history <node> [--as-of ID]\n"),
         ("edge", "record") => String::from("edge record <src> <dst> <kind>\n"),
         ("edge", "label") => String::from("edge label <edge> <kind>\n"),
         ("edge", "retire") => String::from("edge retire <edge>\n"),
         ("edge", "get") => String::from("edge get <edge> [--as-of ID]\n"),
-        ("edge", "list") => kind_list_help("edge list [--kind KIND]... [--as-of ID]\n"),
+        ("edge", "list") => kind_list_help("edge list [--kind KIND]... [--strict] [--as-of ID]\n"),
         ("edge", "history") => String::from("edge history <edge> [--as-of ID]\n"),
         ("claim", "acquire") => String::from(
-            "claim acquire <node> <holder> --expires-at MS\nrequired flags: --expires-at MS\n",
+            "claim acquire <node> <holder> --expires-at MS|--ttl-ms MS\nrequired flags: --expires-at MS or --ttl-ms MS\n",
         ),
         ("claim", "transfer") => String::from(
-            "claim transfer <claim> <holder> --expires-at MS\nrequired flags: --expires-at MS\n",
+            "claim transfer <claim> <holder> --expires-at MS|--ttl-ms MS\nrequired flags: --expires-at MS or --ttl-ms MS\n",
         ),
         ("claim", "retire") => String::from("claim retire <claim>\n"),
         ("claim", "get") => String::from("claim get <claim> [--as-of ID]\n"),
@@ -749,7 +875,7 @@ fn status_store_help(line: &str) -> String {
 
 fn node_group_help() -> String {
     let mut text = String::from(
-        "node record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node> [--as-of ID]\nnode list [--kind KIND]... [--as-of ID]\nnode ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]... [--as-of ID]\nnode unclaimed [--as-of ID]\nnode history <node> [--as-of ID]\n",
+        "node record <kind> [--value TEXT]\nnode label <node> <kind> [--value TEXT]\nnode retire <node>\nnode get <node> [--as-of ID]\nnode list [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\nnode ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\nnode unclaimed [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\nnode history <node> [--as-of ID]\n",
     );
     text.push_str(flag_repeat_help());
     text.push_str(depends_on_help());
@@ -758,7 +884,7 @@ fn node_group_help() -> String {
 
 fn edge_group_help() -> String {
     let mut text = String::from(
-        "edge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND]... [--as-of ID]\nedge history <edge> [--as-of ID]\n",
+        "edge record <src> <dst> <kind>\nedge label <edge> <kind>\nedge retire <edge>\nedge get <edge> [--as-of ID]\nedge list [--kind KIND]... [--strict] [--as-of ID]\nedge history <edge> [--as-of ID]\n",
     );
     text.push_str("repeatable flags: --kind\n");
     text.push_str(repeated_flag_help());
@@ -772,9 +898,16 @@ fn kind_list_help(line: &str) -> String {
     text
 }
 
+fn node_window_help(line: &str) -> String {
+    let mut text = String::from(line);
+    text.push_str("repeatable flags: --kind --exclude-kind\n");
+    text.push_str(repeated_flag_help());
+    text
+}
+
 fn ready_help() -> String {
     let mut text = String::from(
-        "node ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]... [--as-of ID]\n",
+        "node ready [--depends-on KIND]... [--kind KIND]... [--exclude-kind KIND]... [--limit N] [--tail N] [--ids-only] [--strict] [--as-of ID]\n",
     );
     text.push_str(flag_repeat_help());
     text.push_str(depends_on_help());
@@ -828,13 +961,31 @@ fn valid_flags(positionals: &[String]) -> Vec<&'static str> {
         positionals.get(1).map(String::as_str),
     ) {
         (Some("node"), Some("record" | "label")) => flags.push("--value"),
-        (Some("node"), Some("list")) | (Some("edge"), Some("list")) => flags.push("--kind"),
+        (Some("node"), Some("list" | "unclaimed")) => {
+            flags.push("--kind");
+            flags.push("--exclude-kind");
+            flags.push("--limit");
+            flags.push("--tail");
+            flags.push("--ids-only");
+            flags.push("--strict");
+        }
+        (Some("edge"), Some("list")) => {
+            flags.push("--kind");
+            flags.push("--strict");
+        }
         (Some("node"), Some("ready")) => {
             flags.push("--depends-on");
             flags.push("--kind");
             flags.push("--exclude-kind");
+            flags.push("--limit");
+            flags.push("--tail");
+            flags.push("--ids-only");
+            flags.push("--strict");
         }
-        (Some("claim"), Some("acquire" | "transfer")) => flags.push("--expires-at"),
+        (Some("claim"), Some("acquire" | "transfer")) => {
+            flags.push("--expires-at");
+            flags.push("--ttl-ms");
+        }
         _ => {}
     }
     flags

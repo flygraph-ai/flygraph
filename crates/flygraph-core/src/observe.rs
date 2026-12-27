@@ -1,6 +1,7 @@
 use crate::state::{
     ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, Event, KindAction, NodeEntry, NodeRow, State,
-    claim_retired, edge_retired, kind_retired, node_held, node_known, node_live, node_retired,
+    claim_retired, edge_retired, kind_known, kind_retired, node_held, node_known, node_live,
+    node_retired,
 };
 use flygraph_spec::{ClaimId, EdgeId, EventId, NodeId};
 
@@ -108,6 +109,17 @@ pub fn kinds_of(state: &State) -> Vec<String> {
         .collect()
 }
 
+pub fn unknown_kinds(state: &State, names: &[&str]) -> Vec<String> {
+    let mut unknown: Vec<String> = names
+        .iter()
+        .filter(|name| !kind_known(&state.kinds, name))
+        .map(|name| (*name).to_string())
+        .collect();
+    unknown.sort();
+    unknown.dedup();
+    unknown
+}
+
 fn latest_node(nodes: &[NodeRow], node: NodeId) -> Option<&NodeRow> {
     nodes.iter().rev().find(|row| row.node == node)
 }
@@ -211,10 +223,47 @@ pub fn ready_filtered(
     exclude_kinds: &[&str],
 ) -> Vec<NodeView> {
     let edges = active_edges(state);
-    ready(state, ts)
+    filter_nodes(ready(state, ts), include_kinds, exclude_kinds)
+        .into_iter()
+        .filter(|view| !blocked(&edges, state, view.node, depends_on))
+        .collect()
+}
+
+pub fn list_nodes(state: &State, include_kinds: &[&str], exclude_kinds: &[&str]) -> Vec<NodeView> {
+    filter_nodes(active_nodes(state), include_kinds, exclude_kinds)
+}
+
+pub fn unclaimed_filtered(
+    state: &State,
+    ts: i64,
+    include_kinds: &[&str],
+    exclude_kinds: &[&str],
+) -> Vec<NodeView> {
+    filter_nodes(ready(state, ts), include_kinds, exclude_kinds)
+}
+
+pub fn list_edges(state: &State, include_kinds: &[&str]) -> Vec<EdgeView> {
+    filter_edges(active_edges(state), include_kinds)
+}
+
+pub fn filter_nodes(
+    nodes: Vec<NodeView>,
+    include_kinds: &[&str],
+    exclude_kinds: &[&str],
+) -> Vec<NodeView> {
+    nodes
         .into_iter()
         .filter(|view| kind_allowed(&view.kind, include_kinds, exclude_kinds))
-        .filter(|view| !blocked(&edges, state, view.node, depends_on))
+        .collect()
+}
+
+fn filter_edges(edges: Vec<EdgeView>, include_kinds: &[&str]) -> Vec<EdgeView> {
+    if include_kinds.is_empty() {
+        return edges;
+    }
+    edges
+        .into_iter()
+        .filter(|view| kind_listed(&view.kind, include_kinds))
         .collect()
 }
 

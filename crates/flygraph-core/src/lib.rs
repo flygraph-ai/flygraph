@@ -23,8 +23,8 @@ pub use flygraph_spec::{
 pub use graph::{Graph, reject_of};
 pub use observe::{
     EdgeView, EntityType, NodeView, Observation, active_claims, active_edges, active_nodes, as_of,
-    claim_of, edge_view, entity_type, event_of, kinds_of, node_view, observe, ready,
-    ready_filtered,
+    claim_of, edge_view, entity_type, event_of, filter_nodes, kinds_of, list_edges, list_nodes,
+    node_view, observe, ready, ready_filtered, unclaimed_filtered, unknown_kinds,
 };
 pub use replay::{
     Outcome, Reason, effective_time, expected_seq, genesis_event, replay, write_event,

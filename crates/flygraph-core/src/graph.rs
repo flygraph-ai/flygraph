@@ -2,8 +2,8 @@ use crate::clock::{Clock, SystemClock};
 use crate::error::{CoreError, map_store};
 use crate::observe::{
     EdgeView, EntityType, NodeView, Observation, active_claims, active_edges, active_nodes, as_of,
-    claim_of, edge_view, entity_type, event_of, kinds_of, node_view, observe, ready,
-    ready_filtered,
+    claim_of, edge_view, entity_type, event_of, kinds_of, list_edges, list_nodes, node_view,
+    observe, ready, ready_filtered, unclaimed_filtered, unknown_kinds,
 };
 use crate::replay::{effective_time, genesis_event, replay, write_event};
 use crate::state::{ClaimRow, Event, State, genesis};
@@ -162,6 +162,23 @@ impl Graph {
         }
     }
 
+    pub fn unknown_kinds(
+        &self,
+        names: &[&str],
+        as_of: Option<EventId>,
+    ) -> Result<Vec<String>, CoreError> {
+        match as_of {
+            Some(id) => {
+                let state = self.as_of(id)?;
+                Ok(unknown_kinds(&state, names))
+            }
+            None => match &self.state {
+                Some(state) => Ok(unknown_kinds(state, names)),
+                None => Ok(unknown_kinds(&genesis(0), names)),
+            },
+        }
+    }
+
     pub fn active_nodes(&self) -> Vec<NodeView> {
         match &self.state {
             Some(state) => active_nodes(state),
@@ -211,6 +228,32 @@ impl Graph {
     ) -> Vec<NodeView> {
         match &self.state {
             Some(state) => ready_filtered(state, ts, depends_on, include_kinds, exclude_kinds),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn list_nodes(&self, include_kinds: &[&str], exclude_kinds: &[&str]) -> Vec<NodeView> {
+        match &self.state {
+            Some(state) => list_nodes(state, include_kinds, exclude_kinds),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn unclaimed_filtered(
+        &self,
+        ts: i64,
+        include_kinds: &[&str],
+        exclude_kinds: &[&str],
+    ) -> Vec<NodeView> {
+        match &self.state {
+            Some(state) => unclaimed_filtered(state, ts, include_kinds, exclude_kinds),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn list_edges(&self, include_kinds: &[&str]) -> Vec<EdgeView> {
+        match &self.state {
+            Some(state) => list_edges(state, include_kinds),
             None => Vec::new(),
         }
     }

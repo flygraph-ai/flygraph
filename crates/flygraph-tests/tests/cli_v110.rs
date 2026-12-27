@@ -166,10 +166,10 @@ fn seed_task(dir: &Path) -> u64 {
 }
 
 #[test]
-fn version_is_1_1_0() {
+fn version_is_1_2_0() {
     let output = run_raw(&["--version"]);
     assert_ok(&output);
-    if !stdout_text(&output).contains("\"version\":\"1.1.0\"") {
+    if !stdout_text(&output).contains("\"version\":\"1.2.0\"") {
         panic!("version {}", stdout_text(&output));
     }
 }
@@ -192,7 +192,10 @@ fn help_command_and_targeted_help_succeed() {
     let sub = run_raw(&["help", "claim", "acquire"]);
     assert_ok(&sub);
     let sub_text = stdout_text(&sub);
-    if !sub_text.contains("--expires-at") || sub_text.contains("node record") {
+    if !sub_text.contains("--expires-at")
+        || !sub_text.contains("--ttl-ms")
+        || sub_text.contains("node record")
+    {
         panic!("sub help {sub_text}");
     }
     let flag_group = run_raw(&["claim", "--help"]);
@@ -202,7 +205,7 @@ fn help_command_and_targeted_help_succeed() {
     }
     let flag_sub = run_raw(&["claim", "acquire", "-h"]);
     assert_ok(&flag_sub);
-    if !stdout_text(&flag_sub).contains("required flags: --expires-at") {
+    if !stdout_text(&flag_sub).contains("required flags: --expires-at MS or --ttl-ms MS") {
         panic!("claim acquire -h {}", stdout_text(&flag_sub));
     }
 }
@@ -299,7 +302,9 @@ fn usage_errors_include_flag_hints() {
         &["claim", "acquire", &node.to_string(), "holder"],
     );
     assert_fail(&missing, 2, "missingFlag");
-    if !stderr_text(&missing).contains("--expires-at") {
+    if !stderr_text(&missing).contains("--expires-at")
+        || !stderr_text(&missing).contains("--ttl-ms")
+    {
         panic!("missing hint {}", stderr_text(&missing));
     }
     let command = run_raw(&["nope"]);
@@ -389,6 +394,10 @@ fn help_marks_repeatable_ready_flags() {
             "[--depends-on KIND]...",
             "[--kind KIND]...",
             "[--exclude-kind KIND]...",
+            "[--limit N]",
+            "[--tail N]",
+            "[--ids-only]",
+            "[--strict]",
             "repeatable flags: --depends-on --kind --exclude-kind",
             "repeatedFlag: --dir --format",
             "src depends on dst",
@@ -404,14 +413,18 @@ fn help_marks_repeatable_kind_list_flags() {
         &node_list,
         &[
             "[--kind KIND]...",
-            "repeatable flags: --kind",
+            "[--exclude-kind KIND]...",
+            "[--limit N]",
+            "[--ids-only]",
+            "[--strict]",
+            "repeatable flags: --kind --exclude-kind",
             "repeatedFlag: --dir --format",
         ],
     );
     let edge_list = help_text(&["--format", "text", "edge", "list", "-h"]);
     assert_help_contains(
         &edge_list,
-        &["[--kind KIND]...", "repeatable flags: --kind"],
+        &["[--kind KIND]...", "[--strict]", "repeatable flags: --kind"],
     );
 }
 

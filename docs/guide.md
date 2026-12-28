@@ -926,7 +926,9 @@ When `kindName` is present, `message` writes the reject code and the vocabulary 
 
 When `key` is present on a write reject, `message` writes the reject code and the caller key.
 
-When `kindName` and `key` are absent, `message` writes the reject code.
+When a write reject has no `kindName` and no `key`, `message` writes the reject code.
+
+When a `batch` reject has no `kindName` and no `key`, `message` writes `batch`, the op index, and the reject code.
 
 A `--strict` unknown-kind failure writes `unknownKinds` and omits `kind`.
 

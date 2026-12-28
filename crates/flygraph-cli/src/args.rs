@@ -1551,9 +1551,13 @@ fn group_help(group: &str) -> String {
         "status" => status_store_help("flygraph status [--as-of ID] [--wait MS]\n"),
         "store" => status_store_help("flygraph store [--as-of ID] [--wait MS]\n"),
         "clock" => String::from("flygraph clock [--as-of ID] [--wait MS]\n"),
-        "batch" => String::from(
-            "flygraph batch [--expect-last-id N] [--replay] [--wait MS]\nbatch reads a JSON array or JSON lines from stdin\nbatch --replay reads each op time and writes that time\n",
-        ),
+        "batch" => {
+            let mut text = String::from(
+                "flygraph batch [--expect-last-id N] [--replay] [--wait MS]\nbatch reads a JSON array or JSON lines from stdin\nbatch --replay reads each op time and writes that time\n",
+            );
+            text.push_str(vocab_help());
+            text
+        }
         "export-v1" => String::from(
             "flygraph export-v1 [DIR]\nexport-v1 reads a version 1 log and writes batch --replay ops\n",
         ),
@@ -1576,9 +1580,13 @@ fn command_help(group: &str, sub: &str) -> String {
         ("vocab", "retire") => String::from("vocab retire <kind>\n"),
         ("vocab", "list") => String::from("vocab list [--as-of ID]\n"),
         ("node", "create") => node_create_help(),
-        ("node", "set-kind") => String::from(
-            "node set-kind <node>|--key KEY --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nset-kind writes one kind and does not remove other kinds\n--kind KIND=VALUE sets that kind value\n",
-        ),
+        ("node", "set-kind") => {
+            let mut text = String::from(
+                "node set-kind <node>|--key KEY --kind KIND[=VALUE] [--value TEXT] [--value-file PATH]\nset-kind writes one kind and does not remove other kinds\n--kind KIND=VALUE sets that kind value\n",
+            );
+            text.push_str(vocab_help());
+            text
+        }
         ("node", "unset-kind") => String::from(
             "node unset-kind <node>|--key KEY --kind KIND\na live node may keep zero kinds\n",
         ),
@@ -1593,9 +1601,16 @@ fn command_help(group: &str, sub: &str) -> String {
         ),
         ("node", "history") => String::from("node history <node>|--key KEY [--as-of ID]\n"),
         ("edge", "record") => {
-            String::from("edge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\n")
+            let mut text =
+                String::from("edge record <src>|--src-key KEY <dst>|--dst-key KEY <kind>\n");
+            text.push_str(vocab_help());
+            text
         }
-        ("edge", "label") => String::from("edge label <edge> <kind>\n"),
+        ("edge", "label") => {
+            let mut text = String::from("edge label <edge> <kind>\n");
+            text.push_str(vocab_help());
+            text
+        }
         ("edge", "retire") => String::from("edge retire <edge>\n"),
         ("edge", "get") => String::from("edge get <edge> [--as-of ID]\n"),
         ("edge", "list") => kind_list_help(
@@ -1626,6 +1641,7 @@ fn node_create_help() -> String {
         "node create [--key KEY] --kind KIND[=VALUE]... [--value TEXT] [--value-file PATH]\n",
     );
     text.push_str(value_help());
+    text.push_str(vocab_help());
     text
 }
 
@@ -1642,6 +1658,7 @@ fn node_group_help() -> String {
     text.push_str(flag_repeat_help());
     text.push_str(depends_on_help());
     text.push_str(value_help());
+    text.push_str(vocab_help());
     text
 }
 
@@ -1651,6 +1668,7 @@ fn edge_group_help() -> String {
     );
     text.push_str("repeatable flags: --kind\n");
     text.push_str(repeated_flag_help());
+    text.push_str(vocab_help());
     text
 }
 
@@ -1675,6 +1693,10 @@ fn ready_help() -> String {
     text.push_str(flag_repeat_help());
     text.push_str(depends_on_help());
     text
+}
+
+fn vocab_help() -> &'static str {
+    "register each kind with vocab add before use\n"
 }
 
 fn alias_help() -> &'static str {

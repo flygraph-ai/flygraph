@@ -1,4 +1,4 @@
-use crate::error::CoreError;
+use crate::error::{CoreError, reject_detail};
 use crate::observe::{KeyLookup, key_lookup};
 use crate::replay::stage_event;
 use crate::state::State;
@@ -143,8 +143,14 @@ pub fn apply_write_ops(
     for (index, write_op) in ops.iter().enumerate() {
         let op = lower_write_op(&current, ops, &created, index, write_op)?;
         let creates_node = matches!(op, Op::CreateNode { .. });
-        let event = stage_event(&mut current, now, &op)
-            .map_err(|reject| CoreError::BatchRejected { index, reject })?;
+        let event = stage_event(&mut current, now, &op).map_err(|reject| {
+            let detail = reject_detail(&op, reject);
+            CoreError::BatchRejected {
+                index,
+                reject,
+                detail,
+            }
+        })?;
         let seq = event.seq;
         ids.push(EventId::new(seq));
         events.push(event);
@@ -177,12 +183,19 @@ pub fn apply_timed_write_ops(
             return Err(CoreError::BatchRejected {
                 index,
                 reject: Reject::ClockRewind,
+                detail: None,
             });
         }
         let op = lower_write_op(&current, &write_ops, &created, index, write_op)?;
         let creates_node = matches!(op, Op::CreateNode { .. });
-        let event = stage_event(&mut current, *op_time, &op)
-            .map_err(|reject| CoreError::BatchRejected { index, reject })?;
+        let event = stage_event(&mut current, *op_time, &op).map_err(|reject| {
+            let detail = reject_detail(&op, reject);
+            CoreError::BatchRejected {
+                index,
+                reject,
+                detail,
+            }
+        })?;
         prev_time = event.timestamp;
         let seq = event.seq;
         ids.push(EventId::new(seq));

@@ -1201,7 +1201,10 @@ fn failed_write_does_not_commit_state() {
         },
         10,
     ) {
-        Err(CoreError::Rejected(Reject::KindExists)) => {}
+        Err(CoreError::Rejected {
+            reject: Reject::KindExists,
+            ..
+        }) => {}
         other => panic!("expected reject, got {other:?}"),
     }
     match graph.write_batch(&[
@@ -1215,6 +1218,7 @@ fn failed_write_does_not_commit_state() {
         Err(CoreError::BatchRejected {
             index: 1,
             reject: Reject::KindExists,
+            ..
         }) => {}
         other => panic!("expected batch reject, got {other:?}"),
     }
@@ -1283,7 +1287,10 @@ fn assert_locked_and_missing() {
 }
 
 fn assert_reject_and_replay() {
-    let rejected = CoreError::Rejected(Reject::NodeHeld);
+    let rejected = CoreError::Rejected {
+        reject: Reject::NodeHeld,
+        detail: None,
+    };
     assert_eq!(rejected.category(), Category::Conflict);
     assert_eq!(rejected.category().exit_code(), 4);
     assert_eq!(rejected.expected_seq(), None);
@@ -1329,7 +1336,10 @@ fn assert_error_display_and_source() {
         None,
     );
     assert_display_and_source(
-        &CoreError::Rejected(Reject::NodeHeld),
+        &CoreError::Rejected {
+            reject: Reject::NodeHeld,
+            detail: None,
+        },
         "nodeHeld",
         Some("nodeHeld"),
     );
@@ -1389,7 +1399,10 @@ fn assert_error_fields() {
 
 fn assert_reject_category(reject: Reject, category: Category, exit_code: i32) {
     assert_eq!(reject_category(reject), category);
-    let error = CoreError::Rejected(reject);
+    let error = CoreError::Rejected {
+        reject,
+        detail: None,
+    };
     assert_eq!(error.category(), category);
     assert_eq!(error.category().exit_code(), exit_code);
 }
@@ -1625,7 +1638,10 @@ fn claim_on_one_node_does_not_block_another() {
         },
         10,
     ) {
-        Err(CoreError::Rejected(Reject::NodeHeld)) => {}
+        Err(CoreError::Rejected {
+            reject: Reject::NodeHeld,
+            ..
+        }) => {}
         other => panic!("expected nodeHeld, got {other:?}"),
     }
 }
@@ -2061,7 +2077,10 @@ fn parallel_edge_retire_then_edge_exists() {
         dst: NodeId::new(5),
         kind: "knows".to_string(),
     }) {
-        Err(CoreError::Rejected(Reject::EdgeExists)) => {}
+        Err(CoreError::Rejected {
+            reject: Reject::EdgeExists,
+            ..
+        }) => {}
         other => panic!("edge exists {other:?}"),
     }
     let state = match graph.state() {
@@ -2408,6 +2427,7 @@ fn reject_rollback_batch(graph: &mut Graph) {
         Err(CoreError::BatchRejected {
             index: 6,
             reject: Reject::KindExists,
+            ..
         }) => {}
         other => panic!("batch reject {other:?}"),
     }

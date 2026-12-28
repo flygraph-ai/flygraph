@@ -1,5 +1,5 @@
 use crate::clock::{Clock, SystemClock};
-use crate::error::{CoreError, map_store};
+use crate::error::{CoreError, map_store, reject_detail};
 use crate::observe::{
     EdgeView, EntityType, KeyLookup, NodeView, Observation, active_claims, active_edges,
     active_nodes, as_of, claim_of, claims_filtered, edge_view, edges_filtered, entity_type,
@@ -116,7 +116,10 @@ impl Graph {
 
     fn write_genesis(&mut self) -> Result<(), CoreError> {
         let ts = self.clock.now_ms();
-        let event = genesis_event(ts).map_err(CoreError::Rejected)?;
+        let event = genesis_event(ts).map_err(|reject| CoreError::Rejected {
+            reject,
+            detail: None,
+        })?;
         self.store
             .append(std::slice::from_ref(&event))
             .map_err(map_store)?;
@@ -132,8 +135,8 @@ impl Graph {
     pub fn write_at(&mut self, op: Op, now: i64) -> Result<EventId, CoreError> {
         let ids = match self.write_batch_at(std::slice::from_ref(&op), now) {
             Ok(ids) => ids,
-            Err(CoreError::BatchRejected { reject, .. }) => {
-                return Err(CoreError::Rejected(reject));
+            Err(CoreError::BatchRejected { reject, detail, .. }) => {
+                return Err(CoreError::Rejected { reject, detail });
             }
             Err(error) => return Err(error),
         };
@@ -500,7 +503,10 @@ impl Graph {
             }
         };
         match crate::rules::check(state, effective_time(state, now), op) {
-            Some(reject) => Err(CoreError::Rejected(reject)),
+            Some(reject) => Err(CoreError::Rejected {
+                reject,
+                detail: reject_detail(op, reject),
+            }),
             None => Ok(()),
         }
     }
@@ -512,7 +518,9 @@ pub fn export_v1_store(dir: &Path) -> Result<crate::v1::V1Export, CoreError> {
 
 pub fn reject_of(error: &CoreError) -> Option<Reject> {
     match error {
-        CoreError::Rejected(reject) | CoreError::BatchRejected { reject, .. } => Some(*reject),
+        CoreError::Rejected { reject, .. } | CoreError::BatchRejected { reject, .. } => {
+            Some(*reject)
+        }
         CoreError::Replay {
             reason: crate::replay::Reason::Rejected(reject),
             ..

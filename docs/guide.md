@@ -2,6 +2,8 @@
 
 This guide describes the `flygraph` command for version 2.
 
+Install the `flygraph` agent skill from `https://github.com/flygraph-ai/skills`.
+
 `flygraph` is a local event-sourced coordination ledger, not a mutable graph database.
 
 The program writes an append-only event log and folds that log into a typed, leased directed multigraph view.

@@ -1541,6 +1541,7 @@ fn global_help() -> String {
     text.push_str(flag_repeat_help());
     text.push_str(depends_on_help());
     text.push_str(value_help());
+    text.push_str(skill_help());
     text
 }
 
@@ -1694,6 +1695,10 @@ fn depends_on_help() -> &'static str {
 
 fn value_help() -> &'static str {
     "a value that starts with -- needs --value=--TEXT\n--value-file PATH reads the value from a file\n--value-file - reads the value from stdin\n--format text is not line-parseable when a value contains a newline\nJSON is the parseable form\n"
+}
+
+fn skill_help() -> &'static str {
+    "agent skills: https://github.com/flygraph-ai/skills\n"
 }
 
 fn exit_help() -> &'static str {

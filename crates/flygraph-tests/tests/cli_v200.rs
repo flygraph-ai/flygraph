@@ -632,7 +632,7 @@ fn help_documents_value_equals_and_ready_rule() {
     let help = run(Path::new("."), &["--format", "text", "--help"]);
     assert_eq!(exit_code(&help), 0);
     let text = stdout_text(&help);
-    if !text.contains("--value=--TEXT") {
+    if !text.contains("--value=--TEXT") || !text.contains("https://github.com/flygraph-ai/skills") {
         panic!("help {text}");
     }
 }

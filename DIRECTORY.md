@@ -9,9 +9,6 @@ flygraph/
 ├── clippy.toml
 ├── deny.toml
 ├── .gitignore
-├── .claude-plugin/
-│   ├── marketplace.json
-│   └── plugin.json
 ├── .github/
 │   ├── lean_axiom_audit.lean
 │   ├── lean_spec_gate.py
@@ -24,11 +21,6 @@ flygraph/
 ├── docs/
 │   ├── benchmarks.md
 │   └── guide.md
-├── skills/
-│   ├── .claude-plugin/
-│   │   └── plugin.json
-│   └── flygraph/
-│       └── SKILL.md
 ├── spec/
 │   ├── CONTRACT.md
 │   ├── lean-toolchain

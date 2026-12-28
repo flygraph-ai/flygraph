@@ -169,10 +169,10 @@ fn seed_task(dir: &Path) -> u64 {
 }
 
 #[test]
-fn version_is_2_2_0() {
+fn version_is_2_2_1() {
     let output = run_raw(&["--version"]);
     assert_ok(&output);
-    if !stdout_text(&output).contains("\"version\":\"2.2.0\"") {
+    if !stdout_text(&output).contains("\"version\":\"2.2.1\"") {
         panic!("version {}", stdout_text(&output));
     }
 }

@@ -926,6 +926,8 @@ When `kindName` is present, `message` writes the reject code and the vocabulary 
 
 When `key` is present on a write reject, `message` writes the reject code and the caller key.
 
+If the object also writes `actualType`, `message` then writes `actualType` and that type.
+
 When a write reject has no `kindName` and no `key`, `message` writes the reject code.
 
 When a `batch` reject has no `kindName` and no `key`, `message` writes `batch`, the op index, and the reject code.

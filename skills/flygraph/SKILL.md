@@ -14,12 +14,12 @@ Flygraph is an append-only event log. The live view is a typed, leased directed 
 
 ## Mental model
 
-- **Headless Turing machine.** The agent is the head. The ledger is the tape. The 12 ops terminate. The agent supplies traversal, reasoning, and control flow.
+- **Append-only log, serialized writers.** Every write appends an event under an exclusive lock; the 12 ops terminate and never erase or rewrite history. Multiple callers can share one store; pass `--expect-last-id N` to `batch` to refuse a write if another caller wrote after event `N`. No built-in daemon, query language, traversal, derived summary, or filtered subset replay.
 - **Express through the vocabulary.** Use `vocab add`, multi-kind nodes, typed edges, and expiring claims. Put a related id on an edge or a claim. Keep descriptive text in `--value`. Put `node ready` state in a kind.
-- **Self-describing tape.** Mint node and edge kinds. Store schema or conventions as nodes so a later head orients from the tape alone.
-- **In-band semantic folding.** Summarize a settled subgraph as a checkpoint node linked to its inputs, then retire working nodes. `edge list` needs both endpoints live. Store the pre-retire sequence id on the fold, then `edge list --src ID --as-of SEQ`. To keep live edges, tag settled nodes and filter with `--exclude-kind` or `--done-kind`.
-- **Arbitrary lease targets.** `claim acquire` leases any live node to coordinate concurrent heads.
-- **Deterministic `--as-of` cuts.** `--as-of ID` reads state after event `ID` without mutating the tape. Map a timestamp to an id with `event list`. Pass `--now MS` to evaluate lease expiry at that clock.
+- **Self-describing store.** Mint node and edge kinds. Store schema or conventions as nodes so a later caller orients from the store alone.
+- **Summary nodes.** Summarize a settled subgraph as a summary node linked to its inputs, then retire working nodes. `edge list` needs both endpoints live. Store the pre-retire sequence id on the summary node, then `edge list --src ID --as-of SEQ`. To keep live edges, tag settled nodes and filter with `--exclude-kind` or `--done-kind`.
+- **Arbitrary lease targets.** `claim acquire` leases any live node to coordinate concurrent callers.
+- **Deterministic `--as-of` cuts.** `--as-of ID` reads the exact prefix state after event `ID` without mutating the log. Map a timestamp to an id with `event list`. Pass `--now MS` to evaluate lease expiry at that clock.
 
 The default store is `$CWD/.flygraph/`. `--dir PATH` selects another store. JSON is the default stdout. Errors are JSON on stderr. Keep each command as one process. Read the JSON object. Use the exit code for the next action.
 

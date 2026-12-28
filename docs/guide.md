@@ -1130,7 +1130,7 @@ A later head reads `node get --key vocab/depends` and `vocab list`.
 
 The tape then holds both the kind name and the convention.
 
-### In-band semantic folding
+### Summary nodes
 
 A live `edge list` keeps an edge only while both endpoints are live.
 
@@ -1140,18 +1140,22 @@ The events stay on the tape.
 
 `--as-of ID` still reads the earlier live view.
 
-Fold a settled subgraph before those retires.
+A summary node is a new write that records what a settled subgraph means.
+
+The program does not derive that node from the log.
+
+Write the summary node before those retires.
 
 ```
 flygraph vocab add item
-flygraph vocab add fold
-flygraph vocab add fold-seq
+flygraph vocab add summary
+flygraph vocab add summary-seq
 flygraph vocab add from
 flygraph node create --key n1 --kind item --value alpha
 flygraph node create --key n2 --kind item --value beta
-flygraph node create --key fold-1 --kind fold --value "n1 and n2 settled"
-flygraph edge record --src-key fold-1 --dst-key n1 from
-flygraph edge record --src-key fold-1 --dst-key n2 from
+flygraph node create --key summary-1 --kind summary --value "n1 and n2 settled"
+flygraph edge record --src-key summary-1 --dst-key n1 from
+flygraph edge record --src-key summary-1 --dst-key n2 from
 flygraph status
 ```
 
@@ -1159,13 +1163,13 @@ Read `lastId` from `status`.
 
 That value is `SEQ`.
 
-Store `SEQ` on the fold node as a separate kind so the summary value stays on `fold`.
+Store `SEQ` on the summary node as a separate kind so the text stays on `summary`.
 
 ```
-flygraph node set-kind --key fold-1 --kind fold-seq --value SEQ
+flygraph node set-kind --key summary-1 --kind summary-seq --value SEQ
 flygraph node retire --key n1
 flygraph node retire --key n2
-flygraph edge list --src-key fold-1
+flygraph edge list --src-key summary-1
 ```
 
 Live `edge list` then writes an empty `edges` array.
@@ -1173,12 +1177,12 @@ Live `edge list` then writes an empty `edges` array.
 Walk the provenance in one call.
 
 ```
-flygraph node get --key fold-1
-flygraph edge list --src-key fold-1 --as-of SEQ
+flygraph node get --key summary-1
+flygraph edge list --src-key summary-1 --as-of SEQ
 flygraph --as-of SEQ node list --kind item
 ```
 
-`--src ID` is the same filter when the fold node id is known.
+`--src ID` is the same filter when the summary node id is known.
 
 `--as-of` needs an event id.
 
@@ -1202,7 +1206,7 @@ flygraph node set-kind --key n1 --kind settled
 flygraph node set-kind --key n2 --kind settled
 flygraph node list --exclude-kind settled
 flygraph node ready --depends-on from --done-kind settled
-flygraph edge list --src-key fold-1
+flygraph edge list --src-key summary-1
 ```
 
 `--exclude-kind settled` drops those nodes from `node list`.
@@ -1210,6 +1214,48 @@ flygraph edge list --src-key fold-1
 `--done-kind settled` drops those nodes from `node ready` and lets a live `dst` with that kind unblock dependants.
 
 Live `edge list` still returns the provenance edges.
+
+### Filtered replay
+
+`--as-of ID` reads a prefix of the log.
+
+A filtered replay reads a subset of the log.
+
+Use it to read the graph as it would be without some events, such as one retire or the writes of one head.
+
+The result can be a graph that no `--as-of ID` returns.
+
+```
+flygraph --dir source event list
+```
+
+Drop event 1, because `init` writes the genesis event of the target store.
+
+Drop the events that the filter names.
+
+Drop each later event that refers to a dropped node, edge, claim, or kind.
+
+Number the kept events from 2 in log order.
+
+Rewrite each integer `node`, `src`, `dst`, `edge`, and `claim` to the new number of the event that created it.
+
+Keep each `time`.
+
+Write the kept events to `ops.json`.
+
+```
+flygraph --dir target --now GENESIS_TIME init
+flygraph --dir target batch --replay < ops.json
+flygraph --dir target node list
+```
+
+`GENESIS_TIME` is the `time` of event 1 in the source store.
+
+`batch --replay` refuses a subset that is not a valid log, and the target store stays unchanged.
+
+A filtered replay does not change the source store.
+
+It changes the record and not the reasoning: a kept event still holds what its head knew when it wrote that event.
 
 ### Lease a non-task node
 
@@ -1257,14 +1303,17 @@ Use the exit code to select the next action.
 
 ## Formal model note: headless Turing machine
 
-Flygraph is a headless Turing machine: a tape with graph topology and integrity rules, and no built-in controller. The agent is the head. The 12-op algebra (`0x11`–`0x1C`) is deliberately non-Turing-complete (total and terminating), while the agent + Flygraph pair is Turing-equivalent.
+Flygraph is a headless Turing machine: a tape with graph topology and integrity rules, and no built-in controller. An agent is a head, and more than one head can share the tape. The 12-op algebra (`0x11`–`0x1C`) is deliberately non-Turing-complete (total and terminating), while the pair of one agent and Flygraph is Turing-equivalent.
 
 The event log is a permanent, non-deleting tape. Each event is written once. The program never erases a written event. Hao Wang (1957), "A Variant to Turing's Theory of Computing Machines" (*Journal of the ACM*, 4(1):63–92), shows that a machine that writes on blank squares and never erases remains Turing-equivalent.
+
+A write command holds an exclusive lock, so the writes of all heads form one sequence. That sequence is one that a single head could have written. Which sequence results depends on timing. Pass `--expect-last-id N` to `batch` to refuse a write when another head wrote after event `N`.
 
 All standard sequential tape and memory models are Turing-equivalent in computability; richer topology changes time complexity, not what is computable.
 
 References:
 - **Wang (1957):** non-erasing machines (write once on blank squares, never erase) are Turing-equivalent; the basis for an append-only event log as the tape.
+- **Herlihy & Wing (1990):** linearizability (operations of concurrent processes on a shared object behave as one sequential order); the correctness condition to compare with many heads on one tape.
 - **Kolmogorov & Uspensky (1958):** graph-tape machines (dynamic bounded-degree labeled graph with an active node).
 - **Knuth (1968):** linking automata (*The Art of Computer Programming*, Vol. 1).
 - **Schönhage (1980):** Storage Modification Machines (SMMs — directed labeled pointer graphs with a finite-state controller and no arithmetic).

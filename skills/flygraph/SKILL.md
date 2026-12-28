@@ -14,12 +14,13 @@ Flygraph is an append-only event log. The live view is a typed, leased directed 
 
 ## Mental model
 
-- **Headless Turing machine.** The agent is the head. The ledger is the tape. The 12 ops terminate. The agent supplies traversal, reasoning, and control flow.
+- **Headless Turing machine.** An agent is a head. The ledger is the tape. Many heads can share it. The 12 ops terminate. The agent supplies traversal, reasoning, and control flow.
 - **Express through the vocabulary.** Use `vocab add`, multi-kind nodes, typed edges, and expiring claims. Put a related id on an edge or a claim. Keep descriptive text in `--value`. Put `node ready` state in a kind.
 - **Self-describing tape.** Mint node and edge kinds. Store schema or conventions as nodes so a later head orients from the tape alone.
-- **In-band semantic folding.** Summarize a settled subgraph as a checkpoint node linked to its inputs, then retire working nodes. `edge list` needs both endpoints live. Store the pre-retire sequence id on the fold, then `edge list --src ID --as-of SEQ`. To keep live edges, tag settled nodes and filter with `--exclude-kind` or `--done-kind`.
+- **Summary nodes.** Summarize a settled subgraph as a summary node linked to its inputs, then retire working nodes. `edge list` needs both endpoints live. Store the pre-retire sequence id on the summary node, then `edge list --src ID --as-of SEQ`. To keep live edges, tag settled nodes and filter with `--exclude-kind` or `--done-kind`.
 - **Arbitrary lease targets.** `claim acquire` leases any live node to coordinate concurrent heads.
 - **Deterministic `--as-of` cuts.** `--as-of ID` reads state after event `ID` without mutating the tape. Map a timestamp to an id with `event list`. Pass `--now MS` to evaluate lease expiry at that clock.
+- **Filtered replay.** Send a subset of `event list` to `batch --replay` in a new store to read the graph without some events. Renumber the references first. Read `Filtered replay` in the guide.
 
 The default store is `$CWD/.flygraph/`. `--dir PATH` selects another store. JSON is the default stdout. Errors are JSON on stderr. Keep each command as one process. Read the JSON object. Use the exit code for the next action.
 

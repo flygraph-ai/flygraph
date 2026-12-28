@@ -66,9 +66,11 @@ Other commands do not create the store.
 
 If the store is absent, the exit code is 3.
 
-If the directory holds `flygraph.db` and does not hold `log`, every command returns exit code 2.
+If the directory holds `flygraph.db`, every command returns exit code 2.
 
 The code is `legacyStore`.
+
+This rule also applies when the directory holds both `flygraph.db` and `log`.
 
 The error object includes a hint that the directory holds a legacy `flygraph.db` store.
 
@@ -1097,6 +1099,129 @@ Put `time` on each op.
 Create a new version 2 store with `--now` equal to the first `time`.
 
 Send the ops to `flygraph batch --replay`.
+
+## Tape topology
+
+These examples are optional.
+
+They show legal tape moves.
+
+A head chooses which moves to use.
+
+A head can mint its own kinds.
+
+A later head can read those kinds from the tape.
+
+### Self-describing vocabulary
+
+Vocabulary entries are names only.
+
+Store the meaning of a kind on a node.
+
+```
+flygraph vocab add vocab
+flygraph vocab add depends
+flygraph node create --key vocab/depends --kind vocab --value "src depends on dst"
+flygraph node get --key vocab/depends
+flygraph vocab list
+```
+
+A later head reads `node get --key vocab/depends` and `vocab list`.
+
+The tape then holds both the kind name and the convention.
+
+### In-band semantic folding
+
+A live `edge list` keeps an edge only while both endpoints are live.
+
+If a head retires a working node, live `edge list` omits every edge that used that node.
+
+The events stay on the tape.
+
+`--as-of ID` still reads the earlier live view.
+
+Fold a settled subgraph before those retires.
+
+```
+flygraph vocab add item
+flygraph vocab add fold
+flygraph vocab add from
+flygraph node create --key n1 --kind item --value alpha
+flygraph node create --key n2 --kind item --value beta
+flygraph node create --key fold-1 --kind fold --value "n1 and n2 settled"
+flygraph edge record --src-key fold-1 --dst-key n1 from
+flygraph edge record --src-key fold-1 --dst-key n2 from
+flygraph status
+```
+
+Read `lastId` from `status`.
+
+That value is `SEQ`.
+
+Store `SEQ` on the fold node.
+
+```
+flygraph node set-kind --key fold-1 --kind fold --value SEQ
+flygraph node retire --key n1
+flygraph node retire --key n2
+flygraph edge list --src-key fold-1
+```
+
+Live `edge list` then writes an empty `edges` array.
+
+Walk the provenance in one call.
+
+```
+flygraph node get --key fold-1
+flygraph edge list --src-key fold-1 --as-of SEQ
+flygraph --as-of SEQ node list --kind item
+```
+
+`--src ID` is the same filter when the fold node id is known.
+
+`--as-of` needs an event id.
+
+Map a timestamp to an event id with `event list`.
+
+Pass `--now MS` with `--as-of` to evaluate lease expiry at that clock.
+
+If live edges must stay visible, keep the settled nodes live.
+
+Tag each settled node with a kind such as `settled`.
+
+```
+flygraph vocab add settled
+flygraph node set-kind --key n1 --kind settled
+flygraph node list --exclude-kind settled
+flygraph node ready --depends-on from --done-kind settled --exclude-kind settled
+flygraph edge list --src-key fold-1
+```
+
+`--exclude-kind settled` drops those nodes from `node list`.
+
+`--done-kind settled` drops those nodes from `node ready` and lets a live `dst` with that kind unblock dependants.
+
+Live `edge list` still returns the provenance edges.
+
+### Lease a non-task node
+
+`claim acquire` leases any live node.
+
+Use that lease to coordinate concurrent heads on a shared resource.
+
+```
+flygraph vocab add lock
+flygraph node create --key gate --kind lock --value shared
+flygraph claim acquire --node-key gate head-a --ttl-ms 60000
+flygraph claim list --node-key gate
+flygraph claim acquire --node-key gate head-b --ttl-ms 60000
+```
+
+The second `claim acquire` returns exit code 4.
+
+The code is `nodeHeld`.
+
+Retire the claim with `claim retire` when the head releases the resource.
 
 ## Agent pattern
 

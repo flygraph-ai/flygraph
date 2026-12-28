@@ -23,7 +23,7 @@ Flygraph is an append-only event log. The live view is a typed, leased directed 
 
 The default store is `$CWD/.flygraph/`. `--dir PATH` selects another store. JSON is the default stdout. Errors are JSON on stderr. Keep each command as one process. Read the JSON object. Use the exit code for the next action.
 
-Read `flygraph --help` and `flygraph GROUP SUBCOMMAND --help` for flags. Read `docs/guide.md` for migration, topology examples, and the command reference.
+Read `flygraph --help` and `flygraph GROUP SUBCOMMAND --help` for flags. Read `docs/guide.md` in the repository for migration, topology examples, and the command reference.
 
 ## Permissions
 

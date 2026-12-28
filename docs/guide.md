@@ -1145,6 +1145,7 @@ Fold a settled subgraph before those retires.
 ```
 flygraph vocab add item
 flygraph vocab add fold
+flygraph vocab add fold-seq
 flygraph vocab add from
 flygraph node create --key n1 --kind item --value alpha
 flygraph node create --key n2 --kind item --value beta
@@ -1158,10 +1159,10 @@ Read `lastId` from `status`.
 
 That value is `SEQ`.
 
-Store `SEQ` on the fold node.
+Store `SEQ` on the fold node as a separate kind so the summary value stays on `fold`.
 
 ```
-flygraph node set-kind --key fold-1 --kind fold --value SEQ
+flygraph node set-kind --key fold-1 --kind fold-seq --value SEQ
 flygraph node retire --key n1
 flygraph node retire --key n2
 flygraph edge list --src-key fold-1
@@ -1187,13 +1188,20 @@ Pass `--now MS` with `--as-of` to evaluate lease expiry at that clock.
 
 If live edges must stay visible, keep the settled nodes live.
 
+Use this path in place of the retires.
+
+Run it on live nodes.
+
+Use a fresh store when `n1` or `n2` is already retired.
+
 Tag each settled node with a kind such as `settled`.
 
 ```
 flygraph vocab add settled
 flygraph node set-kind --key n1 --kind settled
+flygraph node set-kind --key n2 --kind settled
 flygraph node list --exclude-kind settled
-flygraph node ready --depends-on from --done-kind settled --exclude-kind settled
+flygraph node ready --depends-on from --done-kind settled
 flygraph edge list --src-key fold-1
 ```
 

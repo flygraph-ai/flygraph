@@ -4,6 +4,12 @@ on:
   release:
     types:
       - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag to build and upload (e.g. v2.2.0)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,11 +19,23 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+      - name: resolve release tag
+        id: tag
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$TAG"
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
       - name: verify release identity
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -45,6 +63,25 @@ jobs:
               sys.stderr.write("spec/CONTRACT.md SHA-256 mismatch\n")
               sys.exit(1)
           PY
+      - name: verify published release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          payload=$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft)
+          python3 -c '
+          import json
+          import os
+          import sys
+
+          payload = json.loads(sys.argv[1])
+          if payload.get("isDraft") is not False:
+              sys.stderr.write("release %s is not a published non-draft GitHub Release\n" % os.environ["TAG"])
+              sys.exit(1)
+          ' "$payload"
 
   build:
     needs: verify
@@ -71,7 +108,7 @@ jobs:
             os: macos-15-intel
             archive: tar.gz
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
             archive: tar.gz
           - target: x86_64-pc-windows-msvc
             os: windows-latest
@@ -84,6 +121,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
@@ -105,6 +144,43 @@ jobs:
               ;;
           esac
           cargo build --release -p flygraph-cli --bin flygraph --locked --target "$TARGET"
+      - name: verify darwin arm64
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          set -euo pipefail
+          bin="target/aarch64-apple-darwin/release/flygraph"
+          info=$(file "$bin")
+          printf '%s\n' "$info"
+          lipo_info=$(lipo -info "$bin")
+          printf '%s\n' "$lipo_info"
+          case "$info" in
+            *Mach-O*arm64*executable*|*Mach-O*executable*arm64*)
+              ;;
+            *)
+              printf 'darwin binary is not a Mach-O arm64 executable\n' >&2
+              exit 1
+              ;;
+          esac
+          case "$info" in
+            *x86_64*)
+              printf 'darwin binary is x86_64\n' >&2
+              exit 1
+              ;;
+          esac
+          case "$lipo_info" in
+            *arm64*)
+              ;;
+            *)
+              printf 'lipo did not report arm64\n' >&2
+              exit 1
+              ;;
+          esac
+          case "$lipo_info" in
+            *x86_64*)
+              printf 'lipo reported x86_64\n' >&2
+              exit 1
+              ;;
+          esac
       - name: verify musl static
         if: endsWith(matrix.target, 'musl')
         env:
@@ -140,7 +216,7 @@ jobs:
           fi
       - name: package archive
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ needs.verify.outputs.tag }}
           TARGET: ${{ matrix.target }}
           ARCHIVE: ${{ matrix.archive }}
         run: |
@@ -184,7 +260,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: release-${{ matrix.target }}
-          path: out/flygraph-${{ github.event.release.tag_name }}-${{ matrix.target }}.${{ matrix.archive }}
+          path: out/flygraph-${{ needs.verify.outputs.tag }}-${{ matrix.target }}.${{ matrix.archive }}
           if-no-files-found: error
 
   publish:
@@ -203,7 +279,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ needs.verify.outputs.tag }}
         run: |
           set -euo pipefail
           python3 - <<'PY'

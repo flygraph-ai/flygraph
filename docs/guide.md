@@ -916,7 +916,17 @@ A key lookup writes `kind` as `key` and writes the requested `key`.
 
 `kind` is `store`, `node`, `edge`, `claim`, or `event`.
 
-`kind` is not a user vocabulary kind.
+`kind` is an entity type. `kind` is not a vocabulary kind name.
+
+A write reject writes `kindName` when the reject names a vocabulary kind.
+
+A write reject writes `key` when the reject names a caller key.
+
+When `kindName` is present, `message` writes the reject code and the vocabulary kind name.
+
+When `key` is present on a write reject, `message` writes the reject code and the caller key.
+
+When `kindName` and `key` are absent, `message` writes the reject code.
 
 A `--strict` unknown-kind failure writes `unknownKinds` and omits `kind`.
 

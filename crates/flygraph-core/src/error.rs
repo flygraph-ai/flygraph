@@ -1,7 +1,13 @@
 use crate::replay::Reason;
-use flygraph_spec::{Damage, FrameError, Reject};
+use flygraph_spec::{Damage, FrameError, Op, Reject};
 use flygraph_store::StoreError;
 use std::fmt::{Display, Formatter};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RejectDetail {
+    KindName(String),
+    Key(String),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
@@ -49,10 +55,14 @@ pub enum CoreError {
         kind: &'static str,
         id: u64,
     },
-    Rejected(Reject),
+    Rejected {
+        reject: Reject,
+        detail: Option<RejectDetail>,
+    },
     BatchRejected {
         index: usize,
         reject: Reject,
+        detail: Option<RejectDetail>,
     },
     LastIdMismatch {
         expected: u64,
@@ -112,7 +122,9 @@ impl CoreError {
                 Category::NotFound
             }
             Self::Locked | Self::LastIdMismatch { .. } => Category::Conflict,
-            Self::Rejected(reject) | Self::BatchRejected { reject, .. } => reject_category(*reject),
+            Self::Rejected { reject, .. } | Self::BatchRejected { reject, .. } => {
+                reject_category(*reject)
+            }
             Self::ExportV1 { code, .. } if *code == "edgeExists" => Category::Conflict,
             Self::Replay { .. }
             | Self::Sequence { .. }
@@ -135,7 +147,7 @@ impl CoreError {
             Self::NotFound { .. } | Self::KeyMissing { .. } | Self::KeyRetired { .. } => "notFound",
             Self::LastIdMismatch { .. } => "expectLastId",
             Self::BatchRef { code, .. } => code,
-            Self::Rejected(reject) | Self::BatchRejected { reject, .. } => reject.as_str(),
+            Self::Rejected { reject, .. } | Self::BatchRejected { reject, .. } => reject.as_str(),
             Self::Replay { reason, .. } => reason.as_str(),
             Self::Locked => "locked",
             Self::BadVersion => "badVersion",
@@ -165,7 +177,7 @@ impl CoreError {
     pub fn reason(&self) -> Option<Reason> {
         match self {
             Self::Replay { reason, .. } => Some(*reason),
-            Self::Rejected(reject) | Self::BatchRejected { reject, .. } => {
+            Self::Rejected { reject, .. } | Self::BatchRejected { reject, .. } => {
                 Some(Reason::Rejected(*reject))
             }
             Self::Sequence { .. } => Some(Reason::WrongSeq),
@@ -202,6 +214,27 @@ impl CoreError {
             _ => None,
         }
     }
+
+    pub fn reject_kind_name(&self) -> Option<&str> {
+        match self.reject_detail() {
+            Some(RejectDetail::KindName(name)) => Some(name.as_str()),
+            Some(RejectDetail::Key(_)) | None => None,
+        }
+    }
+
+    pub fn reject_key(&self) -> Option<&str> {
+        match self.reject_detail() {
+            Some(RejectDetail::Key(key)) => Some(key.as_str()),
+            Some(RejectDetail::KindName(_)) | None => None,
+        }
+    }
+
+    fn reject_detail(&self) -> Option<&RejectDetail> {
+        match self {
+            Self::Rejected { detail, .. } | Self::BatchRejected { detail, .. } => detail.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 impl Display for CoreError {
@@ -209,8 +242,8 @@ impl Display for CoreError {
         match self {
             Self::InvalidInput { code } => write!(f, "invalidInput {code}"),
             Self::NotFound { kind, id } => write!(f, "notFound {kind} {id}"),
-            Self::Rejected(reject) => write!(f, "{reject}"),
-            Self::BatchRejected { index, reject } => write!(f, "batch {index} {reject}"),
+            Self::Rejected { reject, .. } => write!(f, "{reject}"),
+            Self::BatchRejected { index, reject, .. } => write!(f, "batch {index} {reject}"),
             Self::LastIdMismatch { expected, actual } => {
                 write!(f, "expectLastId {expected} lastId {actual}")
             }
@@ -243,7 +276,7 @@ impl Display for CoreError {
 impl std::error::Error for CoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Rejected(reject) | Self::BatchRejected { reject, .. } => Some(reject),
+            Self::Rejected { reject, .. } | Self::BatchRejected { reject, .. } => Some(reject),
             Self::Replay { reason, .. } => Some(reason),
             Self::Corrupt { damage, .. } => Some(damage),
             Self::Frame(error) => Some(error),
@@ -265,6 +298,58 @@ impl std::error::Error for CoreError {
             | Self::ExportV1 { .. }
             | Self::LegacyStore => None,
         }
+    }
+}
+
+pub fn reject_detail(op: &Op, reject: Reject) -> Option<RejectDetail> {
+    if let Some(name) = kind_name_detail(op, reject) {
+        return Some(RejectDetail::KindName(name));
+    }
+    key_detail(op, reject).map(RejectDetail::Key)
+}
+
+fn kind_name_detail(op: &Op, reject: Reject) -> Option<String> {
+    if !kind_name_reject(reject) {
+        return None;
+    }
+    op_kind_name(op).map(str::to_string)
+}
+
+fn kind_name_reject(reject: Reject) -> bool {
+    matches!(
+        reject,
+        Reject::KindInactive
+            | Reject::KindUnknown
+            | Reject::KindAlreadyRetired
+            | Reject::KindWasRetired
+            | Reject::KindExists
+            | Reject::NodeKindNotPresent
+    )
+}
+
+fn op_kind_name(op: &Op) -> Option<&str> {
+    match op {
+        Op::AddKind { kind }
+        | Op::RetireKind { kind }
+        | Op::CreateNode { kind, .. }
+        | Op::SetNodeKind { kind, .. }
+        | Op::UnsetNodeKind { kind, .. }
+        | Op::CreateEdge { kind, .. }
+        | Op::LabelEdge { kind, .. } => Some(kind.as_str()),
+        Op::RetireNode { .. }
+        | Op::RetireEdge { .. }
+        | Op::AcquireClaim { .. }
+        | Op::RetireClaim { .. }
+        | Op::TransferClaim { .. } => None,
+    }
+}
+
+fn key_detail(op: &Op, reject: Reject) -> Option<String> {
+    match (op, reject) {
+        (Op::CreateNode { key: Some(key), .. }, Reject::KeyExists | Reject::KeyWasRetired) => {
+            Some(key.clone())
+        }
+        _ => None,
     }
 }
 

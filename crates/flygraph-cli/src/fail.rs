@@ -31,6 +31,7 @@ pub struct Fail {
     pub kind: Option<String>,
     pub id: Option<u64>,
     pub key: Option<String>,
+    pub kind_name: Option<String>,
     pub actual_type: Option<&'static str>,
     pub valid_flags: Option<Vec<&'static str>>,
     pub hint: Option<String>,
@@ -90,6 +91,7 @@ impl Fail {
             kind: None,
             id: None,
             key: None,
+            kind_name: None,
             actual_type: None,
             valid_flags: None,
             hint: None,
@@ -157,6 +159,7 @@ impl Fail {
             kind: None,
             id: None,
             key: None,
+            kind_name: None,
             actual_type: None,
             valid_flags: None,
             hint: None,
@@ -185,6 +188,7 @@ impl Fail {
             kind: None,
             id: None,
             key: None,
+            kind_name: None,
             actual_type: None,
             valid_flags: None,
             hint: None,
@@ -225,6 +229,7 @@ impl Fail {
         push_opt_str(&mut fields, "kind", self.kind.as_deref());
         push_opt_u64(&mut fields, "id", self.id);
         push_opt_str(&mut fields, "key", self.key.as_deref());
+        push_opt_str(&mut fields, "kindName", self.kind_name.as_deref());
         push_opt_str(&mut fields, "actualType", self.actual_type);
         if let Some(flags) = &self.valid_flags {
             let items: Vec<String> = flags.iter().map(|flag| String::from(*flag)).collect();
@@ -262,7 +267,7 @@ fn fill_core_fields(fail: &mut Fail, error: &CoreError) {
             fail.offset = Some(*offset);
             fail.damage = Some(String::from(damage.as_str()));
         }
-        CoreError::Rejected(reject) | CoreError::BatchRejected { reject, .. } => {
+        CoreError::Rejected { reject, .. } | CoreError::BatchRejected { reject, .. } => {
             fail.reject = Some(String::from(reject.as_str()));
         }
         CoreError::LastIdMismatch { expected, actual } => {
@@ -270,6 +275,18 @@ fn fill_core_fields(fail: &mut Fail, error: &CoreError) {
             fail.last_id = Some(*actual);
         }
         _ => {}
+    }
+    apply_reject_detail(fail, error);
+}
+
+fn apply_reject_detail(fail: &mut Fail, error: &CoreError) {
+    if let Some(name) = error.reject_kind_name() {
+        fail.kind_name = Some(String::from(name));
+        fail.message = format!("{} {name}", error.code());
+    }
+    if let Some(key) = error.reject_key() {
+        fail.key = Some(String::from(key));
+        fail.message = format!("{} {key}", error.code());
     }
 }
 

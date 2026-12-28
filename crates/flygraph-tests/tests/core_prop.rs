@@ -957,7 +957,7 @@ proptest! {
                     oracle_state = next;
                     prop_assert_eq!(id.get(), oracle_state.last_id());
                 }
-                (Err(CoreError::Rejected(got)), Err(want)) => {
+                (Err(CoreError::Rejected { reject: got, .. }), Err(want)) => {
                     prop_assert_eq!(to_oracle_reject(got), want);
                     prop_assert_eq!(graph.last_id(), before);
                 }
@@ -1127,7 +1127,7 @@ proptest! {
                     prop_assert_eq!(ids.len(), timed.len());
                     prop_assert_eq!(graph.last_id(), oracle_state.last_id());
                 }
-                (Err(CoreError::BatchRejected { index, reject }), Some((want_index, want))) => {
+                (Err(CoreError::BatchRejected { index, reject, .. }), Some((want_index, want))) => {
                     prop_assert_eq!(index, want_index);
                     prop_assert_eq!(to_oracle_reject(reject), want);
                     prop_assert_eq!(graph.last_id(), before);
@@ -1280,6 +1280,7 @@ fn reject_partial_batch(graph: &mut Graph) {
         Err(CoreError::BatchRejected {
             index: 1,
             reject: Reject::KindExists,
+            ..
         }) => {}
         other => panic!("batch reject {other:?}"),
     }
@@ -1492,7 +1493,10 @@ fn assert_unset_and_edges(graph: &mut Graph) {
         },
         5,
     ) {
-        Err(CoreError::Rejected(Reject::NodeKindNotPresent)) => {}
+        Err(CoreError::Rejected {
+            reject: Reject::NodeKindNotPresent,
+            ..
+        }) => {}
         other => panic!("unset {other:?}"),
     }
     write_ok(
@@ -1519,7 +1523,10 @@ fn assert_unset_and_edges(graph: &mut Graph) {
         },
         5,
     ) {
-        Err(CoreError::Rejected(Reject::EdgeExists)) => {}
+        Err(CoreError::Rejected {
+            reject: Reject::EdgeExists,
+            ..
+        }) => {}
         other => panic!("edge exists {other:?}"),
     }
     let blocked = graph.ready_filtered(5, &["e"], &[], &[], &[], &[]);
@@ -1595,7 +1602,10 @@ fn assert_key_rejects(graph: &mut Graph) {
         },
         5,
     ) {
-        Err(CoreError::Rejected(Reject::KeyWasRetired)) => {}
+        Err(CoreError::Rejected {
+            reject: Reject::KeyWasRetired,
+            ..
+        }) => {}
         other => panic!("retired key {other:?}"),
     }
     match graph.write_at(
@@ -1606,7 +1616,10 @@ fn assert_key_rejects(graph: &mut Graph) {
         },
         5,
     ) {
-        Err(CoreError::Rejected(Reject::EmptyKey)) => {}
+        Err(CoreError::Rejected {
+            reject: Reject::EmptyKey,
+            ..
+        }) => {}
         other => panic!("empty key {other:?}"),
     }
     match graph.write_at(
@@ -1615,7 +1628,10 @@ fn assert_key_rejects(graph: &mut Graph) {
         },
         5,
     ) {
-        Err(CoreError::Rejected(Reject::EmptyKind)) => {}
+        Err(CoreError::Rejected {
+            reject: Reject::EmptyKind,
+            ..
+        }) => {}
         other => panic!("empty kind {other:?}"),
     }
     match graph.check(
@@ -1626,7 +1642,10 @@ fn assert_key_rejects(graph: &mut Graph) {
         },
         5,
     ) {
-        Err(CoreError::Rejected(Reject::EmptyKey)) => {}
+        Err(CoreError::Rejected {
+            reject: Reject::EmptyKey,
+            ..
+        }) => {}
         other => panic!("empty key precedence {other:?}"),
     }
 }

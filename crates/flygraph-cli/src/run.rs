@@ -362,7 +362,7 @@ fn export_fail(_dir: &Path, error: CoreError) -> Box<Fail> {
 
 fn single_write_error(error: CoreError) -> CoreError {
     match error {
-        CoreError::BatchRejected { reject, .. } => CoreError::Rejected(reject),
+        CoreError::BatchRejected { reject, detail, .. } => CoreError::Rejected { reject, detail },
         CoreError::KeyMissing { key, .. } => CoreError::KeyMissing { key, index: None },
         CoreError::KeyRetired { key, id, .. } => CoreError::KeyRetired {
             key,
@@ -383,10 +383,17 @@ fn write_fail(graph: &Graph, command: &Command, error: CoreError) -> Box<Fail> {
 
 fn batch_write_fail(error: CoreError) -> Box<Fail> {
     let mut fail = Fail::from_core(error);
-    if let Some(index) = fail.op_index {
+    if fail.kind_name.is_none()
+        && !reject_has_key(&fail)
+        && let Some(index) = fail.op_index
+    {
         fail.message = format!("batch {index} {}", fail.code);
     }
     fail
+}
+
+fn reject_has_key(fail: &Fail) -> bool {
+    fail.reject.is_some() && fail.key.is_some()
 }
 
 fn write_lookup_id(state: Option<&State>, command: &Command, fail: &Fail) -> Option<u64> {

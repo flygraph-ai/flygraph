@@ -14,13 +14,16 @@ Flygraph is an append-only event log. The live view is a typed, leased directed 
 
 ## Mental model
 
-- **Headless Turing machine.** The agent is the head. The ledger is the tape. Flygraph has no traversal engine, query language, scheduler, or daemon. The 12 ops terminate. The agent supplies traversal, reasoning, and control flow.
-- **Express through the vocabulary.** Use `vocab add`, multi-kind nodes, typed edges, and expiring claims. Put a related id on an edge or a claim. Keep descriptive text in `--value`. `node ready` reads kinds and edges. Put state that `node ready` must act on in a kind.
-- **History is append-only.** Retire appends an event. Nodes, kinds, and edges stay readable with `--as-of ID` and `event list`. `--as-of ID` reads leases at that checkpoint time. Pass `--now MS` with `--as-of` to evaluate expiry at that clock.
+- **Headless Turing machine.** The agent is the head. The ledger is the tape. The 12 ops terminate. The agent supplies traversal, reasoning, and control flow.
+- **Express through the vocabulary.** Use `vocab add`, multi-kind nodes, typed edges, and expiring claims. Put a related id on an edge or a claim. Keep descriptive text in `--value`. Put `node ready` state in a kind.
+- **Self-describing tape.** Mint node and edge kinds. Store schema or conventions as nodes so a later head orients from the tape alone.
+- **In-band semantic folding.** Summarize a settled subgraph as a checkpoint node linked to its inputs, then retire working nodes. `edge list` needs both endpoints live. Store the pre-retire sequence id on the fold, then `edge list --src ID --as-of SEQ`. To keep live edges, tag settled nodes and filter with `--exclude-kind` or `--done-kind`.
+- **Arbitrary lease targets.** `claim acquire` leases any live node to coordinate concurrent heads.
+- **Deterministic `--as-of` cuts.** `--as-of ID` reads state after event `ID` without mutating the tape. Map a timestamp to an id with `event list`. Pass `--now MS` to evaluate lease expiry at that clock.
 
 The default store is `$CWD/.flygraph/`. `--dir PATH` selects another store. JSON is the default stdout. Errors are JSON on stderr. Keep each command as one process. Read the JSON object. Use the exit code for the next action.
 
-Read `flygraph --help` and `flygraph GROUP SUBCOMMAND --help` for flags. Read `docs/guide.md` in the repository for migration, crash recovery, and the full command reference.
+Read `flygraph --help` and `flygraph GROUP SUBCOMMAND --help` for flags. Read `docs/guide.md` in the repository for migration, topology examples, and the command reference.
 
 ## Permissions
 
@@ -37,7 +40,7 @@ flygraph init
 flygraph --dir ./store init
 ```
 
-`--version` on 2.x writes `{"ok":true,"name":"flygraph","version":"2.2.0"}`. `status` and `store` return the same metadata, including `formatVersion`. A missing store is exit 3. A version 1 log is `badVersion`. A directory with `flygraph.db` and no `log` is a legacy 0.x store: every command returns exit 2 `legacyStore`. Version 2 does not convert that store. The 0.2.0 and 1.x recipes are in `docs/guide.md`.
+`--version` on 2.x writes `{"ok":true,"name":"flygraph","version":"2.2.0"}`. `status` and `store` return the same metadata, including `formatVersion`. A missing store is exit 3. A version 1 log is `badVersion`. A directory that holds `flygraph.db`, with or without `log`, is a legacy 0.x store: every command returns exit 2 `legacyStore`. Version 2 does not convert that store. The 0.2.0 and 1.x recipes are in `docs/guide.md`.
 
 `--now MS` sets Unix milliseconds. Use `--now` in tests. `--wait MS` waits for the store lock. `--as-of ID` reads state after event `ID`. Without `--now`, claim observers use that checkpoint time. Write commands refuse `--as-of`.
 
@@ -143,12 +146,4 @@ On exit 3, match `category` or `exit`. An id lookup writes `kind` as `store`, `n
 
 ## Agent workflow
 
-1. Run the preflight. Create the store with `flygraph init` when `status` reports a missing version 2 store.
-2. Add each kind with `vocab add`.
-3. Create nodes with `node create`. Pass `--key` for a stable caller key.
-4. Record a typed edge when a node refers to another node.
-5. Read work with `node ready --depends-on KIND`. Add `--done-kind KIND` when finished nodes must leave the ready set.
-6. Acquire a claim with `claim acquire` and exactly one of `--expires-at MS` or `--ttl-ms MS`. Pass `--wait MS` when another writer may hold the lock.
-7. Change kinds with `node set-kind` and `node unset-kind`.
-8. Retire the claim. Mark finished work with a done kind, or retire the node.
-9. Use `--as-of`, `event list`, and `batch --replay` to read or copy history.
+Run the preflight. Then use the 12 ops as the work requires: `vocab add`, `node create --key`, `edge record`, `node ready --depends-on KIND`, `claim acquire` with `--expires-at MS` or `--ttl-ms MS`, `node set-kind`, `claim retire`, and `--as-of` or `event list`. Pass `--wait MS` when another writer may hold the lock. Mental-model moves are legal on any domain.

@@ -298,7 +298,10 @@ fn help_and_version_succeed() {
     let temp = TempDir::new();
     let help = run(temp.store().as_path(), &["--help"]);
     assert_ok(&help);
-    if !stdout_text(&help).contains("claim acquire") {
+    let help_text = stdout_text(&help);
+    if !help_text.contains("claim acquire")
+        || !help_text.contains("https://github.com/flygraph-ai/skills")
+    {
         panic!("help");
     }
     let version = run(temp.store().as_path(), &["-V"]);

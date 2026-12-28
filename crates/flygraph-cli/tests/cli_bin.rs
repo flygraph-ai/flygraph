@@ -247,6 +247,16 @@ fn event_list_tail_usage_errors() {
 }
 
 #[test]
+fn global_help_names_agent_skills() {
+    let help = run_plain(&["--format", "text", "--help"]);
+    assert_eq!(exit_code(&help), 0);
+    let text = stdout_text(&help);
+    if !text.contains("https://github.com/flygraph-ai/skills") {
+        panic!("help {text}");
+    }
+}
+
+#[test]
 fn event_list_help_and_valid_flags() {
     let help = run_plain(&["--format", "text", "event", "list", "--help"]);
     assert_eq!(exit_code(&help), 0);

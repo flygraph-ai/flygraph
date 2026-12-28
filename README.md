@@ -102,3 +102,26 @@ When `--limit` or `--tail` is active on `event list`, JSON includes `total` and 
 | 6 | A storage fault occurs. |
 
 Read `docs/guide.md` for the command list.
+
+## Agent skills
+
+Install the `flygraph` agent skill from `https://github.com/flygraph-ai/skills`.
+
+Claude Code:
+
+```
+/plugin marketplace add flygraph-ai/skills
+/plugin install flygraph@flygraph
+```
+
+Pi:
+
+```
+pi install git:github.com/flygraph-ai/skills
+```
+
+Codex and other Agent Skills hosts:
+
+```
+npx skills add flygraph-ai/skills --skill flygraph
+```

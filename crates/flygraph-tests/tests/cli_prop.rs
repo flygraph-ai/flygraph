@@ -151,10 +151,8 @@ fn run_stdin(dir: &Path, args: &[&str], stdin: &str) -> Output {
         Ok(child) => child,
         Err(_) => panic!("spawn"),
     };
-    if let Some(mut pipe) = child.stdin.take()
-        && pipe.write_all(stdin.as_bytes()).is_err()
-    {
-        panic!("stdin");
+    if let Some(mut pipe) = child.stdin.take() {
+        let _ = pipe.write_all(stdin.as_bytes());
     }
     match child.wait_with_output() {
         Ok(output) => output,

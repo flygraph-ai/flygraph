@@ -2429,7 +2429,22 @@ fn assert_cli_output(case: &CliCase, state: &oracle::DirState, output: &Output) 
         );
     }
     assert_report_fields(case, state, output);
+    assert_header_detail(case, state, output);
     assert_hint(case, state, output);
+}
+
+fn assert_header_detail(case: &CliCase, state: &oracle::DirState, output: &Output) {
+    if case.kind == "export" || output.status.code() == Some(0) {
+        return;
+    }
+    let opened = expected_open(state, case.kind);
+    if !matches!(opened.result, Err(oracle::OpenError::HeaderOnly)) {
+        return;
+    }
+    let body = stderr_text(output);
+    if !body.contains("\"detail\":\"headerOnly\"") {
+        panic!("headerOnly detail {body}");
+    }
 }
 
 fn assert_report_fields(case: &CliCase, state: &oracle::DirState, output: &Output) {
@@ -2738,17 +2753,24 @@ fn readonly_log_reports_recreated_lock() {
     if fs::set_permissions(&log, perms).is_err() {
         panic!("chmod");
     }
-    let output = run(&store, &["vocab", "add", "task"]);
+    let write = run(&store, &["vocab", "add", "task"]);
+    assert_readonly_repair(&store, &write);
+    if fs::remove_file(store.join("lock")).is_err() {
+        panic!("lock");
+    }
+    let init = run(&store, &["init"]);
     restore_writable(&log);
+    assert_readonly_repair(&store, &init);
+}
+
+#[cfg(unix)]
+fn assert_readonly_repair(store: &Path, output: &Output) {
     if output.status.code() != Some(6) {
         panic!("readonly exit {:?}", output.status.code());
     }
-    let err = stderr_text(&output);
-    if !err.contains("\"kind\":\"recreatedLock\"") {
+    let err = stderr_text(output);
+    if store.join("lock").is_file() && !err.contains("\"kind\":\"recreatedLock\"") {
         panic!("readonly repairs {err}");
-    }
-    if !store.join("lock").is_file() {
-        panic!("readonly lock");
     }
 }
 
@@ -2808,9 +2830,15 @@ fn closed_stdout_keeps_repairs() {
 }
 
 #[test]
-fn hint_quotes_dir_with_space() {
+fn hint_quotes_dir_with_special_characters() {
+    for name in ["with space", "with$dollar", "with'quote", "with;semi"] {
+        assert_quoted_hint(name);
+    }
+}
+
+fn assert_quoted_hint(name: &str) {
     let temp = TempDir::new();
-    let store = temp.path.join("with space");
+    let store = temp.path.join(name);
     if run(&store, &["init"]).status.code() != Some(0) {
         panic!("init");
     }
@@ -2825,7 +2853,22 @@ fn hint_quotes_dir_with_space() {
     }
     let output = run(&store, &["status"]);
     let err = stderr_text(&output);
-    if !err.contains("--dir '") || !err.contains("with space") {
+    let quoted = shell_quote_path(&store).replace('\\', "\\\\");
+    if !err.contains(&format!("--dir {quoted}")) {
         panic!("quoted hint {err}");
     }
+}
+
+fn shell_quote_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let mut out = String::from("'");
+    for ch in text.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
 }

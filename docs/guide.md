@@ -70,6 +70,10 @@ If the store is absent, the exit code is 3.
 
 The code is `notFound`.
 
+The program reports an input error with exit code 2 before it opens the store.
+
+That exit code 2 wins even when no store exists.
+
 If `log` holds a valid version 2 header, no complete frame, a clean tail, and `lock` is present, a command other than `init` returns exit code 3.
 
 The code is `notFound`.
@@ -84,7 +88,9 @@ If a version 2 `log` exists and `lock` is absent, a read command returns exit co
 
 The code is `lockMissing`.
 
-`export-v1` on a version 2 header-only log or a version 2 torn first frame returns exit code 6.
+`export-v1` returns exit code 6 when `log` is a version 2 header-only log, a version 2 torn first frame, or any other version 2 log.
+
+`export-v1` returns exit code 3 when the directory holds `lock` and no `log`.
 
 A version 1 log without `lock` still exports with exit code 0.
 

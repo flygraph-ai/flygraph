@@ -2309,12 +2309,13 @@ fn lifecycle_matrix_matches_oracle() {
     }
     run_lifecycle_case(|dir| write_store(dir, true, Some(&bad_checksum)), now);
     run_lifecycle_case(|dir| write_store(dir, false, Some(&bad_checksum)), now);
-    let mut torn_one = complete.clone();
-    torn_one.push(1);
-    run_lifecycle_case(|dir| write_store(dir, true, Some(&torn_one)), now);
-    let mut torn_two = complete.clone();
-    torn_two.extend_from_slice(&[1, 2]);
-    run_lifecycle_case(|dir| write_store(dir, false, Some(&torn_two)), now);
+    let frame_len = complete.len() - header.len();
+    for extra in 1..=frame_len {
+        let mut torn_tail = complete.clone();
+        torn_tail.extend(std::iter::repeat_n(1u8, extra));
+        run_lifecycle_case(|dir| write_store(dir, true, Some(&torn_tail)), now);
+        run_lifecycle_case(|dir| write_store(dir, false, Some(&torn_tail)), now);
+    }
     let mut torn_first = header.clone();
     torn_first.extend_from_slice(&[1, 2, 3]);
     run_lifecycle_case(|dir| write_store(dir, true, Some(&torn_first)), now);

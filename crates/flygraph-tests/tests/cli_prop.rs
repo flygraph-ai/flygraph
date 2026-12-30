@@ -2714,3 +2714,118 @@ fn text_format_shows_created_and_repairs() {
         panic!("text write {write_text}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn readonly_log_reports_recreated_lock() {
+    if unsafe_root() {
+        return;
+    }
+    let temp = TempDir::new();
+    let store = temp.store();
+    if run(&store, &["init"]).status.code() != Some(0) {
+        panic!("init");
+    }
+    if fs::remove_file(store.join("lock")).is_err() {
+        panic!("lock");
+    }
+    let log = log_path(&store);
+    let mut perms = match fs::metadata(&log) {
+        Ok(meta) => meta.permissions(),
+        Err(_) => panic!("meta"),
+    };
+    perms.set_readonly(true);
+    if fs::set_permissions(&log, perms).is_err() {
+        panic!("chmod");
+    }
+    let output = run(&store, &["vocab", "add", "task"]);
+    restore_writable(&log);
+    if output.status.code() != Some(6) {
+        panic!("readonly exit {:?}", output.status.code());
+    }
+    let err = stderr_text(&output);
+    if !err.contains("\"kind\":\"recreatedLock\"") {
+        panic!("readonly repairs {err}");
+    }
+    if !store.join("lock").is_file() {
+        panic!("readonly lock");
+    }
+}
+
+#[cfg(unix)]
+fn unsafe_root() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find(|line| line.starts_with("Uid:"))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .map(|uid| uid == "0")
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn restore_writable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if fs::set_permissions(path, fs::Permissions::from_mode(0o644)).is_err() {
+        panic!("chmod");
+    }
+}
+
+#[test]
+fn closed_stdout_keeps_repairs() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    if run(&store, &["init"]).status.code() != Some(0) {
+        panic!("init");
+    }
+    if fs::remove_file(store.join("lock")).is_err() {
+        panic!("lock");
+    }
+    let mut command = Command::new(flygraph_bin());
+    command.arg("--dir").arg(&store);
+    command.args(["vocab", "add", "task"]);
+    command.env("FLYGRAPH_NOW", "10");
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => panic!("spawn"),
+    };
+    drop(child.stdout.take());
+    let output = match child.wait_with_output() {
+        Ok(output) => output,
+        Err(_) => panic!("wait"),
+    };
+    if output.status.code() != Some(6) {
+        panic!("stdout exit {:?}", output.status.code());
+    }
+    let err = stderr_text(&output);
+    if !err.contains("\"kind\":\"recreatedLock\"") {
+        panic!("stdout repairs {err}");
+    }
+}
+
+#[test]
+fn hint_quotes_dir_with_space() {
+    let temp = TempDir::new();
+    let store = temp.path.join("with space");
+    if run(&store, &["init"]).status.code() != Some(0) {
+        panic!("init");
+    }
+    let complete = match fs::read(log_path(&store)) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("log"),
+    };
+    let mut torn = complete;
+    torn.extend_from_slice(&[1, 2, 3]);
+    if fs::write(log_path(&store), torn).is_err() {
+        panic!("torn");
+    }
+    let output = run(&store, &["status"]);
+    let err = stderr_text(&output);
+    if !err.contains("--dir '") || !err.contains("with space") {
+        panic!("quoted hint {err}");
+    }
+}

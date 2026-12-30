@@ -76,17 +76,19 @@ The code is `notFound`.
 
 The error object writes `detail` as `headerOnly`.
 
-If that log has a torn tail, a read command and a write command return exit code 6.
+If a version 2 log holds a header and a torn tail, a read command and a write command return exit code 6.
 
 The code is `torn`.
 
-If `lock` is absent, a read command returns exit code 6.
+If a version 2 `log` exists and `lock` is absent, a read command returns exit code 6.
 
 The code is `lockMissing`.
 
-`export-v1` on a header-only log, a torn first frame, or a store without `lock` returns exit code 6.
+`export-v1` on a version 2 header-only log or a version 2 torn first frame returns exit code 6.
 
-`init` writes genesis on that store and returns exit code 0.
+A version 1 log without `lock` still exports with exit code 0.
+
+`init` writes genesis on a header-only version 2 log and returns exit code 0.
 
 If the directory holds `flygraph.db`, every command returns exit code 2.
 
@@ -242,7 +244,11 @@ Every result of a write command, including `init`, writes `repairs`.
 
 A repair is `recreatedLock`, `truncatedTorn` with `bytes`, or `completedGenesis`.
 
-The repair list is empty exactly when the disk did not change.
+On a write open, the repair list is empty exactly when the disk did not change.
+
+On `init`, the repair list is empty and `created` is `true` when `init` creates the store.
+
+Otherwise the repair list is empty exactly when the disk did not change.
 
 `created` appears only on a successful `init`.
 
@@ -1037,7 +1043,7 @@ The code is `lockMissing`.
 
 When `init` would succeed on that store, the error object includes a hint that `init` repairs the store.
 
-When the command used `--dir`, the hint keeps `--dir`.
+When the command used `--dir`, the hint keeps `--dir` and quotes the path.
 
 When `init` would fail, the error object does not suggest `init`.
 
@@ -1073,7 +1079,7 @@ The code is `torn`.
 
 When `init` would succeed on that store, the error object includes a hint that `init` repairs the store.
 
-When the command used `--dir`, the hint keeps `--dir`.
+When the command used `--dir`, the hint keeps `--dir` and quotes the path.
 
 The log stays unchanged.
 

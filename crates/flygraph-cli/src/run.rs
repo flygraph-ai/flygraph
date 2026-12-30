@@ -350,11 +350,24 @@ fn init_hint(invocation: &Invocation) -> String {
     if invocation.dir_set {
         format!(
             "run flygraph --dir {} init to repair the store",
-            invocation.dir.display()
+            shell_quote(&invocation.dir.to_string_lossy())
         )
     } else {
         String::from("run flygraph init to repair the store")
     }
+}
+
+fn shell_quote(text: &str) -> String {
+    let mut out = String::from("'");
+    for ch in text.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 fn init_repairs(dir: &Path) -> bool {
@@ -363,9 +376,43 @@ fn init_repairs(dir: &Path) -> bool {
         Err(_) => return false,
     };
     match decode_header(&bytes) {
-        Ok(_) => !log_halted(&bytes),
+        Ok(_) => repairable_log(&bytes),
         Err(HeaderError::CorruptHeader) | Err(HeaderError::BadVersion) => false,
     }
+}
+
+fn repairable_log(bytes: &[u8]) -> bool {
+    if log_halted(bytes) {
+        return false;
+    }
+    let events = kept_events(bytes);
+    if events.is_empty() {
+        return true;
+    }
+    flygraph_core::replay(&events).fault.is_none()
+}
+
+fn kept_events(bytes: &[u8]) -> Vec<LogEvent> {
+    let mut events = Vec::new();
+    if bytes.len() < HEADER_LEN {
+        return events;
+    }
+    let mut offset = HEADER_LEN;
+    while offset < bytes.len() {
+        match read_frame(&bytes[offset..]) {
+            flygraph_core::FrameRead::Got {
+                events: frame,
+                rest,
+            } => {
+                events.extend(frame);
+                offset = bytes.len() - rest.len();
+            }
+            flygraph_core::FrameRead::Eof
+            | flygraph_core::FrameRead::Torn
+            | flygraph_core::FrameRead::Corrupt(_) => return events,
+        }
+    }
+    events
 }
 
 fn log_halted(bytes: &[u8]) -> bool {
@@ -408,10 +455,11 @@ fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> Cli
         Some(id) => id.get(),
         None => return Err(Fail::usage("write", "id")),
     };
-    write_ok(
+    write_ok_repairs(
         invocation.format,
         &emit::ok_id(id, graph.repairs()),
         &emit::text_ok_id(id, graph.repairs()),
+        graph.repairs(),
     )
 }
 
@@ -460,10 +508,11 @@ fn run_batch(invocation: &Invocation, graph: &mut Graph, parsed: ParsedBatch) ->
         }
     };
     let raw: Vec<u64> = ids.iter().map(|id| id.get()).collect();
-    write_ok(
+    write_ok_repairs(
         invocation.format,
         &emit::batch_json(&raw, graph.repairs()),
         &emit::text_ids_line(&raw, graph.repairs()),
+        graph.repairs(),
     )
 }
 
@@ -980,7 +1029,7 @@ fn write_init(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
         graph.created(),
         graph.repairs(),
     );
-    write_ok(invocation.format, &json, &text)
+    write_ok_repairs(invocation.format, &json, &text, graph.repairs())
 }
 
 fn write_status(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
@@ -1488,6 +1537,23 @@ fn write_ok(format: Format, json: &str, text: &str) -> CliResult<()> {
     io::stdout()
         .write_all(body.as_bytes())
         .map_err(|_| io_fail())
+}
+
+fn write_ok_repairs(
+    format: Format,
+    json: &str,
+    text: &str,
+    repairs: &[flygraph_core::Repair],
+) -> CliResult<()> {
+    match write_ok(format, json, text) {
+        Ok(()) => Ok(()),
+        Err(fail) => Err(attach_repairs(fail, repairs)),
+    }
+}
+
+fn attach_repairs(mut fail: Box<Fail>, repairs: &[flygraph_core::Repair]) -> Box<Fail> {
+    fail.set_lifecycle(None, repairs.to_vec());
+    fail
 }
 
 fn write_err(fail: &Fail) -> CliResult<()> {

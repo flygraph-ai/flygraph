@@ -222,7 +222,9 @@ fn create_absent(
     refuse_legacy(dir)?;
     let (lock, created_lock) = take_exclusive_lock(dir, true, wait)?;
     match entry_kind(&dir.join(LOG_NAME))? {
-        Entry::Absent => write_new_log(dir, first, lock).map_err(Into::into),
+        Entry::Absent => {
+            write_new_log(dir, first, lock).map_err(|error| race_refuse(error, created_lock))
+        }
         Entry::Regular => create_locked(dir, first, lock, created_lock),
     }
 }
@@ -247,17 +249,21 @@ fn create_locked(
 ) -> Result<Store, crate::StoreOpenError> {
     let path = dir.join(LOG_NAME);
     match entry_kind(&path)? {
-        Entry::Absent => write_new_log(dir, first, lock).map_err(Into::into),
+        Entry::Absent => {
+            write_new_log(dir, first, lock).map_err(|error| race_refuse(error, created_lock))
+        }
         Entry::Regular => {
-            let mut log = open_existing_log(&path, true)?;
-            let bytes = read_all(&mut log)?;
+            let mut log =
+                open_existing_log(&path, true).map_err(|error| race_refuse(error, created_lock))?;
+            let bytes = read_all(&mut log).map_err(|error| race_refuse(error, created_lock))?;
             match classify_bytes(&bytes) {
                 ByteClass::HeaderOnly { torn } => {
                     complete_header_only(dir, log, lock, first, &bytes, torn, created_lock)
-                        .map_err(Into::into)
+                        .map_err(|error| race_refuse(error, created_lock))
                 }
                 ByteClass::Complete { .. } => {
-                    load_writable(dir, log, lock, &bytes, created_lock, false).map_err(Into::into)
+                    load_writable(dir, log, lock, &bytes, created_lock, false)
+                        .map_err(|error| race_refuse(error, created_lock))
                 }
                 ByteClass::Halted | ByteClass::Bad(_) => {
                     Err(race_refuse(classify_error(&bytes), created_lock))
@@ -384,12 +390,12 @@ fn open_locked_complete(
     lock: File,
     created_lock: bool,
 ) -> Result<Store, crate::StoreOpenError> {
-    let mut log = open_existing_log(&path, true)?;
-    let bytes = read_all(&mut log)?;
+    let mut log =
+        open_existing_log(&path, true).map_err(|error| race_refuse(error, created_lock))?;
+    let bytes = read_all(&mut log).map_err(|error| race_refuse(error, created_lock))?;
     match classify_bytes(&bytes) {
-        ByteClass::Complete { .. } => {
-            load_writable(dir, log, lock, &bytes, created_lock, false).map_err(Into::into)
-        }
+        ByteClass::Complete { .. } => load_writable(dir, log, lock, &bytes, created_lock, false)
+            .map_err(|error| race_refuse(error, created_lock)),
         _ => Err(race_refuse(classify_error(&bytes), created_lock)),
     }
 }

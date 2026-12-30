@@ -690,6 +690,7 @@ fn usage_json(code: &str, message: &str) -> String {
         ("code", escape(code)),
         ("exit", String::from("2")),
         ("message", escape(message)),
+        ("repairs", String::from("[]")),
     ]))
 }
 
@@ -2122,18 +2123,33 @@ fn cli_dir_state(dir: &Path) -> oracle::DirState {
         };
     }
     let log_path = log_path(dir);
-    if log_path.exists() && !log_path.is_file() {
-        return oracle::DirState {
-            lock: dir.join("lock").is_file(),
-            log: oracle::LogEntry::BadPath,
-        };
+    oracle::DirState {
+        lock: dir.join("lock").is_file(),
+        log: cli_log_entry(&log_path),
     }
-    let lock = dir.join("lock").is_file();
-    let log = match fs::read(&log_path) {
-        Ok(bytes) => oracle::LogEntry::Bytes(bytes),
+}
+
+fn cli_log_entry(path: &Path) -> oracle::LogEntry {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => cli_followed_log(path),
+        Ok(meta) if meta.is_file() => cli_read_log(path),
+        Ok(_) => oracle::LogEntry::BadPath,
         Err(_) => oracle::LogEntry::Absent,
-    };
-    oracle::DirState { lock, log }
+    }
+}
+
+fn cli_followed_log(path: &Path) -> oracle::LogEntry {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => cli_read_log(path),
+        _ => oracle::LogEntry::BadPath,
+    }
+}
+
+fn cli_read_log(path: &Path) -> oracle::LogEntry {
+    match fs::read(path) {
+        Ok(bytes) => oracle::LogEntry::Bytes(bytes),
+        Err(_) => oracle::LogEntry::BadPath,
+    }
 }
 
 fn snapshot_cli(dir: &Path) -> Vec<(String, Vec<u8>)> {
@@ -2154,22 +2170,29 @@ fn snapshot_cli(dir: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-fn expected_exit(state: &oracle::DirState, command: &str) -> i32 {
-    match command {
-        "init" => match oracle::create(state, 10).result {
-            Ok(_) => 0,
-            Err(error) => oracle::open_error_exit(&error),
+fn expected_open(state: &oracle::DirState, kind: &str) -> oracle::LifecycleOut {
+    match kind {
+        "init" => oracle::create(state, 10),
+        "write" => oracle::open_write(state),
+        "read" => oracle::open_read(state),
+        "export" => oracle::LifecycleOut {
+            result: Ok(Vec::new()),
+            dir: state.clone(),
+            created: false,
+            repairs: Vec::new(),
         },
-        "write" | "batch" => match oracle::open_write(state).result {
-            Ok(_) => 0,
-            Err(error) => oracle::open_error_exit(&error),
-        },
-        "read" => match oracle::open_read(state).result {
-            Ok(_) => 0,
-            Err(error) => oracle::open_error_exit(&error),
-        },
-        "export" => export_exit(state),
-        _ => panic!("command"),
+        _ => panic!("kind"),
+    }
+}
+
+fn expected_exit(state: &oracle::DirState, kind: &str) -> Option<i32> {
+    if kind == "export" {
+        return Some(export_exit(state));
+    }
+    match expected_open(state, kind).result {
+        Ok(_) if kind == "init" => Some(0),
+        Ok(_) => None,
+        Err(error) => Some(oracle::open_error_exit(&error)),
     }
 }
 
@@ -2196,61 +2219,297 @@ fn v1_header(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && bytes[8] == 1 && bytes[9] == 0 && bytes[10] == 0 && bytes[11] == 0
 }
 
-fn run_cli_command(store: &Path, command: &str) -> Output {
-    match command {
-        "init" => run(store, &["init"]),
-        "write" => run(store, &["vocab", "add", "task"]),
-        "batch" => run_stdin(
-            store,
-            &["batch"],
-            "[{\"op\":\"addKind\",\"kind\":\"task\"}]",
-        ),
-        "read" => run(store, &["status"]),
-        "export" => run(store, &["export-v1"]),
-        _ => panic!("command"),
+struct CliCase {
+    kind: &'static str,
+    args: &'static [&'static str],
+    stdin: Option<&'static str>,
+}
+
+fn cli_cases() -> &'static [CliCase] {
+    &[
+        CliCase {
+            kind: "init",
+            args: &["init"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["status"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["store"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["clock"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["vocab", "add", "task"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["vocab", "retire", "task"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["vocab", "list"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["node", "create", "--kind", "task"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["node", "set-kind", "1", "--kind", "task"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["node", "unset-kind", "1", "--kind", "task"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["node", "retire", "1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["node", "get", "1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["node", "list"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["node", "ready"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["node", "unclaimed"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["node", "history", "1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["edge", "record", "1", "1", "depends"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["edge", "label", "1", "depends"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["edge", "retire", "1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["edge", "get", "1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["edge", "list"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["edge", "history", "1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["claim", "acquire", "1", "holder", "--expires-at", "100"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["claim", "transfer", "1", "holder", "--expires-at", "100"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["claim", "retire", "1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["claim", "get", "1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["claim", "list"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["claim", "history", "1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["event", "list"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "write",
+            args: &["batch"],
+            stdin: Some("[{\"op\":\"addKind\",\"kind\":\"task\"}]"),
+        },
+        CliCase {
+            kind: "export",
+            args: &["export-v1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["entity", "1"],
+            stdin: None,
+        },
+        CliCase {
+            kind: "read",
+            args: &["unknown-kinds"],
+            stdin: None,
+        },
+    ]
+}
+
+fn run_cli_command(store: &Path, case: &CliCase) -> Output {
+    match case.stdin {
+        Some(stdin) => run_stdin(store, case.args, stdin),
+        None => run(store, case.args),
     }
 }
 
-fn assert_cli_output(command: &str, want: i32, output: &Output) {
-    if output.status.code() != Some(want) {
+fn repairs_text(repairs: &[oracle::Repair]) -> String {
+    let items: Vec<String> = repairs.iter().map(repair_text).collect();
+    format!("[{}]", items.join(","))
+}
+
+fn repair_text(repair: &oracle::Repair) -> String {
+    match repair {
+        oracle::Repair::TruncatedTorn { bytes } => {
+            format!("{{\"kind\":\"truncatedTorn\",\"bytes\":{bytes}}}")
+        }
+        oracle::Repair::RecreatedLock => String::from("{\"kind\":\"recreatedLock\"}"),
+        oracle::Repair::CompletedGenesis => String::from("{\"kind\":\"completedGenesis\"}"),
+    }
+}
+
+fn assert_cli_output(case: &CliCase, state: &oracle::DirState, output: &Output) {
+    if let Some(want) = expected_exit(state, case.kind)
+        && output.status.code() != Some(want)
+    {
         panic!(
-            "{command} exit {:?} want {want} stderr {}",
+            "{:?} exit {:?} want {want} stderr {}",
+            case.args,
             output.status.code(),
             stderr_text(output)
         );
     }
-    if command == "init" && want == 0 {
-        let text = stdout_text(output);
-        if !text.contains("\"created\":") || !text.contains("\"repairs\":") {
-            panic!("init fields {text}");
-        }
+    assert_report_fields(case, state, output);
+    assert_hint(case, state, output);
+}
+
+fn assert_report_fields(case: &CliCase, state: &oracle::DirState, output: &Output) {
+    let body = result_body(output);
+    if case.kind == "init" && output.status.code() == Some(0) {
+        let want = expected_open(state, "init");
+        assert_created(&body, want.created);
+        assert_repairs(&body, &want.repairs);
+        return;
     }
-    if (command == "write" || command == "batch") && want == 0 {
-        let text = stdout_text(output);
-        if !text.contains("\"repairs\":") {
-            panic!("repairs {text}");
+    if case.kind == "init" || case.kind == "write" {
+        if body.contains("\"created\":") {
+            panic!("created {:?}", case.args);
         }
+        assert_repairs(&body, &expected_open(state, case.kind).repairs);
+        return;
     }
-    if want != 0 && (command == "write" || command == "batch" || command == "init") {
-        let text = stderr_text(output);
-        if !text.contains("\"repairs\":") {
-            panic!("error repairs {text}");
-        }
+    if body.contains("\"created\":") || body.contains("\"repairs\":") {
+        panic!("read fields {body}");
+    }
+}
+
+fn result_body(output: &Output) -> String {
+    if output.status.code() == Some(0) {
+        stdout_text(output)
+    } else {
+        stderr_text(output)
+    }
+}
+
+fn assert_created(body: &str, created: bool) {
+    let want = if created {
+        "\"created\":true"
+    } else {
+        "\"created\":false"
+    };
+    if !body.contains(want) {
+        panic!("created {body}");
+    }
+}
+
+fn assert_repairs(body: &str, repairs: &[oracle::Repair]) {
+    let want = format!("\"repairs\":{}", repairs_text(repairs));
+    if !body.contains(&want) {
+        panic!("repairs want {want} body {body}");
+    }
+}
+
+fn assert_hint(case: &CliCase, state: &oracle::DirState, output: &Output) {
+    if output.status.code() == Some(0) {
+        return;
+    }
+    let body = stderr_text(output);
+    let code_lock = body.contains("\"code\":\"lockMissing\"");
+    let code_torn = body.contains("\"code\":\"torn\"");
+    if !code_lock && !code_torn {
+        return;
+    }
+    let init_ok = oracle::create(state, 10).result.is_ok();
+    let has_init = body.contains("init to repair the store");
+    if init_ok != has_init {
+        panic!("hint {:?} {body}", case.args);
+    }
+    if has_init && !body.contains("--dir") {
+        panic!("dir hint {body}");
     }
 }
 
 fn run_cli_case(setup: impl Fn(&Path)) {
-    for command in ["init", "write", "batch", "read", "export"] {
+    for case in cli_cases() {
         let temp = TempDir::new();
         let store = temp.store();
         setup(&store);
         let before = snapshot_cli(&store);
         let state = cli_dir_state(&store);
-        let output = run_cli_command(&store, command);
-        let want = expected_exit(&state, command);
-        assert_cli_output(command, want, &output);
-        if want != 0 && snapshot_cli(&store) != before {
-            panic!("{command} changed disk");
+        let output = run_cli_command(&store, case);
+        assert_cli_output(case, &state, &output);
+        let opened = expected_open(&state, case.kind);
+        if opened.result.is_err() && snapshot_cli(&store) != before {
+            panic!("{:?} changed disk", case.args);
         }
     }
 }
@@ -2289,12 +2548,21 @@ fn lifecycle_cli_matrix_matches_oracle() {
     let mut halted = complete.clone();
     halted.extend_from_slice(&[0u8; 8]);
     run_cli_case(|dir| write_cli_store(dir, true, Some(&halted)));
+    run_cli_case(|dir| write_cli_store(dir, false, Some(&halted)));
     run_cli_case(|dir| write_cli_store(dir, true, Some(&[])));
+    run_cli_case(|dir| write_cli_store(dir, false, Some(&[])));
     let mut v1 = oracle::encode_header_v(1, 1).to_vec();
     v1.extend(oracle::encode_frame(std::slice::from_ref(
         &oracle::genesis_event(10),
     )));
     run_cli_case(|dir| write_cli_store(dir, true, Some(&v1)));
+    run_cli_case(|dir| write_cli_store(dir, false, Some(&v1)));
+    let mut bad_checksum = complete.clone();
+    if let Some(last) = bad_checksum.last_mut() {
+        *last ^= 0xff;
+    }
+    run_cli_case(|dir| write_cli_store(dir, true, Some(&bad_checksum)));
+    run_cli_case(|dir| write_cli_store(dir, false, Some(&bad_checksum)));
     run_cli_case(|dir| {
         write_cli_store(dir, true, Some(&complete));
         if fs::write(dir.join("flygraph.db"), b"sqlite").is_err() {
@@ -2346,5 +2614,96 @@ fn lifecycle_cli_matrix_matches_oracle() {
         if run(&store, &["init"]).status.code() != Some(6) {
             panic!("dangling init");
         }
+    }
+}
+
+#[test]
+fn input_errors_leave_torn_store_unchanged() {
+    let complete = cli_complete();
+    let mut torn = complete.clone();
+    torn.extend_from_slice(&[1, 2, 3]);
+    input_error_case(&torn, false, &["batch"], Some("{"));
+    input_error_case(&torn, false, &["batch"], Some("[{\"op\":\"nope\"}]"));
+    input_error_case(&torn, false, &["batch"], Some(""));
+    input_error_case(&torn, false, &["node", "create"], None);
+    input_error_case(
+        &torn,
+        false,
+        &[
+            "node",
+            "create",
+            "--kind",
+            "task",
+            "--value-file",
+            "/no/such/flygraph-value",
+        ],
+        None,
+    );
+    input_error_case(&torn, true, &["batch"], Some("{"));
+    input_error_case(&torn, true, &["node", "create"], None);
+}
+
+fn input_error_case(log: &[u8], lock: bool, args: &[&str], stdin: Option<&str>) {
+    let temp = TempDir::new();
+    let store = temp.store();
+    write_cli_store(&store, lock, Some(log));
+    let before = snapshot_cli(&store);
+    let output = match stdin {
+        Some(text) => run_stdin(&store, args, text),
+        None => run(&store, args),
+    };
+    if args.contains(&"--value-file") {
+        if output.status.code() != Some(6) {
+            panic!(
+                "value-file exit {:?} {}",
+                output.status.code(),
+                stderr_text(&output)
+            );
+        }
+    } else if output.status.code() != Some(2) {
+        panic!(
+            "input exit {:?} {}",
+            output.status.code(),
+            stderr_text(&output)
+        );
+    }
+    if snapshot_cli(&store) != before {
+        panic!("input changed disk {:?}", args);
+    }
+    let err = stderr_text(&output);
+    if !err.contains("\"repairs\":[]") {
+        panic!("input repairs {err}");
+    }
+}
+
+#[test]
+fn write_after_repair_reports_repairs() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let complete = cli_complete();
+    let mut torn = complete.clone();
+    torn.extend_from_slice(&[1, 2, 3]);
+    write_cli_store(&store, false, Some(&torn));
+    let output = run(&store, &["node", "create", "--kind", "missing"]);
+    if output.status.code() == Some(0) {
+        panic!("write succeeded");
+    }
+    let err = stderr_text(&output);
+    if !err.contains("\"kind\":\"recreatedLock\"") || !err.contains("\"kind\":\"truncatedTorn\"") {
+        panic!("repair report {err}");
+    }
+}
+
+#[test]
+fn text_format_shows_created_and_repairs() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let output = run(&store, &["--format", "text", "init"]);
+    if output.status.code() != Some(0) {
+        panic!("text init {}", stderr_text(&output));
+    }
+    let text = stdout_text(&output);
+    if !text.contains("created true") || !text.contains("repairs") {
+        panic!("text init {text}");
     }
 }

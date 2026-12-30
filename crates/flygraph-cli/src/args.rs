@@ -9,6 +9,7 @@ pub enum Format {
 
 pub struct Invocation {
     pub dir: PathBuf,
+    pub dir_set: bool,
     pub format: Format,
     pub now: Option<i64>,
     pub as_of: Option<u64>,
@@ -170,6 +171,7 @@ pub fn parse(args: &[String]) -> CliResult<Invocation> {
         }
         Some(parse_command(&parsed)?)
     };
+    let dir_set = parsed.dir.is_some();
     let dir = if help || parsed.version {
         parsed.dir.unwrap_or_default()
     } else {
@@ -177,6 +179,7 @@ pub fn parse(args: &[String]) -> CliResult<Invocation> {
     };
     Ok(Invocation {
         dir,
+        dir_set,
         format: parsed.format,
         now: parsed.now,
         as_of: parsed.as_of,

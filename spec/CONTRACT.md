@@ -177,7 +177,9 @@ States: `absent`, `lockOnly` (`lock` without `log`), `headerOnly` (valid v2 head
 
 Only `create` (`init`) creates directories, `lock`, `log`, the header, or genesis. `create` writes header and genesis atomically via `log.tmp`, `sync_all`, `rename`, and directory sync. On `headerOnly`, `create` truncates any torn tail, appends genesis, and reports `completedGenesis`. On `complete`, `create` behaves as `openWrite` with `created = false` and appends no events.
 
-`openWrite` and `openRead` refuse `absent`, `lockOnly`, and `headerOnly` without changing disk. `openRead` never changes disk and refuses a missing `lock` with `lockMissing`. `openWrite` recreates a missing `lock` and truncates a torn tail only on `complete`, reporting `recreatedLock` and `truncatedTorn`. Every disk change by `openWrite` produces a non-empty `repairs` list; every disk change by `create` sets `created = true` or produces a non-empty `repairs` list.
+`openWrite` and `openRead` refuse `absent`, `lockOnly`, and `headerOnly` without changing disk. `openRead` never changes disk and refuses a missing `lock` with `lockMissing`. `create` and `openWrite` classify `log` before they create `lock`. They refuse `halted`, `badHeader`, `badPath`, and `legacy` without creating `lock`. After they take the lock they classify again and act on that second result. `openWrite` recreates a missing `lock` and truncates a torn tail only on `complete`, reporting `recreatedLock` and `truncatedTorn`. A process reports `recreatedLock` only when that process created the `lock` file. Every disk change by `openWrite` produces a non-empty `repairs` list; every disk change by `create` sets `created = true` or produces a non-empty `repairs` list.
+
+Every result of a write command, including `init`, carries `repairs`. The list is empty exactly when the disk did not change. `created` appears only on a successful `init`. A refused state or an input error gives an error result with `repairs: []` and no `created`. A write error after a successful open reports the repairs that open made. The CLI reads `--value-file` and parses `batch` input before it opens the store.
 
 ## Checks
 

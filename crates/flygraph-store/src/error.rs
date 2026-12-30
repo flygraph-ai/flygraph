@@ -21,9 +21,23 @@ pub enum StoreError {
     LockMissing,
 }
 
+pub struct StoreOpenError {
+    pub error: StoreError,
+    pub repairs: Vec<crate::Repair>,
+}
+
 impl StoreError {
     pub(crate) fn io(op: &'static str, source: io::Error) -> Self {
         Self::Io { op, source }
+    }
+}
+
+impl From<StoreError> for StoreOpenError {
+    fn from(error: StoreError) -> Self {
+        Self {
+            error,
+            repairs: Vec::new(),
+        }
     }
 }
 

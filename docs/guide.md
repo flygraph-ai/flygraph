@@ -70,11 +70,21 @@ If the store is absent, the exit code is 3.
 
 The code is `notFound`.
 
-If `log` holds a valid version 2 header and no complete frame, a command other than `init` returns exit code 3.
+If `log` holds a valid version 2 header, no complete frame, a clean tail, and `lock` is present, a command other than `init` returns exit code 3.
 
 The code is `notFound`.
 
 The error object writes `detail` as `headerOnly`.
+
+If that log has a torn tail, a read command and a write command return exit code 6.
+
+The code is `torn`.
+
+If `lock` is absent, a read command returns exit code 6.
+
+The code is `lockMissing`.
+
+`export-v1` on a header-only log, a torn first frame, or a store without `lock` returns exit code 6.
 
 `init` writes genesis on that store and returns exit code 0.
 
@@ -228,13 +238,21 @@ When `init` creates a store, JSON writes `created` as `true`.
 
 When `init` opens a complete store, JSON writes `created` as `false`.
 
-`init` and every write command write `repairs`.
+Every result of a write command, including `init`, writes `repairs`.
 
 A repair is `recreatedLock`, `truncatedTorn` with `bytes`, or `completedGenesis`.
 
-The repair list is empty when the command makes no repair.
+The repair list is empty exactly when the disk did not change.
 
-The error object of `init` and of a write command also writes `repairs`.
+`created` appears only on a successful `init`.
+
+A refused state or an input error writes `repairs` as `[]` and does not write `created`.
+
+A write error after a successful open writes the repairs that open made.
+
+The CLI reads `--value-file` and parses `batch` input before it opens the store.
+
+`--format text` writes `created` and `repairs` with the same content as JSON.
 
 `status` and `store` are aliases. They write the same store metadata payload.
 
@@ -1004,7 +1022,7 @@ v2 reject codes include `emptyKind`, `emptyKey`, `keyWasRetired`, `keyExists`, `
 |---|---|---|
 | 0 | ok | The command succeeds. |
 | 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. `--dir` is empty. A surplus positional argument. A legacy `flygraph.db` store. |
-| 3 | notFound | The store is absent. The log holds a header and no complete frame. A `*Unknown` reject occurs. A live node is absent. `--strict` finds an unknown filter kind. |
+| 3 | notFound | The store is absent. The log holds a header, no complete frame, a clean tail, and `lock` is present. A `*Unknown` reject occurs. A live node is absent. `--strict` finds an unknown filter kind. |
 | 4 | conflict | `nodeHeld`. `claimExpired`. `keyExists`. `edgeExists`. `expectLastId`. The store is locked. |
 | 5 | invariant | Other rejects, including `emptyKind`, `emptyKey`, `keyWasRetired`, and `nodeKindNotPresent`. A replay halt. |
 | 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. A torn tail on a read. A 0-byte or damaged header. The store directory is not accessible. The `lock` file is absent on a read. |
@@ -1017,7 +1035,11 @@ If the log file exists and the `lock` file is absent, a read command returns exi
 
 The code is `lockMissing`.
 
-The error object includes a hint that `init` repairs the store.
+When `init` would succeed on that store, the error object includes a hint that `init` repairs the store.
+
+When the command used `--dir`, the hint keeps `--dir`.
+
+When `init` would fail, the error object does not suggest `init`.
 
 The read command does not create the `lock` file.
 
@@ -1049,7 +1071,9 @@ If a read command finds a valid header and an incomplete last frame, the exit co
 
 The code is `torn`.
 
-The error object includes a hint that `init` repairs the store.
+When `init` would succeed on that store, the error object includes a hint that `init` repairs the store.
+
+When the command used `--dir`, the hint keeps `--dir`.
 
 The log stays unchanged.
 

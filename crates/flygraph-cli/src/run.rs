@@ -10,10 +10,11 @@ use crate::clock::CliClock;
 use crate::emit::{self, ListMeta};
 use crate::fail::{CliResult, Fail, io_fail};
 use flygraph_core::{
-    ClaimId, CoreError, EdgeId, EdgeView, EntityType, EventId, Graph, GraphFail, KeyLookup,
-    LogEvent, NodeId, NodeRef, NodeView, State, WriteOp, claims_filtered, edges_filtered,
-    entity_type, export_v1_store, key_lookup, kinds_of, node_view, nodes_filtered,
-    observation_time, ready_filtered, unclaimed_filtered, unknown_kinds,
+    ClaimId, CoreError, EdgeId, EdgeView, EntityType, EventId, Graph, GraphFail, HEADER_LEN,
+    HeaderError, KeyLookup, LogEvent, NodeId, NodeRef, NodeView, State, WriteOp, claims_filtered,
+    decode_header, edges_filtered, entity_type, export_v1_store, key_lookup, kinds_of, node_view,
+    nodes_filtered, observation_time, read_frame, ready_filtered, unclaimed_filtered,
+    unknown_kinds,
 };
 use std::fs;
 use std::io::{self, Read, Write};
@@ -22,7 +23,8 @@ use std::path::Path;
 const HINT_LEGACY: &str =
     "legacy flygraph.db store; v2 uses log; read docs/guide.md for the 0.2.0 migration recipe";
 const HINT_V1: &str = "format version 1 is not supported; use a v2 store; run flygraph export-v1 to write batch --replay ops";
-const HINT_INIT_REPAIR: &str = "run flygraph init to repair the store";
+const HINT_LOCK: &str = "the lock file is absent";
+const HINT_TORN: &str = "the log ends with an incomplete frame";
 
 pub fn main_exit() -> u8 {
     match utf8_args() {
@@ -53,7 +55,10 @@ fn finish(result: CliResult<()>) -> u8 {
 }
 
 fn run(args: &[String]) -> CliResult<()> {
-    let invocation = parse(args)?;
+    let invocation = match parse(args) {
+        Ok(invocation) => invocation,
+        Err(fail) => return Err(parse_fail(args, fail)),
+    };
     if invocation.help {
         let text = help_for(&invocation.help_topic);
         return write_ok(invocation.format, &emit::help_json(&text), &text);
@@ -65,11 +70,47 @@ fn run(args: &[String]) -> CliResult<()> {
     execute(&invocation)
 }
 
+fn parse_fail(args: &[String], mut fail: Box<Fail>) -> Box<Fail> {
+    if write_args(args) && fail.repairs.is_none() {
+        fail.set_lifecycle(None, Vec::new());
+    }
+    fail
+}
+
+fn write_args(args: &[String]) -> bool {
+    let mut prev = "";
+    for arg in args {
+        if write_pair(prev, arg) {
+            return true;
+        }
+        if !arg.starts_with('-') {
+            prev = arg;
+        }
+    }
+    false
+}
+
+fn write_pair(prev: &str, arg: &str) -> bool {
+    matches!(
+        (prev, arg),
+        (_, "init" | "batch")
+            | ("vocab", "add" | "retire")
+            | ("node", "create" | "set-kind" | "unset-kind" | "retire")
+            | ("edge", "record" | "label" | "retire")
+            | ("claim", "acquire" | "transfer" | "retire")
+    )
+}
+
 fn execute(invocation: &Invocation) -> CliResult<()> {
     let command = match &invocation.command {
         Some(command) => command,
         None => return Err(Fail::usage("missingCommand", "command")),
     };
+    let write = matches!(command, Command::Init) || is_write(command);
+    attach_write_repairs(write, execute_command(invocation, command))
+}
+
+fn execute_command(invocation: &Invocation, command: &Command) -> CliResult<()> {
     check_flags(invocation, command)?;
     require_command_args(invocation, command)?;
     let clock =
@@ -84,6 +125,18 @@ fn execute(invocation: &Invocation) -> CliResult<()> {
         run_write(invocation, command, clock)
     } else {
         run_read(invocation, command, clock)
+    }
+}
+
+fn attach_write_repairs(write: bool, result: CliResult<()>) -> CliResult<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(mut fail) => {
+            if write && fail.repairs.is_none() {
+                fail.set_lifecycle(None, Vec::new());
+            }
+            Err(fail)
+        }
     }
 }
 
@@ -239,10 +292,10 @@ fn run_init(invocation: &Invocation, clock: CliClock) -> CliResult<()> {
 
 fn open_create(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
     let opened = match invocation.wait_ms {
-        Some(wait_ms) => Graph::try_create_wait_report(&invocation.dir, wait_ms, clock),
+        Some(wait_ms) => Graph::create_wait_report(&invocation.dir, wait_ms, clock),
         None => Graph::try_create_report(&invocation.dir, clock),
     };
-    opened.map_err(|fail| graph_fail(fail, true, true))
+    opened.map_err(|fail| graph_fail(invocation, fail, true))
 }
 
 fn open_write(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
@@ -250,7 +303,7 @@ fn open_write(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
         Some(wait_ms) => Graph::try_open_wait_report(&invocation.dir, wait_ms, clock),
         None => Graph::try_open_report(&invocation.dir, clock),
     };
-    opened.map_err(|fail| graph_fail(fail, false, true))
+    opened.map_err(|fail| graph_fail(invocation, fail, true))
 }
 
 fn open_read(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
@@ -258,20 +311,18 @@ fn open_read(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
         Some(wait_ms) => Graph::open_shared_wait_report(&invocation.dir, wait_ms, clock),
         None => Graph::open_shared_report(&invocation.dir, clock),
     };
-    opened.map_err(|fail| graph_fail(fail, false, false))
+    opened.map_err(|fail| graph_fail(invocation, fail, false))
 }
 
-fn graph_fail(report: GraphFail, init: bool, write: bool) -> Box<Fail> {
-    let mut fail = open_fail(report.error);
-    if init {
-        fail.set_lifecycle(Some(report.created), report.repairs);
-    } else if write {
+fn graph_fail(invocation: &Invocation, report: GraphFail, write: bool) -> Box<Fail> {
+    let mut fail = open_fail(invocation, report.error);
+    if write {
         fail.set_lifecycle(None, report.repairs);
     }
     fail
 }
 
-fn open_fail(error: CoreError) -> Box<Fail> {
+fn open_fail(invocation: &Invocation, error: CoreError) -> Box<Fail> {
     let mut fail = Fail::from_core(error);
     if fail.code == "badVersion" {
         fail.set_hint(HINT_V1);
@@ -280,17 +331,75 @@ fn open_fail(error: CoreError) -> Box<Fail> {
         fail.set_hint(HINT_LEGACY);
     }
     if fail.code == "lockMissing" || fail.code == "torn" {
-        fail.set_hint(HINT_INIT_REPAIR);
+        fail.set_hint(&repair_hint(invocation, &fail.code));
     }
     fail
 }
 
-fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> CliResult<()> {
-    let mut graph = open_write(invocation, clock)?;
-    if matches!(command, Command::Batch) {
-        return run_batch(invocation, &mut graph);
+fn repair_hint(invocation: &Invocation, code: &str) -> String {
+    if init_repairs(&invocation.dir) {
+        init_hint(invocation)
+    } else if code == "lockMissing" {
+        String::from(HINT_LOCK)
+    } else {
+        String::from(HINT_TORN)
     }
-    let ops = write_ops(command, invocation, &graph)?;
+}
+
+fn init_hint(invocation: &Invocation) -> String {
+    if invocation.dir_set {
+        format!(
+            "run flygraph --dir {} init to repair the store",
+            invocation.dir.display()
+        )
+    } else {
+        String::from("run flygraph init to repair the store")
+    }
+}
+
+fn init_repairs(dir: &Path) -> bool {
+    let bytes = match fs::read(dir.join("log")) {
+        Ok(bytes) => bytes,
+        Err(_) => return false,
+    };
+    match decode_header(&bytes) {
+        Ok(_) => !log_halted(&bytes),
+        Err(HeaderError::CorruptHeader) | Err(HeaderError::BadVersion) => false,
+    }
+}
+
+fn log_halted(bytes: &[u8]) -> bool {
+    if bytes.len() < HEADER_LEN {
+        return false;
+    }
+    let mut offset = HEADER_LEN;
+    while offset < bytes.len() {
+        match read_frame(&bytes[offset..]) {
+            flygraph_core::FrameRead::Got { rest, .. } => {
+                offset = bytes.len() - rest.len();
+            }
+            flygraph_core::FrameRead::Eof | flygraph_core::FrameRead::Torn => return false,
+            flygraph_core::FrameRead::Corrupt(_) => return true,
+        }
+    }
+    false
+}
+
+fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> CliResult<()> {
+    shape_write(invocation, command)?;
+    let preloaded = preload_write(invocation, command)?;
+    let mut graph = open_write(invocation, clock)?;
+    if let Preloaded::Batch(parsed) = preloaded {
+        return run_batch(invocation, &mut graph, parsed);
+    }
+    let value = match preloaded {
+        Preloaded::Value(value) => value,
+        Preloaded::Batch(_) => None,
+    };
+    let ops = match write_ops(command, invocation, &graph, value) {
+        Ok(ops) => ops,
+        Err(fail) => return Err(attach_graph_repairs(fail, &graph)),
+    };
     let ids = match graph.write_batch_ref(&ops) {
         Ok(ids) => ids,
         Err(error) => return Err(write_fail(&graph, command, single_write_error(error))),
@@ -302,31 +411,98 @@ fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> Cli
     write_ok(
         invocation.format,
         &emit::ok_id(id, graph.repairs()),
-        &emit::text_ok_id(id),
+        &emit::text_ok_id(id, graph.repairs()),
     )
 }
 
-fn run_batch(invocation: &Invocation, graph: &mut Graph) -> CliResult<()> {
+enum ParsedBatch {
+    Live(Vec<WriteOp>),
+    Replay(Vec<(i64, WriteOp)>),
+}
+
+fn read_batch(invocation: &Invocation) -> CliResult<ParsedBatch> {
     let text = read_stdin()?;
-    let ids = if invocation.replay {
-        let ops = parse_batch_replay(&text)?;
-        match graph.write_batch_timed(&ops, invocation.expect_last_id) {
-            Ok(ids) => ids,
-            Err(error) => return Err(write_fail(graph, &Command::Batch, error)),
-        }
+    if invocation.replay {
+        Ok(ParsedBatch::Replay(parse_batch_replay(&text)?))
     } else {
-        let ops = parse_batch(&text)?;
-        match graph.write_batch_ref_expect(&ops, invocation.expect_last_id) {
-            Ok(ids) => ids,
-            Err(error) => return Err(write_fail(graph, &Command::Batch, error)),
+        Ok(ParsedBatch::Live(parse_batch(&text)?))
+    }
+}
+
+enum Preloaded {
+    Batch(ParsedBatch),
+    Value(Option<String>),
+}
+
+fn preload_write(invocation: &Invocation, command: &Command) -> CliResult<Preloaded> {
+    if matches!(command, Command::Batch) {
+        return Ok(Preloaded::Batch(read_batch(invocation)?));
+    }
+    if allows_value(command) || allows_value_file(command) {
+        return Ok(Preloaded::Value(read_value(invocation)?));
+    }
+    Ok(Preloaded::Value(None))
+}
+
+fn run_batch(invocation: &Invocation, graph: &mut Graph, parsed: ParsedBatch) -> CliResult<()> {
+    let ids = match parsed {
+        ParsedBatch::Replay(ops) => {
+            match graph.write_batch_timed(&ops, invocation.expect_last_id) {
+                Ok(ids) => ids,
+                Err(error) => return Err(write_fail(graph, &Command::Batch, error)),
+            }
+        }
+        ParsedBatch::Live(ops) => {
+            match graph.write_batch_ref_expect(&ops, invocation.expect_last_id) {
+                Ok(ids) => ids,
+                Err(error) => return Err(write_fail(graph, &Command::Batch, error)),
+            }
         }
     };
     let raw: Vec<u64> = ids.iter().map(|id| id.get()).collect();
     write_ok(
         invocation.format,
         &emit::batch_json(&raw, graph.repairs()),
-        &emit::text_ids_line(&raw),
+        &emit::text_ids_line(&raw, graph.repairs()),
     )
+}
+
+fn attach_graph_repairs(mut fail: Box<Fail>, graph: &Graph) -> Box<Fail> {
+    fail.set_lifecycle(None, graph.repairs().to_vec());
+    fail
+}
+
+fn shape_write(invocation: &Invocation, command: &Command) -> CliResult<()> {
+    match command {
+        Command::NodeCreate => shape_create(invocation),
+        Command::NodeSetKind { .. } => shape_set_kind(invocation),
+        Command::NodeUnsetKind { .. } => {
+            let _ = one_kind(invocation)?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn shape_set_kind(invocation: &Invocation) -> CliResult<()> {
+    let (_, inline) = one_kind_pair(invocation)?;
+    if inline.is_some() && (invocation.value.is_some() || invocation.value_file.is_some()) {
+        return Err(Fail::usage("exclusiveFlag", "--value --kind KIND=VALUE"));
+    }
+    Ok(())
+}
+
+fn shape_create(invocation: &Invocation) -> CliResult<()> {
+    if invocation.kinds.is_empty() {
+        return Err(Fail::usage_flags("missingFlag", "--kind", &["--kind"]));
+    }
+    for raw in &invocation.kinds {
+        let (kind, _) = split_kind(raw);
+        if kind.is_empty() {
+            return Err(Fail::usage("emptyKind", "--kind"));
+        }
+    }
+    Ok(())
 }
 
 fn run_export_v1(invocation: &Invocation, dir: Option<&Path>) -> CliResult<()> {
@@ -483,17 +659,22 @@ fn read_fail(state: &State, kind: &'static str, id: u64) -> Box<Fail> {
     fail
 }
 
-fn write_ops(command: &Command, invocation: &Invocation, graph: &Graph) -> CliResult<Vec<WriteOp>> {
+fn write_ops(
+    command: &Command,
+    invocation: &Invocation,
+    graph: &Graph,
+    value: Option<String>,
+) -> CliResult<Vec<WriteOp>> {
     match command {
         Command::VocabAdd { kind } => Ok(vec![WriteOp::AddKind { kind: kind.clone() }]),
         Command::VocabRetire { kind } => Ok(vec![WriteOp::RetireKind { kind: kind.clone() }]),
-        Command::NodeCreate => create_ops(invocation),
+        Command::NodeCreate => create_ops(invocation, value),
         Command::NodeSetKind { node } => {
             let (kind, inline) = one_kind_pair(invocation)?;
             Ok(vec![WriteOp::SetNodeKind {
                 node: node_ref(*node, invocation.key.as_deref())?,
                 kind,
-                value: set_kind_value(invocation, inline)?,
+                value: set_kind_value(value, inline)?,
             }])
         }
         Command::NodeUnsetKind { node } => Ok(vec![WriteOp::UnsetNodeKind {
@@ -564,8 +745,8 @@ fn need_holder(holder: &Option<String>) -> CliResult<&str> {
     }
 }
 
-fn create_ops(invocation: &Invocation) -> CliResult<Vec<WriteOp>> {
-    let kinds = create_kinds(invocation)?;
+fn create_ops(invocation: &Invocation, value: Option<String>) -> CliResult<Vec<WriteOp>> {
+    let kinds = create_kinds(invocation, value)?;
     let first = match kinds.first() {
         Some(pair) => pair,
         None => {
@@ -587,8 +768,10 @@ fn create_ops(invocation: &Invocation) -> CliResult<Vec<WriteOp>> {
     Ok(ops)
 }
 
-fn create_kinds(invocation: &Invocation) -> CliResult<Vec<(String, Option<String>)>> {
-    let shared = read_value(invocation)?;
+fn create_kinds(
+    invocation: &Invocation,
+    shared: Option<String>,
+) -> CliResult<Vec<(String, Option<String>)>> {
     let mut kinds = Vec::new();
     let mut used_shared = false;
     for raw in &invocation.kinds {
@@ -639,8 +822,7 @@ fn one_kind_pair(invocation: &Invocation) -> CliResult<(String, Option<String>)>
     }
 }
 
-fn set_kind_value(invocation: &Invocation, inline: Option<String>) -> CliResult<Option<String>> {
-    let flagged = read_value(invocation)?;
+fn set_kind_value(flagged: Option<String>, inline: Option<String>) -> CliResult<Option<String>> {
     match (flagged, inline) {
         (Some(_), Some(_)) => Err(Fail::usage("exclusiveFlag", "--value --kind KIND=VALUE")),
         (Some(text), None) => Ok(Some(text)),
@@ -789,12 +971,14 @@ fn write_init(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
         graph.created(),
         graph.repairs(),
     );
-    let text = emit::text_status(
+    let text = emit::text_init(
         dir.as_ref(),
         state.last_id(),
         state.last_time(),
         graph.now_ms(),
         view_ts(invocation, &state, graph),
+        graph.created(),
+        graph.repairs(),
     );
     write_ok(invocation.format, &json, &text)
 }

@@ -39,10 +39,6 @@ impl Graph {
         Self::create_wait_with_clock(dir, wait_ms, SystemClock)
     }
 
-    pub fn try_create_wait(dir: &Path, wait_ms: u64) -> Result<Self, CoreError> {
-        Self::try_create_wait_with_clock(dir, wait_ms, SystemClock)
-    }
-
     pub fn open(dir: &Path) -> Result<Self, CoreError> {
         Self::open_with_clock(dir, SystemClock)
     }
@@ -82,25 +78,19 @@ impl Graph {
         Self::create_wait_report(dir, wait_ms, clock).map_err(|fail| fail.error)
     }
 
-    pub fn try_create_wait_with_clock(
-        dir: &Path,
-        wait_ms: u64,
-        clock: impl Clock + 'static,
-    ) -> Result<Self, CoreError> {
-        Self::try_create_wait_report(dir, wait_ms, clock).map_err(|fail| fail.error)
-    }
-
     pub fn create_report(dir: &Path, clock: impl Clock + 'static) -> Result<Self, GraphFail> {
         let clock = Box::new(clock) as Box<dyn Clock>;
         let first = genesis_from_clock(clock.as_ref())?;
-        let store = Store::create(dir, std::slice::from_ref(&first)).map_err(store_fail)?;
+        let store =
+            Store::create_reported(dir, std::slice::from_ref(&first)).map_err(store_fail_open)?;
         Self::finish_report(store, clock, true)
     }
 
     pub fn try_create_report(dir: &Path, clock: impl Clock + 'static) -> Result<Self, GraphFail> {
         let clock = Box::new(clock) as Box<dyn Clock>;
         let first = genesis_from_clock(clock.as_ref())?;
-        let store = Store::try_create(dir, std::slice::from_ref(&first)).map_err(store_fail)?;
+        let store = Store::try_create_reported(dir, std::slice::from_ref(&first))
+            .map_err(store_fail_open)?;
         Self::finish_report(store, clock, true)
     }
 
@@ -111,20 +101,8 @@ impl Graph {
     ) -> Result<Self, GraphFail> {
         let clock = Box::new(clock) as Box<dyn Clock>;
         let first = genesis_from_clock(clock.as_ref())?;
-        let store =
-            Store::create_wait(dir, std::slice::from_ref(&first), wait_ms).map_err(store_fail)?;
-        Self::finish_report(store, clock, true)
-    }
-
-    pub fn try_create_wait_report(
-        dir: &Path,
-        wait_ms: u64,
-        clock: impl Clock + 'static,
-    ) -> Result<Self, GraphFail> {
-        let clock = Box::new(clock) as Box<dyn Clock>;
-        let first = genesis_from_clock(clock.as_ref())?;
-        let store =
-            Store::create_wait(dir, std::slice::from_ref(&first), wait_ms).map_err(store_fail)?;
+        let store = Store::create_wait_reported(dir, std::slice::from_ref(&first), wait_ms)
+            .map_err(store_fail_open)?;
         Self::finish_report(store, clock, true)
     }
 
@@ -178,12 +156,12 @@ impl Graph {
     }
 
     pub fn open_report(dir: &Path, clock: impl Clock + 'static) -> Result<Self, GraphFail> {
-        let store = Store::open(dir).map_err(store_fail)?;
+        let store = Store::open_reported(dir).map_err(store_fail_open)?;
         Self::finish_report(store, Box::new(clock), true)
     }
 
     pub fn try_open_report(dir: &Path, clock: impl Clock + 'static) -> Result<Self, GraphFail> {
-        let store = Store::try_open(dir).map_err(store_fail)?;
+        let store = Store::try_open_reported(dir).map_err(store_fail_open)?;
         Self::finish_report(store, Box::new(clock), true)
     }
 
@@ -192,7 +170,7 @@ impl Graph {
         wait_ms: u64,
         clock: impl Clock + 'static,
     ) -> Result<Self, GraphFail> {
-        let store = Store::open_wait(dir, wait_ms).map_err(store_fail)?;
+        let store = Store::open_wait_reported(dir, wait_ms).map_err(store_fail_open)?;
         Self::finish_report(store, Box::new(clock), true)
     }
 
@@ -664,6 +642,14 @@ fn store_fail(error: flygraph_store::StoreError) -> GraphFail {
         error: map_store(error),
         created: false,
         repairs: Vec::new(),
+    }
+}
+
+fn store_fail_open(fail: flygraph_store::StoreOpenError) -> GraphFail {
+    GraphFail {
+        error: map_store(fail.error),
+        created: false,
+        repairs: fail.repairs,
     }
 }
 

@@ -2103,18 +2103,34 @@ fn dir_state(dir: &Path) -> oracle::DirState {
         };
     }
     let log_path = log_path(dir);
-    if log_path.exists() && !log_path.is_file() {
-        return oracle::DirState {
-            lock: lock_path.is_file(),
-            log: oracle::LogEntry::BadPath,
-        };
-    }
     let lock = lock_path.is_file();
-    let log = match fs::read(&log_path) {
-        Ok(bytes) => oracle::LogEntry::Bytes(bytes),
+    oracle::DirState {
+        lock,
+        log: log_entry(&log_path),
+    }
+}
+
+fn log_entry(path: &Path) -> oracle::LogEntry {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => followed_log(path),
+        Ok(meta) if meta.is_file() => read_log_entry(path),
+        Ok(_) => oracle::LogEntry::BadPath,
         Err(_) => oracle::LogEntry::Absent,
-    };
-    oracle::DirState { lock, log }
+    }
+}
+
+fn followed_log(path: &Path) -> oracle::LogEntry {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => read_log_entry(path),
+        _ => oracle::LogEntry::BadPath,
+    }
+}
+
+fn read_log_entry(path: &Path) -> oracle::LogEntry {
+    match fs::read(path) {
+        Ok(bytes) => oracle::LogEntry::Bytes(bytes),
+        Err(_) => oracle::LogEntry::BadPath,
+    }
 }
 
 fn map_repair(repair: &Repair) -> oracle::Repair {
@@ -2281,9 +2297,28 @@ fn lifecycle_matrix_matches_oracle() {
     let mut halted = complete.clone();
     halted.extend_from_slice(&[0u8; 8]);
     run_lifecycle_case(|dir| write_store(dir, true, Some(&halted)), now);
+    run_lifecycle_case(|dir| write_store(dir, false, Some(&halted)), now);
     run_lifecycle_case(|dir| write_store(dir, true, Some(&[])), now);
+    run_lifecycle_case(|dir| write_store(dir, false, Some(&[])), now);
     let v1 = flygraph_core::encode_header_version(1, log_header());
     run_lifecycle_case(|dir| write_store(dir, true, Some(&v1)), now);
+    run_lifecycle_case(|dir| write_store(dir, false, Some(&v1)), now);
+    let mut bad_checksum = complete.clone();
+    if let Some(last) = bad_checksum.last_mut() {
+        *last ^= 0xff;
+    }
+    run_lifecycle_case(|dir| write_store(dir, true, Some(&bad_checksum)), now);
+    run_lifecycle_case(|dir| write_store(dir, false, Some(&bad_checksum)), now);
+    let mut torn_one = complete.clone();
+    torn_one.push(1);
+    run_lifecycle_case(|dir| write_store(dir, true, Some(&torn_one)), now);
+    let mut torn_two = complete.clone();
+    torn_two.extend_from_slice(&[1, 2]);
+    run_lifecycle_case(|dir| write_store(dir, false, Some(&torn_two)), now);
+    let mut torn_first = header.clone();
+    torn_first.extend_from_slice(&[1, 2, 3]);
+    run_lifecycle_case(|dir| write_store(dir, true, Some(&torn_first)), now);
+    run_lifecycle_case(|dir| write_store(dir, false, Some(&torn_first)), now);
     run_lifecycle_case(
         |dir| {
             write_store(dir, true, Some(&complete));
@@ -2316,4 +2351,98 @@ fn lifecycle_matrix_matches_oracle() {
     assert_create(&nested, now);
     assert_open_write(&nested);
     assert_open_read(&nested);
+    let deep = TempDir::new();
+    let missing = deep.path().join("a").join("b").join("store");
+    assert_create(&missing, now);
+    let missing_open = TempDir::new();
+    let absent = missing_open.path().join("a").join("b").join("store");
+    assert_open_write(&absent);
+    assert_open_read(&absent);
+    #[cfg(unix)]
+    {
+        let temp = TempDir::new();
+        if fs::create_dir_all(temp.path()).is_err() {
+            panic!("dir");
+        }
+        if std::os::unix::fs::symlink(temp.path().join("missing"), temp.path().join("log")).is_err()
+        {
+            panic!("symlink");
+        }
+        if fs::write(temp.path().join("lock"), []).is_err() {
+            panic!("lock");
+        }
+        assert_create(temp.path(), now);
+        assert_open_write(temp.path());
+        assert_open_read(temp.path());
+    }
+    write_fails_after_repair(now);
+    racing_writers_report_one_lock();
+}
+
+fn write_fails_after_repair(now: i64) {
+    let temp = TempDir::new();
+    let complete = genesis_log(now);
+    let mut torn = complete.clone();
+    torn.extend_from_slice(&[1, 2, 3]);
+    write_store(temp.path(), false, Some(&torn));
+    let mut graph = match Graph::open_with_clock(temp.path(), FixedClock::new(now)) {
+        Ok(graph) => graph,
+        Err(error) => panic!("open {error}"),
+    };
+    if graph.repairs().is_empty() {
+        panic!("repair");
+    }
+    match graph.write(Op::CreateNode {
+        key: None,
+        kind: String::from("missing"),
+        value: None,
+    }) {
+        Err(CoreError::Rejected { .. }) => {}
+        other => panic!("write {other:?}"),
+    }
+    if graph.repairs().is_empty() {
+        panic!("repairs dropped");
+    }
+}
+
+fn racing_writers_report_one_lock() {
+    let temp = TempDir::new();
+    let path = temp.path().to_path_buf();
+    match Graph::create_with_clock(&path, FixedClock::new(5)) {
+        Ok(_) => {}
+        Err(error) => panic!("create {error}"),
+    }
+    if fs::remove_file(path.join("lock")).is_err() {
+        panic!("lock");
+    }
+    let first = path.clone();
+    let second = path;
+    let left = thread::spawn(move || open_repairs(&first));
+    let right = thread::spawn(move || open_repairs(&second));
+    let a = match left.join() {
+        Ok(repairs) => repairs,
+        Err(_) => panic!("join"),
+    };
+    let b = match right.join() {
+        Ok(repairs) => repairs,
+        Err(_) => panic!("join"),
+    };
+    let count = recreated_count(&a) + recreated_count(&b);
+    if count > 1 {
+        panic!("recreatedLock {count}");
+    }
+}
+
+fn open_repairs(dir: &Path) -> Vec<Repair> {
+    match Graph::open_wait_with_clock(dir, 1000, FixedClock::new(5)) {
+        Ok(graph) => graph.repairs().to_vec(),
+        Err(error) => panic!("open {error}"),
+    }
+}
+
+fn recreated_count(repairs: &[Repair]) -> usize {
+    repairs
+        .iter()
+        .filter(|repair| matches!(repair, Repair::RecreatedLock))
+        .count()
 }

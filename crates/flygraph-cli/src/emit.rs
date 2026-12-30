@@ -541,8 +541,41 @@ pub fn render(format: Format, json: &str, text: &str) -> String {
     }
 }
 
-pub fn text_ok_id(id: u64) -> String {
-    format!("id {id}")
+pub fn text_ok_id(id: u64, repairs: &[flygraph_core::Repair]) -> String {
+    format!("id {id}\n{}", text_repairs(repairs))
+}
+
+pub fn text_repairs(repairs: &[flygraph_core::Repair]) -> String {
+    if repairs.is_empty() {
+        return String::from("repairs");
+    }
+    let mut parts = vec![String::from("repairs")];
+    for repair in repairs {
+        match repair {
+            flygraph_core::Repair::TruncatedTorn { bytes } => {
+                parts.push(format!("truncatedTorn {bytes}"));
+            }
+            flygraph_core::Repair::RecreatedLock => parts.push(String::from("recreatedLock")),
+            flygraph_core::Repair::CompletedGenesis => parts.push(String::from("completedGenesis")),
+        }
+    }
+    parts.join(" ")
+}
+
+pub fn text_init(
+    dir: &str,
+    last_id: u64,
+    last_time: i64,
+    now: i64,
+    effective: i64,
+    created: bool,
+    repairs: &[flygraph_core::Repair],
+) -> String {
+    format!(
+        "{}\ncreated {created}\n{}",
+        text_status(dir, last_id, last_time, now, effective),
+        text_repairs(repairs)
+    )
 }
 
 pub fn text_status(dir: &str, last_id: u64, last_time: i64, now: i64, effective: i64) -> String {
@@ -657,11 +690,8 @@ pub fn text_events(events: &[LogEvent]) -> String {
         .join("\n")
 }
 
-pub fn text_ids_line(ids: &[u64]) -> String {
-    ids.iter()
-        .map(|id| id.to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
+pub fn text_ids_line(ids: &[u64], repairs: &[flygraph_core::Repair]) -> String {
+    format!("{}\n{}", text_ids(ids), text_repairs(repairs))
 }
 
 pub fn text_entity(id: u64, kind: &str) -> String {

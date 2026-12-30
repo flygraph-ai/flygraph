@@ -897,7 +897,7 @@ fn format_pair(prev: u64, next: u64) -> String {
 }
 
 fn short_size(size: u64) -> String {
-    if size >= 1000 && size % 1000 == 0 {
+    if size >= 1000 && size.is_multiple_of(1000) {
         format!("{}k", size / 1000)
     } else {
         size.to_string()

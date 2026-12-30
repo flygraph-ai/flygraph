@@ -2428,7 +2428,7 @@ fn racing_writers_report_one_lock() {
         Err(_) => panic!("join"),
     };
     let count = recreated_count(&a) + recreated_count(&b);
-    if count > 1 {
+    if count != 1 {
         panic!("recreatedLock {count}");
     }
 }

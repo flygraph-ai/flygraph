@@ -2503,14 +2503,24 @@ fn run_cli_case(setup: impl Fn(&Path)) {
         let temp = TempDir::new();
         let store = temp.store();
         setup(&store);
-        let before = snapshot_cli(&store);
-        let state = cli_dir_state(&store);
-        let output = run_cli_command(&store, case);
-        assert_cli_output(case, &state, &output);
-        let opened = expected_open(&state, case.kind);
-        if opened.result.is_err() && snapshot_cli(&store) != before {
-            panic!("{:?} changed disk", case.args);
-        }
+        run_cli_store(&store, case);
+    }
+}
+
+fn run_cli_store(store: &Path, case: &CliCase) {
+    let before = snapshot_cli(store);
+    let state = cli_dir_state(store);
+    let output = run_cli_command(store, case);
+    assert_cli_output(case, &state, &output);
+    let opened = expected_open(&state, case.kind);
+    if opened.result.is_err() && snapshot_cli(store) != before {
+        panic!("{:?} changed disk", case.args);
+    }
+}
+
+fn run_cli_path_case(store: &Path) {
+    for case in cli_cases() {
+        run_cli_store(store, case);
     }
 }
 
@@ -2588,32 +2598,21 @@ fn lifecycle_cli_matrix_matches_oracle() {
         panic!("file");
     }
     let nested = file.join("store");
-    for command in ["init", "status", "vocab"] {
-        let output = match command {
-            "init" => run(&nested, &["init"]),
-            "status" => run(&nested, &["status"]),
-            _ => run(&nested, &["vocab", "add", "task"]),
-        };
-        if output.status.code() != Some(6) {
-            panic!("enotdir {command} {:?}", output.status.code());
-        }
+    run_cli_path_case(&nested);
+    for case in cli_cases() {
+        let deep = TempDir::new();
+        run_cli_store(&deep.path.join("a").join("b").join("store"), case);
     }
     #[cfg(unix)]
     {
-        let temp = TempDir::new();
-        let store = temp.store();
-        if fs::create_dir_all(&store).is_err() {
-            panic!("dir");
-        }
-        if std::os::unix::fs::symlink(store.join("missing"), store.join("log")).is_err() {
-            panic!("symlink");
-        }
-        if run(&store, &["status"]).status.code() != Some(6) {
-            panic!("dangling read");
-        }
-        if run(&store, &["init"]).status.code() != Some(6) {
-            panic!("dangling init");
-        }
+        run_cli_case(|dir| {
+            if fs::create_dir_all(dir).is_err() {
+                panic!("dir");
+            }
+            if std::os::unix::fs::symlink(dir.join("missing"), dir.join("log")).is_err() {
+                panic!("symlink");
+            }
+        });
     }
 }
 
@@ -2705,5 +2704,13 @@ fn text_format_shows_created_and_repairs() {
     let text = stdout_text(&output);
     if !text.contains("created true") || !text.contains("repairs") {
         panic!("text init {text}");
+    }
+    let write = run(&store, &["--format", "text", "vocab", "add", "task"]);
+    if write.status.code() != Some(0) {
+        panic!("text write {}", stderr_text(&write));
+    }
+    let write_text = stdout_text(&write);
+    if !write_text.contains("repairs") {
+        panic!("text write {write_text}");
     }
 }

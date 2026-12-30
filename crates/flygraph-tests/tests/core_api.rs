@@ -50,10 +50,21 @@ impl Drop for TempDir {
     }
 }
 
-fn open_graph(dir: &Path) -> Graph {
-    match Graph::open_with_clock(dir, FixedClock::new(10)) {
+fn create_graph(dir: &Path) -> Graph {
+    match Graph::create_with_clock(dir, FixedClock::new(10)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open graph"),
+        Err(_) => panic!("create graph"),
+    }
+}
+
+fn open_graph(dir: &Path) -> Graph {
+    if dir.join("log").is_file() {
+        match Graph::open_with_clock(dir, FixedClock::new(10)) {
+            Ok(graph) => graph,
+            Err(_) => panic!("open graph"),
+        }
+    } else {
+        create_graph(dir)
     }
 }
 
@@ -1487,19 +1498,26 @@ fn write_event_uses_effective_time() {
 #[test]
 fn header_only_file_opens_with_genesis() {
     let dir = TempDir::new();
-    {
-        let _store = match Store::open(dir.path()) {
-            Ok(store) => store,
-            Err(_) => panic!("store"),
-        };
+    if fs::create_dir_all(dir.path()).is_err() {
+        panic!("dir");
     }
-    let bytes = match fs::read(log_path(dir.path())) {
-        Ok(bytes) => bytes,
-        Err(_) => panic!("read"),
+    if fs::write(dir.path().join("lock"), []).is_err() {
+        panic!("lock");
+    }
+    if fs::write(log_path(dir.path()), encode_header(log_header())).is_err() {
+        panic!("header");
+    }
+    match Graph::open_with_clock(dir.path(), FixedClock::new(10)) {
+        Err(CoreError::HeaderOnly) => {}
+        Ok(_) => panic!("header only open"),
+        Err(_) => panic!("header only error"),
+    }
+    let graph = match Graph::create_with_clock(dir.path(), FixedClock::new(10)) {
+        Ok(graph) => graph,
+        Err(_) => panic!("create"),
     };
-    assert_eq!(bytes, encode_header(log_header()));
-    let graph = open_graph(dir.path());
     assert_eq!(graph.last_id(), 1);
+    assert!(graph.created());
 }
 
 fn assert_reject(setup: &[Op], op: Op, ts: i64, want: Reject) {

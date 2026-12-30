@@ -110,6 +110,8 @@ pub enum CoreError {
         code: &'static str,
     },
     LegacyStore,
+    HeaderOnly,
+    LockMissing,
 }
 
 impl CoreError {
@@ -118,9 +120,10 @@ impl CoreError {
             Self::InvalidInput { .. } | Self::BatchRef { .. } | Self::LegacyStore => {
                 Category::InvalidInput
             }
-            Self::NotFound { .. } | Self::KeyMissing { .. } | Self::KeyRetired { .. } => {
-                Category::NotFound
-            }
+            Self::NotFound { .. }
+            | Self::KeyMissing { .. }
+            | Self::KeyRetired { .. }
+            | Self::HeaderOnly => Category::NotFound,
             Self::Locked | Self::LastIdMismatch { .. } => Category::Conflict,
             Self::Rejected { reject, .. } | Self::BatchRejected { reject, .. } => {
                 reject_category(*reject)
@@ -136,6 +139,7 @@ impl CoreError {
             | Self::ReadOnly
             | Self::Poisoned
             | Self::Torn
+            | Self::LockMissing
             | Self::Frame(_)
             | Self::Io { .. } => Category::Storage,
         }
@@ -144,7 +148,10 @@ impl CoreError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidInput { code } => code,
-            Self::NotFound { .. } | Self::KeyMissing { .. } | Self::KeyRetired { .. } => "notFound",
+            Self::NotFound { .. }
+            | Self::KeyMissing { .. }
+            | Self::KeyRetired { .. }
+            | Self::HeaderOnly => "notFound",
             Self::LastIdMismatch { .. } => "expectLastId",
             Self::BatchRef { code, .. } => code,
             Self::Rejected { reject, .. } | Self::BatchRejected { reject, .. } => reject.as_str(),
@@ -156,12 +163,20 @@ impl CoreError {
             Self::ReadOnly => "readOnly",
             Self::Poisoned => "poisoned",
             Self::Torn => "torn",
+            Self::LockMissing => "lockMissing",
             Self::Sequence { .. } => "wrongSeq",
             Self::SeqExhausted => "idsExhausted",
             Self::Frame(error) => error.as_str(),
             Self::Io { .. } => "io",
             Self::ExportV1 { code, .. } => code,
             Self::LegacyStore => "legacyStore",
+        }
+    }
+
+    pub fn detail(&self) -> Option<&'static str> {
+        match self {
+            Self::HeaderOnly => Some("headerOnly"),
+            _ => None,
         }
     }
 
@@ -269,6 +284,8 @@ impl Display for CoreError {
             Self::Io { op } => write!(f, "io {op}"),
             Self::ExportV1 { seq, code } => write!(f, "{code} at {seq}"),
             Self::LegacyStore => f.write_str("legacyStore"),
+            Self::HeaderOnly => f.write_str("notFound headerOnly"),
+            Self::LockMissing => f.write_str("lockMissing"),
         }
     }
 }
@@ -296,7 +313,9 @@ impl std::error::Error for CoreError {
             | Self::SeqExhausted
             | Self::Io { .. }
             | Self::ExportV1 { .. }
-            | Self::LegacyStore => None,
+            | Self::LegacyStore
+            | Self::HeaderOnly
+            | Self::LockMissing => None,
         }
     }
 }
@@ -399,5 +418,11 @@ pub fn map_store(error: StoreError) -> CoreError {
         StoreError::SeqExhausted => CoreError::SeqExhausted,
         StoreError::Poisoned => CoreError::Poisoned,
         StoreError::Legacy => CoreError::LegacyStore,
+        StoreError::NotFound => CoreError::NotFound {
+            kind: "store",
+            id: 0,
+        },
+        StoreError::HeaderOnly => CoreError::HeaderOnly,
+        StoreError::LockMissing => CoreError::LockMissing,
     }
 }

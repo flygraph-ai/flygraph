@@ -54,11 +54,11 @@ Read the nodes of one subgraph with `node list --kind scope --value alpha`. `edg
 
 `event list`, `node ready`, and `--expect-last-id` operate on the whole store. Use a separate `--dir` store when two subgraphs need independent write contention or history isolation.
 
-If a path component is not a directory, a read command and `vocab add` return exit code 3.
+If a path component is not a directory, every command returns exit code 6.
 
-The code is `notFound`.
+The code is `io`.
 
-If a path component is not a directory, `init` returns exit code 6.
+If `log` is a directory or a dangling symlink, every command returns exit code 6.
 
 The code is `io`.
 
@@ -67,6 +67,16 @@ The code is `io`.
 Other commands do not create the store.
 
 If the store is absent, the exit code is 3.
+
+The code is `notFound`.
+
+If `log` holds a valid version 2 header and no complete frame, a command other than `init` returns exit code 3.
+
+The code is `notFound`.
+
+The error object writes `detail` as `headerOnly`.
+
+`init` writes genesis on that store and returns exit code 0.
 
 If the directory holds `flygraph.db`, every command returns exit code 2.
 
@@ -212,7 +222,19 @@ flygraph clock
 
 `init` creates the store when the log file is absent.
 
-`init` writes the genesis header only for a new log file.
+`init` writes the header and the genesis event in one atomic write.
+
+When `init` creates a store, JSON writes `created` as `true`.
+
+When `init` opens a complete store, JSON writes `created` as `false`.
+
+`init` and every write command write `repairs`.
+
+A repair is `recreatedLock`, `truncatedTorn` with `bytes`, or `completedGenesis`.
+
+The repair list is empty when the command makes no repair.
+
+The error object of `init` and of a write command also writes `repairs`.
 
 `status` and `store` are aliases. They write the same store metadata payload.
 
@@ -835,10 +857,16 @@ With `--now MS`, claim observers use `effectiveTime` of that clock.
 A write command writes:
 
 ```
-{"ok":true,"id":2}
+{"ok":true,"id":2,"repairs":[]}
 ```
 
-`init`, `status`, and `store` write:
+`init` writes:
+
+```
+{"ok":true,"dir":"...","lastId":1,"lastTime":10,"now":10,"effectiveTime":10,"formatVersion":2,"created":true,"repairs":[]}
+```
+
+`status` and `store` write:
 
 ```
 {"ok":true,"dir":"...","lastId":1,"lastTime":10,"now":10,"effectiveTime":10,"formatVersion":2}
@@ -976,7 +1004,7 @@ v2 reject codes include `emptyKind`, `emptyKey`, `keyWasRetired`, `keyExists`, `
 |---|---|---|
 | 0 | ok | The command succeeds. |
 | 2 | invalidInput | A flag is absent. A subcommand is unknown. `--as-of` is 0. An argument is not UTF-8. `--dir` is empty. A surplus positional argument. A legacy `flygraph.db` store. |
-| 3 | notFound | The store is absent. A `*Unknown` reject occurs. A live node is absent. `--strict` finds an unknown filter kind. |
+| 3 | notFound | The store is absent. The log holds a header and no complete frame. A `*Unknown` reject occurs. A live node is absent. `--strict` finds an unknown filter kind. |
 | 4 | conflict | `nodeHeld`. `claimExpired`. `keyExists`. `edgeExists`. `expectLastId`. The store is locked. |
 | 5 | invariant | Other rejects, including `emptyKind`, `emptyKey`, `keyWasRetired`, and `nodeKindNotPresent`. A replay halt. |
 | 6 | storage | Corrupt frames. Unsupported format version. I/O. A poisoned store. A torn tail on a read. A 0-byte or damaged header. The store directory is not accessible. The `lock` file is absent on a read. |
@@ -987,11 +1015,15 @@ Read commands need the `lock` file.
 
 If the log file exists and the `lock` file is absent, a read command returns exit code 6.
 
-The code is `io`.
+The code is `lockMissing`.
+
+The error object includes a hint that `init` repairs the store.
 
 The read command does not create the `lock` file.
 
-A write command, including `init`, creates the `lock` file when the file is absent.
+A write command recreates the `lock` file only when the log is complete.
+
+`init` recreates the `lock` file when the store is complete or when the log holds a header and no complete frame.
 
 Write commands use a non-blocking exclusive lock unless `--wait MS` is present.
 
@@ -1017,13 +1049,23 @@ If a read command finds a valid header and an incomplete last frame, the exit co
 
 The code is `torn`.
 
+The error object includes a hint that `init` repairs the store.
+
 The log stays unchanged.
 
-A write command, including `init`, opens the log for write.
+A write command opens the log for write.
 
-If that write open finds a valid header and an incomplete last frame, the program truncates the incomplete frame.
+If that write open finds a complete log and an incomplete last frame, the program truncates the incomplete frame.
+
+The write command reports `truncatedTorn`.
 
 Then the write command continues.
+
+If the log holds a header and a torn first frame, a read command and a write command return exit code 6.
+
+The code is `torn`.
+
+`init` truncates that tail, writes genesis, and reports the repairs.
 
 A complete frame with invalid bytes is not a torn tail.
 

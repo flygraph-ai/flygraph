@@ -41,6 +41,9 @@ pub struct Fail {
     pub valid_ops: Option<Vec<&'static str>>,
     pub expected_last_id: Option<u64>,
     pub last_id: Option<u64>,
+    pub detail: Option<String>,
+    pub created: Option<bool>,
+    pub repairs: Option<Vec<flygraph_core::Repair>>,
 }
 
 impl Fail {
@@ -101,14 +104,10 @@ impl Fail {
             valid_ops: None,
             expected_last_id: None,
             last_id: None,
+            detail: None,
+            created: None,
+            repairs: None,
         }
-    }
-
-    pub fn missing_store() -> Box<Self> {
-        Self::from_core(CoreError::NotFound {
-            kind: "store",
-            id: 0,
-        })
     }
 
     pub fn missing_key(key: &str) -> Box<Self> {
@@ -169,6 +168,9 @@ impl Fail {
             valid_ops: None,
             expected_last_id: None,
             last_id: None,
+            detail: error.detail().map(String::from),
+            created: None,
+            repairs: None,
         };
         fill_core_fields(&mut fail, &error);
         fail
@@ -198,6 +200,9 @@ impl Fail {
             valid_ops: None,
             expected_last_id: None,
             last_id: None,
+            detail: None,
+            created: None,
+            repairs: None,
         })
     }
 
@@ -247,7 +252,19 @@ impl Fail {
         }
         push_opt_u64(&mut fields, "expectedLastId", self.expected_last_id);
         push_opt_u64(&mut fields, "lastId", self.last_id);
+        push_opt_str(&mut fields, "detail", self.detail.as_deref());
+        if let Some(created) = self.created {
+            fields.push(("created", crate::json::bool_text(created)));
+        }
+        if let Some(repairs) = &self.repairs {
+            fields.push(("repairs", crate::emit::repairs_json(repairs)));
+        }
         object(&fields)
+    }
+
+    pub fn set_lifecycle(&mut self, created: Option<bool>, repairs: Vec<flygraph_core::Repair>) {
+        self.created = created;
+        self.repairs = Some(repairs);
     }
 }
 
@@ -262,6 +279,10 @@ fn fill_core_fields(fail: &mut Fail, error: &CoreError) {
         CoreError::NotFound { kind, id } => {
             fail.kind = Some(String::from(*kind));
             fail.id = Some(*id);
+        }
+        CoreError::HeaderOnly => {
+            fail.kind = Some(String::from("store"));
+            fail.id = Some(0);
         }
         CoreError::Corrupt { offset, damage } => {
             fail.offset = Some(*offset);

@@ -5,7 +5,7 @@ mod error;
 mod lock;
 mod v1;
 
-pub use engine::{Store, lock_path, log_path};
+pub use engine::{Repair, Store, lock_path, log_path, require_log_path};
 pub use error::StoreError;
 pub use flygraph_spec::{Damage, LogEvent};
 pub use v1::read_v1_events;

@@ -58,7 +58,7 @@ jobs:
               sys.stderr.write("tag %s does not match workspace version %s\n" % (tag, cargo_version))
               sys.exit(1)
           digest = hashlib.sha256(pathlib.Path("spec/CONTRACT.md").read_bytes()).hexdigest()
-          expected = "a9e44aed4b07b7304c7515c50ef834a6357ccd48581ce26e9592f09a4ba07d4c"
+          expected = "3c56614f5fc89c622fa2a86490fc86212fd7a7b1ece8eefcba80aded229c4d3c"
           if digest != expected:
               sys.stderr.write("spec/CONTRACT.md SHA-256 mismatch\n")
               sys.exit(1)

@@ -66,9 +66,16 @@ fn event(seq: u64, payload: &[u8]) -> LogEvent {
 
 #[cfg(unix)]
 fn open_store(dir: &Path) -> Store {
-    match Store::open(dir) {
-        Ok(store) => store,
-        Err(error) => panic!("open {error:?}"),
+    if dir.join("log").is_file() {
+        match Store::open(dir) {
+            Ok(store) => store,
+            Err(error) => panic!("open {error:?}"),
+        }
+    } else {
+        match Store::create(dir, &[genesis()]) {
+            Ok(store) => store,
+            Err(error) => panic!("create {error:?}"),
+        }
     }
 }
 
@@ -122,7 +129,6 @@ fn poison_child() {
         None => panic!("dir"),
     };
     let mut store = open_store(&dir);
-    append(&mut store, &[genesis()]);
     let big = event(2, &[0x11; 2000]);
     match store.append(std::slice::from_ref(&big)) {
         Err(StoreError::Io { .. }) => {}

@@ -10,19 +10,19 @@ use crate::clock::CliClock;
 use crate::emit::{self, ListMeta};
 use crate::fail::{CliResult, Fail, io_fail};
 use flygraph_core::{
-    ClaimId, CoreError, EdgeId, EdgeView, EntityType, EventId, Graph, KeyLookup, LogEvent, NodeId,
-    NodeRef, NodeView, State, WriteOp, claims_filtered, edges_filtered, entity_type,
-    export_v1_store, key_lookup, kinds_of, node_view, nodes_filtered, observation_time,
-    ready_filtered, unclaimed_filtered, unknown_kinds,
+    ClaimId, CoreError, EdgeId, EdgeView, EntityType, EventId, Graph, GraphFail, KeyLookup,
+    LogEvent, NodeId, NodeRef, NodeView, State, WriteOp, claims_filtered, edges_filtered,
+    entity_type, export_v1_store, key_lookup, kinds_of, node_view, nodes_filtered,
+    observation_time, ready_filtered, unclaimed_filtered, unknown_kinds,
 };
 use std::fs;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
-const LEGACY_DB: &str = "flygraph.db";
 const HINT_LEGACY: &str =
     "legacy flygraph.db store; v2 uses log; read docs/guide.md for the 0.2.0 migration recipe";
 const HINT_V1: &str = "format version 1 is not supported; use a v2 store; run flygraph export-v1 to write batch --replay ops";
+const HINT_INIT_REPAIR: &str = "run flygraph init to repair the store";
 
 pub fn main_exit() -> u8 {
     match utf8_args() {
@@ -80,7 +80,6 @@ fn execute(invocation: &Invocation) -> CliResult<()> {
     if let Command::ExportV1 { dir } = command {
         return run_export_v1(invocation, dir.as_deref());
     }
-    require_store(&invocation.dir)?;
     if is_write(command) {
         run_write(invocation, command, clock)
     } else {
@@ -233,59 +232,55 @@ fn check_window_flags(invocation: &Invocation, command: &Command) -> CliResult<(
     Ok(())
 }
 
-fn require_store(dir: &Path) -> CliResult<()> {
-    if dir.join(LEGACY_DB).is_file() {
-        return Err(legacy_fail());
-    }
-    match fs::metadata(dir.join("log")) {
-        Ok(meta) if meta.is_file() => Ok(()),
-        Ok(_) => Err(Fail::missing_store()),
-        Err(error) if missing_log(&error) => Err(Fail::missing_store()),
-        Err(_) => Err(Fail::from_core(CoreError::Io { op: "open log" })),
-    }
-}
-
-fn legacy_fail() -> Box<Fail> {
-    let mut fail = Fail::usage("legacyStore", LEGACY_DB);
-    fail.set_hint(HINT_LEGACY);
-    fail
-}
-
-fn missing_log(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
-}
-
 fn run_init(invocation: &Invocation, clock: CliClock) -> CliResult<()> {
-    if invocation.dir.join(LEGACY_DB).is_file() {
-        return Err(legacy_fail());
-    }
-    let graph = open_write(invocation, clock)?;
-    write_status(invocation, &graph)
+    let graph = open_create(invocation, clock)?;
+    write_init(invocation, &graph)
+}
+
+fn open_create(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
+    let opened = match invocation.wait_ms {
+        Some(wait_ms) => Graph::try_create_wait_report(&invocation.dir, wait_ms, clock),
+        None => Graph::try_create_report(&invocation.dir, clock),
+    };
+    opened.map_err(|fail| graph_fail(fail, true, true))
 }
 
 fn open_write(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
     let opened = match invocation.wait_ms {
-        Some(wait_ms) => Graph::try_open_wait_with_clock(&invocation.dir, wait_ms, clock),
-        None => Graph::try_open_with_clock(&invocation.dir, clock),
+        Some(wait_ms) => Graph::try_open_wait_report(&invocation.dir, wait_ms, clock),
+        None => Graph::try_open_report(&invocation.dir, clock),
     };
-    opened.map_err(|error| open_fail(&invocation.dir, error))
+    opened.map_err(|fail| graph_fail(fail, false, true))
 }
 
 fn open_read(invocation: &Invocation, clock: CliClock) -> CliResult<Graph> {
     let opened = match invocation.wait_ms {
-        Some(wait_ms) => Graph::open_shared_wait_with_clock(&invocation.dir, wait_ms, clock),
-        None => Graph::open_shared_with_clock(&invocation.dir, clock),
+        Some(wait_ms) => Graph::open_shared_wait_report(&invocation.dir, wait_ms, clock),
+        None => Graph::open_shared_report(&invocation.dir, clock),
     };
-    opened.map_err(|error| open_fail(&invocation.dir, error))
+    opened.map_err(|fail| graph_fail(fail, false, false))
 }
 
-fn open_fail(_dir: &Path, error: CoreError) -> Box<Fail> {
+fn graph_fail(report: GraphFail, init: bool, write: bool) -> Box<Fail> {
+    let mut fail = open_fail(report.error);
+    if init {
+        fail.set_lifecycle(Some(report.created), report.repairs);
+    } else if write {
+        fail.set_lifecycle(None, report.repairs);
+    }
+    fail
+}
+
+fn open_fail(error: CoreError) -> Box<Fail> {
     let mut fail = Fail::from_core(error);
     if fail.code == "badVersion" {
         fail.set_hint(HINT_V1);
     }
     if fail.code == "legacyStore" {
         fail.set_hint(HINT_LEGACY);
+    }
+    if fail.code == "lockMissing" || fail.code == "torn" {
+        fail.set_hint(HINT_INIT_REPAIR);
     }
     fail
 }
@@ -304,7 +299,11 @@ fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> Cli
         Some(id) => id.get(),
         None => return Err(Fail::usage("write", "id")),
     };
-    write_ok(invocation.format, &emit::ok_id(id), &emit::text_ok_id(id))
+    write_ok(
+        invocation.format,
+        &emit::ok_id(id, graph.repairs()),
+        &emit::text_ok_id(id),
+    )
 }
 
 fn run_batch(invocation: &Invocation, graph: &mut Graph) -> CliResult<()> {
@@ -313,26 +312,25 @@ fn run_batch(invocation: &Invocation, graph: &mut Graph) -> CliResult<()> {
         let ops = parse_batch_replay(&text)?;
         match graph.write_batch_timed(&ops, invocation.expect_last_id) {
             Ok(ids) => ids,
-            Err(error) => return Err(batch_write_fail(error)),
+            Err(error) => return Err(write_fail(graph, &Command::Batch, error)),
         }
     } else {
         let ops = parse_batch(&text)?;
         match graph.write_batch_ref_expect(&ops, invocation.expect_last_id) {
             Ok(ids) => ids,
-            Err(error) => return Err(batch_write_fail(error)),
+            Err(error) => return Err(write_fail(graph, &Command::Batch, error)),
         }
     };
     let raw: Vec<u64> = ids.iter().map(|id| id.get()).collect();
     write_ok(
         invocation.format,
-        &emit::batch_json(&raw),
+        &emit::batch_json(&raw, graph.repairs()),
         &emit::text_ids_line(&raw),
     )
 }
 
 fn run_export_v1(invocation: &Invocation, dir: Option<&Path>) -> CliResult<()> {
     let path = export_dir(invocation, dir)?;
-    require_store(&path)?;
     let exported = export_v1_store(&path).map_err(|error| export_fail(&path, error))?;
     write_ok(
         invocation.format,
@@ -375,25 +373,18 @@ fn single_write_error(error: CoreError) -> CoreError {
 
 fn write_fail(graph: &Graph, command: &Command, error: CoreError) -> Box<Fail> {
     let mut fail = Fail::from_core(error);
-    if let Some(id) = write_lookup_id(graph.state(), command, &fail) {
-        attach_actual(fail.as_mut(), graph.state(), id);
-    }
-    fail
-}
-
-fn batch_write_fail(error: CoreError) -> Box<Fail> {
-    let mut fail = Fail::from_core(error);
     if fail.kind_name.is_none()
-        && !reject_has_key(&fail)
+        && fail.key.is_none()
         && let Some(index) = fail.op_index
+        && matches!(command, Command::Batch)
     {
         fail.message = format!("batch {index} {}", fail.code);
     }
+    if let Some(id) = write_lookup_id(graph.state(), command, &fail) {
+        attach_actual(fail.as_mut(), graph.state(), id);
+    }
+    fail.set_lifecycle(None, graph.repairs().to_vec());
     fail
-}
-
-fn reject_has_key(fail: &Fail) -> bool {
-    fail.reject.is_some() && fail.key.is_some()
 }
 
 fn write_lookup_id(state: Option<&State>, command: &Command, fail: &Fail) -> Option<u64> {
@@ -766,10 +757,7 @@ fn view_state(graph: &Graph, as_of_id: Option<u64>) -> CliResult<State> {
         Some(id) => graph.as_of(EventId::new(id)).map_err(Fail::from_core),
         None => match graph.state() {
             Some(state) => Ok(state.clone()),
-            None => Err(Fail::from_core(CoreError::Replay {
-                expected_seq: 1,
-                reason: flygraph_core::Reason::MissingGenesis,
-            })),
+            None => Err(Fail::from_core(CoreError::HeaderOnly)),
         },
     }
 }
@@ -787,6 +775,28 @@ fn historical_as_of(invocation: &Invocation, state: &State) -> bool {
         Some(id) => id <= state.last_id(),
         None => false,
     }
+}
+
+fn write_init(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
+    let state = view_state(graph, invocation.as_of)?;
+    let dir = invocation.dir.to_string_lossy();
+    let json = emit::init_json(
+        dir.as_ref(),
+        state.last_id(),
+        state.last_time(),
+        graph.now_ms(),
+        view_ts(invocation, &state, graph),
+        graph.created(),
+        graph.repairs(),
+    );
+    let text = emit::text_status(
+        dir.as_ref(),
+        state.last_id(),
+        state.last_time(),
+        graph.now_ms(),
+        view_ts(invocation, &state, graph),
+    );
+    write_ok(invocation.format, &json, &text)
 }
 
 fn write_status(invocation: &Invocation, graph: &Graph) -> CliResult<()> {

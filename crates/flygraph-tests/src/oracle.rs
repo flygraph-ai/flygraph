@@ -1971,3 +1971,258 @@ pub fn genesis_event(t0: i64) -> LogEvent {
         payload: encode_record(&Record::Genesis),
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogEntry {
+    Absent,
+    BadPath,
+    Legacy,
+    Bytes(Vec<u8>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirState {
+    pub lock: bool,
+    pub log: LogEntry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lifecycle {
+    Absent,
+    LockOnly,
+    HeaderOnly { has_lock: bool, torn: bool },
+    Complete { has_lock: bool, torn: bool },
+    Halted { offset: usize, damage: Damage },
+    BadHeader(HeaderError),
+    BadPath,
+    Legacy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Repair {
+    TruncatedTorn { bytes: u64 },
+    RecreatedLock,
+    CompletedGenesis,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    NotFound,
+    HeaderOnly,
+    LockMissing,
+    Torn,
+    Halted { offset: usize, damage: Damage },
+    BadHeader(HeaderError),
+    BadPath,
+    Legacy,
+    InvalidTimestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleOut {
+    pub result: Result<Vec<Vec<LogEvent>>, OpenError>,
+    pub dir: DirState,
+    pub created: bool,
+    pub repairs: Vec<Repair>,
+}
+
+pub fn classify_dir(dir: &DirState) -> Lifecycle {
+    match &dir.log {
+        LogEntry::BadPath => Lifecycle::BadPath,
+        LogEntry::Legacy => Lifecycle::Legacy,
+        LogEntry::Absent => {
+            if dir.lock {
+                Lifecycle::LockOnly
+            } else {
+                Lifecycle::Absent
+            }
+        }
+        LogEntry::Bytes(bytes) => classify_bytes(dir.lock, bytes),
+    }
+}
+
+fn classify_bytes(has_lock: bool, bytes: &[u8]) -> Lifecycle {
+    match open_file(bytes) {
+        Err(error) => Lifecycle::BadHeader(error),
+        Ok(Opened::Halted { offset, damage, .. }) => Lifecycle::Halted { offset, damage },
+        Ok(Opened::Ready { batches, kept }) => {
+            let torn = kept != bytes;
+            if batches.is_empty() {
+                Lifecycle::HeaderOnly { has_lock, torn }
+            } else {
+                Lifecycle::Complete { has_lock, torn }
+            }
+        }
+    }
+}
+
+pub fn open_read(dir: &DirState) -> LifecycleOut {
+    match &dir.log {
+        LogEntry::BadPath => refuse(dir, OpenError::BadPath),
+        LogEntry::Legacy => refuse(dir, OpenError::Legacy),
+        LogEntry::Absent => refuse(dir, OpenError::NotFound),
+        LogEntry::Bytes(_) if !dir.lock => refuse(dir, OpenError::LockMissing),
+        LogEntry::Bytes(bytes) => read_locked(dir, bytes),
+    }
+}
+
+fn read_locked(dir: &DirState, bytes: &[u8]) -> LifecycleOut {
+    match open_file(bytes) {
+        Err(error) => refuse(dir, OpenError::BadHeader(error)),
+        Ok(Opened::Halted { offset, damage, .. }) => {
+            refuse(dir, OpenError::Halted { offset, damage })
+        }
+        Ok(Opened::Ready { batches, kept }) => {
+            if batches.is_empty() {
+                if kept == bytes {
+                    refuse(dir, OpenError::HeaderOnly)
+                } else {
+                    refuse(dir, OpenError::Torn)
+                }
+            } else if kept == bytes {
+                LifecycleOut {
+                    result: Ok(batches),
+                    dir: dir.clone(),
+                    created: false,
+                    repairs: Vec::new(),
+                }
+            } else {
+                refuse(dir, OpenError::Torn)
+            }
+        }
+    }
+}
+
+pub fn open_write(dir: &DirState) -> LifecycleOut {
+    match &dir.log {
+        LogEntry::BadPath => refuse(dir, OpenError::BadPath),
+        LogEntry::Legacy => refuse(dir, OpenError::Legacy),
+        LogEntry::Absent => refuse(dir, OpenError::NotFound),
+        LogEntry::Bytes(bytes) => write_bytes(dir, bytes),
+    }
+}
+
+fn write_bytes(dir: &DirState, bytes: &[u8]) -> LifecycleOut {
+    match open_file(bytes) {
+        Err(error) => refuse(dir, OpenError::BadHeader(error)),
+        Ok(Opened::Halted { offset, damage, .. }) => {
+            refuse(dir, OpenError::Halted { offset, damage })
+        }
+        Ok(Opened::Ready { batches, kept }) => {
+            if batches.is_empty() {
+                if kept == bytes {
+                    refuse(dir, OpenError::HeaderOnly)
+                } else {
+                    refuse(dir, OpenError::Torn)
+                }
+            } else {
+                recover_complete(dir, bytes, batches, kept)
+            }
+        }
+    }
+}
+
+fn recover_complete(
+    dir: &DirState,
+    bytes: &[u8],
+    batches: Vec<Vec<LogEvent>>,
+    kept: Vec<u8>,
+) -> LifecycleOut {
+    let mut repairs = Vec::new();
+    if !dir.lock {
+        repairs.push(Repair::RecreatedLock);
+    }
+    if kept != bytes {
+        repairs.push(Repair::TruncatedTorn {
+            bytes: (bytes.len() - kept.len()) as u64,
+        });
+    }
+    LifecycleOut {
+        result: Ok(batches),
+        dir: DirState {
+            lock: true,
+            log: LogEntry::Bytes(kept),
+        },
+        created: false,
+        repairs,
+    }
+}
+
+pub fn create(dir: &DirState, now: i64) -> LifecycleOut {
+    match &dir.log {
+        LogEntry::BadPath => refuse(dir, OpenError::BadPath),
+        LogEntry::Legacy => refuse(dir, OpenError::Legacy),
+        LogEntry::Absent => create_absent(dir, now),
+        LogEntry::Bytes(bytes) => create_bytes(dir, bytes, now),
+    }
+}
+
+fn create_absent(_dir: &DirState, now: i64) -> LifecycleOut {
+    let genesis = genesis_event(now);
+    let bytes = encode_file(std::slice::from_ref(&vec![genesis.clone()]));
+    LifecycleOut {
+        result: Ok(vec![vec![genesis]]),
+        dir: DirState {
+            lock: true,
+            log: LogEntry::Bytes(bytes),
+        },
+        created: true,
+        repairs: Vec::new(),
+    }
+}
+
+fn create_bytes(dir: &DirState, bytes: &[u8], now: i64) -> LifecycleOut {
+    match open_file(bytes) {
+        Ok(Opened::Ready { batches, kept }) if batches.is_empty() => {
+            complete_header_only(dir, bytes, kept, now)
+        }
+        _ => open_write(dir),
+    }
+}
+
+fn complete_header_only(dir: &DirState, bytes: &[u8], kept: Vec<u8>, now: i64) -> LifecycleOut {
+    let genesis = genesis_event(now);
+    let mut repairs = Vec::new();
+    if !dir.lock {
+        repairs.push(Repair::RecreatedLock);
+    }
+    if kept != bytes {
+        repairs.push(Repair::TruncatedTorn {
+            bytes: (bytes.len() - kept.len()) as u64,
+        });
+    }
+    repairs.push(Repair::CompletedGenesis);
+    let mut next = kept;
+    next.extend(encode_frame(std::slice::from_ref(&genesis)));
+    LifecycleOut {
+        result: Ok(vec![vec![genesis]]),
+        dir: DirState {
+            lock: true,
+            log: LogEntry::Bytes(next),
+        },
+        created: true,
+        repairs,
+    }
+}
+
+fn refuse(dir: &DirState, error: OpenError) -> LifecycleOut {
+    LifecycleOut {
+        result: Err(error),
+        dir: dir.clone(),
+        created: false,
+        repairs: Vec::new(),
+    }
+}
+
+pub fn open_error_exit(error: &OpenError) -> i32 {
+    match error {
+        OpenError::Legacy => 2,
+        OpenError::NotFound | OpenError::HeaderOnly => 3,
+        OpenError::LockMissing
+        | OpenError::Torn
+        | OpenError::Halted { .. }
+        | OpenError::BadHeader(_)
+        | OpenError::BadPath
+        | OpenError::InvalidTimestamp => 6,
+    }
+}

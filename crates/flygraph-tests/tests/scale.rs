@@ -86,9 +86,16 @@ fn assert_seeded(state: &State, nodes: usize) {
 }
 
 fn open_graph(dir: &Path) -> Graph {
-    match Graph::open_with_clock(dir, FixedClock::new(1000)) {
-        Ok(graph) => graph,
-        Err(_) => panic!("open"),
+    if dir.join("log").is_file() {
+        match Graph::open_with_clock(dir, FixedClock::new(1000)) {
+            Ok(graph) => graph,
+            Err(_) => panic!("open"),
+        }
+    } else {
+        match Graph::create_with_clock(dir, FixedClock::new(1000)) {
+            Ok(graph) => graph,
+            Err(_) => panic!("create"),
+        }
     }
 }
 

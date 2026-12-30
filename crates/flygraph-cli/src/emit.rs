@@ -6,8 +6,12 @@ use flygraph_core::{
     node_key, observed_claim_status,
 };
 
-pub fn ok_id(id: u64) -> String {
-    object(&[("ok", bool_text(true)), ("id", u64_text(id))])
+pub fn ok_id(id: u64, repairs: &[flygraph_core::Repair]) -> String {
+    object(&[
+        ("ok", bool_text(true)),
+        ("id", u64_text(id)),
+        ("repairs", repairs_json(repairs)),
+    ])
 }
 
 pub fn status_json(dir: &str, last_id: u64, last_time: i64, now: i64, effective: i64) -> String {
@@ -23,6 +27,47 @@ pub fn status_json(dir: &str, last_id: u64, last_time: i64, now: i64, effective:
             u64_text(u64::from(flygraph_core::FORMAT_VERSION)),
         ),
     ])
+}
+
+pub fn init_json(
+    dir: &str,
+    last_id: u64,
+    last_time: i64,
+    now: i64,
+    effective: i64,
+    created: bool,
+    repairs: &[flygraph_core::Repair],
+) -> String {
+    object(&[
+        ("ok", bool_text(true)),
+        ("dir", escape(dir)),
+        ("lastId", u64_text(last_id)),
+        ("lastTime", i64_text(last_time)),
+        ("now", i64_text(now)),
+        ("effectiveTime", i64_text(effective)),
+        (
+            "formatVersion",
+            u64_text(u64::from(flygraph_core::FORMAT_VERSION)),
+        ),
+        ("created", bool_text(created)),
+        ("repairs", repairs_json(repairs)),
+    ])
+}
+
+pub fn repairs_json(repairs: &[flygraph_core::Repair]) -> String {
+    let items: Vec<String> = repairs.iter().map(repair_json).collect();
+    array(&items)
+}
+
+fn repair_json(repair: &flygraph_core::Repair) -> String {
+    match repair {
+        flygraph_core::Repair::TruncatedTorn { bytes } => object(&[
+            ("kind", escape("truncatedTorn")),
+            ("bytes", u64_text(*bytes)),
+        ]),
+        flygraph_core::Repair::RecreatedLock => object(&[("kind", escape("recreatedLock"))]),
+        flygraph_core::Repair::CompletedGenesis => object(&[("kind", escape("completedGenesis"))]),
+    }
 }
 
 pub fn clock_json(now: i64, effective: i64, last_time: i64) -> String {
@@ -269,9 +314,13 @@ fn push_op_fields(fields: &mut Vec<(&'static str, String)>, op: &Op) {
     }
 }
 
-pub fn batch_json(ids: &[u64]) -> String {
+pub fn batch_json(ids: &[u64], repairs: &[flygraph_core::Repair]) -> String {
     let items: Vec<String> = ids.iter().map(|id| u64_text(*id)).collect();
-    object(&[("ok", bool_text(true)), ("ids", array(&items))])
+    object(&[
+        ("ok", bool_text(true)),
+        ("ids", array(&items)),
+        ("repairs", repairs_json(repairs)),
+    ])
 }
 
 pub fn export_v1_json(exported: &V1Export) -> String {

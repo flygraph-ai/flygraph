@@ -2,7 +2,7 @@
 
 The Lean files in `spec/lean/` are the specification. This file is an index. If they disagree, Lean is correct.
 
-Work order: Lean, oracle, tests, source. Timestamps are Unix milliseconds in `i64`. The clock is not in the model. `R5Store.lean` models durable bytes, pending bytes, poison, torn-tail recovery, and the reader-writer lock.
+Work order: Lean, oracle, tests, source. Timestamps are Unix milliseconds in `i64`. The clock is not in the model. `R5Store.lean` models durable bytes, pending bytes, poison, torn-tail recovery, the reader-writer lock, and store lifecycle.
 
 ## File header
 
@@ -163,11 +163,21 @@ The runner exits with an error for bad counts, bad numbers, numbers out of range
 
 ## Store
 
-`R5Store.lean`. Disk state is durable bytes, pending bytes, and a poison flag. `beginWrite` appends to pending. `syncAll` moves pending to durable. `failWrite` sets poison. After poison, `beginWrite` is refused and a torn tail stays recoverable to the durable prefix. `crash(k)` keeps durable plus the first `k` pending bytes and clears pending.
+`R5Store.lean`. Disk state is durable bytes, pending bytes, and a poison flag. The same module models store lifecycle. `beginWrite` appends to pending. `syncAll` moves pending to durable. `failWrite` sets poison. After poison, `beginWrite` is refused and a torn tail stays recoverable to the durable prefix. `crash(k)` keeps durable plus the first `k` pending bytes and clears pending.
 
 An exclusive writer truncates a torn tail. A shared reader refuses `Torn` and does not change the file. Mid-log damage stays in the file and sets the store halted. A halted store refuses `beginWrite` and does not change the file. The lock is `unlocked`, `shared n`, or `exclusive`. `beginWrite`, `syncAll`, and exclusive `recoverTorn` run only while the lock is `exclusive`. A shared reader may read only while the lock is `shared n`. A writer and a reader do not hold the lock at the same time. Two writers do not hold the lock at the same time.
 
 This module does not model POSIX calls, inodes, or page-cache reordering.
+
+## Store lifecycle
+
+`R5Store.lean`. A store directory holds `lock` and `log`. Uncommitted `log.tmp` is ignored by classification and open.
+
+States: `absent`, `lockOnly` (`lock` without `log`), `headerOnly` (valid v2 header, zero frames, clean or torn), `complete` (valid v2 header, one or more frames, clean or torn, with or without `lock`), `halted`, `badHeader`, `badPath`, `legacy`.
+
+Only `create` (`init`) creates directories, `lock`, `log`, the header, or genesis. `create` writes header and genesis atomically via `log.tmp`, `sync_all`, `rename`, and directory sync. On `headerOnly`, `create` truncates any torn tail, appends genesis, and reports `completedGenesis`. On `complete`, `create` behaves as `openWrite` with `created = false` and appends no events.
+
+`openWrite` and `openRead` refuse `absent`, `lockOnly`, and `headerOnly` without changing disk. `openRead` never changes disk and refuses a missing `lock` with `lockMissing`. `openWrite` recreates a missing `lock` and truncates a torn tail only on `complete`, reporting `recreatedLock` and `truncatedTorn`. Every disk change by `openWrite` produces a non-empty `repairs` list; every disk change by `create` sets `created = true` or produces a non-empty `repairs` list.
 
 ## Checks
 
@@ -181,7 +191,7 @@ Lean 4.37.1, no Lake, no Mathlib. Compile in this order: `Frame`, `R1Rules`, `R2
 | `lean/R2Facts.lean` | `ea95cc5d3c83bfc27c8ed5b654aba4d1b3677fbcf727f6056f82ce57175e9e2c` |
 | `lean/R3Codec.lean` | `e45d71f8f3270370f336d7fb5f4ce0bab60fe072f17c85828cecf21c462b7b71` |
 | `lean/R4Replay.lean` | `9901d6e61a65cdba3df99254bd730669c9a04853d12881e7c305beb2c1333c6a` |
-| `lean/R5Store.lean` | `4ae655a40c81e6f5626306d178fe16cae5306122c75a96f245e5032db4cc77a2` |
+| `lean/R5Store.lean` | `45ddc245bab144bd066c871541b38bbb278fd12ab20bba845e7cc7fc9f22c26b` |
 | `lean/R7Header.lean` | `ac3c9303cd216e86ed9c0eaef279d5974864b7aa45330da832c2d0d75d381a33` |
 | `lean/Observers.lean` | `de1d8ab1f997666bbb3859d3f46d74007d9e55fd6152b417b8df42b02bd2da6d` |
 | `lean/R8Trace.lean` | `4918fa3c82e6a56494a2e55ddcc3a1165bb418c978cf3c6a323253b97485c1cb` |

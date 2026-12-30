@@ -481,7 +481,11 @@ fn entity_json(id: u64, kind: &str) -> String {
 
 fn batch_json(ids: &[u64]) -> String {
     let items: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
-    object(&[("ok", String::from("true")), ("ids", array(&items))])
+    object(&[
+        ("ok", String::from("true")),
+        ("ids", array(&items)),
+        ("repairs", String::from("[]")),
+    ])
 }
 
 fn json_line(body: &str) -> String {
@@ -677,6 +681,7 @@ fn reject_json(code: &str, actual: &str) -> String {
         ("reason", escape("rejected")),
         ("reject", escape(code)),
         ("actualType", escape(actual)),
+        ("repairs", String::from("[]")),
     ]))
 }
 
@@ -2051,5 +2056,297 @@ fn done_kind_ready_excludes_finished_nodes() {
     }
     if ready.contains(&format!("\"node\":{dst}")) {
         panic!("dst {ready}");
+    }
+}
+
+fn cli_header() -> Vec<u8> {
+    flygraph_store_header()
+}
+
+fn flygraph_store_header() -> Vec<u8> {
+    oracle::encode_header().to_vec()
+}
+
+fn cli_complete() -> Vec<u8> {
+    let event = oracle::genesis_event(10);
+    oracle::encode_file(std::slice::from_ref(&vec![event]))
+}
+
+fn write_cli_store(dir: &Path, lock: bool, log: Option<&[u8]>) {
+    if fs::create_dir_all(dir).is_err() {
+        panic!("dir");
+    }
+    if lock && fs::write(dir.join("lock"), []).is_err() {
+        panic!("lock");
+    }
+    if let Some(bytes) = log
+        && fs::write(log_path(dir), bytes).is_err()
+    {
+        panic!("log");
+    }
+}
+
+fn cli_ancestor_is_file(dir: &Path) -> bool {
+    let mut current = dir.to_path_buf();
+    loop {
+        match current.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => {
+                if parent.exists() && !parent.is_dir() {
+                    return true;
+                }
+                if parent.exists() {
+                    return false;
+                }
+                current = parent.to_path_buf();
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn cli_dir_state(dir: &Path) -> oracle::DirState {
+    if dir.exists() && !dir.is_dir() {
+        return oracle::DirState {
+            lock: false,
+            log: oracle::LogEntry::BadPath,
+        };
+    }
+    if cli_ancestor_is_file(dir) {
+        return oracle::DirState {
+            lock: false,
+            log: oracle::LogEntry::BadPath,
+        };
+    }
+    if dir.join("flygraph.db").is_file() {
+        return oracle::DirState {
+            lock: dir.join("lock").is_file(),
+            log: oracle::LogEntry::Legacy,
+        };
+    }
+    let log_path = log_path(dir);
+    if log_path.exists() && !log_path.is_file() {
+        return oracle::DirState {
+            lock: dir.join("lock").is_file(),
+            log: oracle::LogEntry::BadPath,
+        };
+    }
+    let lock = dir.join("lock").is_file();
+    let log = match fs::read(&log_path) {
+        Ok(bytes) => oracle::LogEntry::Bytes(bytes),
+        Err(_) => oracle::LogEntry::Absent,
+    };
+    oracle::DirState { lock, log }
+}
+
+fn snapshot_cli(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    if !dir.exists() {
+        return out;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return out,
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let bytes = fs::read(entry.path()).unwrap_or_default();
+        out.push((name, bytes));
+    }
+    out.sort_by(|left, right| left.0.cmp(&right.0));
+    out
+}
+
+fn expected_exit(state: &oracle::DirState, command: &str) -> i32 {
+    match command {
+        "init" => match oracle::create(state, 10).result {
+            Ok(_) => 0,
+            Err(error) => oracle::open_error_exit(&error),
+        },
+        "write" | "batch" => match oracle::open_write(state).result {
+            Ok(_) => 0,
+            Err(error) => oracle::open_error_exit(&error),
+        },
+        "read" => match oracle::open_read(state).result {
+            Ok(_) => 0,
+            Err(error) => oracle::open_error_exit(&error),
+        },
+        "export" => export_exit(state),
+        _ => panic!("command"),
+    }
+}
+
+fn export_exit(state: &oracle::DirState) -> i32 {
+    match &state.log {
+        oracle::LogEntry::Legacy => 2,
+        oracle::LogEntry::BadPath => 6,
+        oracle::LogEntry::Absent => 3,
+        oracle::LogEntry::Bytes(bytes) => match oracle::open_file(bytes) {
+            Err(oracle::HeaderError::BadVersion) => {
+                if v1_header(bytes) {
+                    0
+                } else {
+                    6
+                }
+            }
+            Err(_) => 6,
+            Ok(_) => 6,
+        },
+    }
+}
+
+fn v1_header(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && bytes[8] == 1 && bytes[9] == 0 && bytes[10] == 0 && bytes[11] == 0
+}
+
+fn run_cli_command(store: &Path, command: &str) -> Output {
+    match command {
+        "init" => run(store, &["init"]),
+        "write" => run(store, &["vocab", "add", "task"]),
+        "batch" => run_stdin(
+            store,
+            &["batch"],
+            "[{\"op\":\"addKind\",\"kind\":\"task\"}]",
+        ),
+        "read" => run(store, &["status"]),
+        "export" => run(store, &["export-v1"]),
+        _ => panic!("command"),
+    }
+}
+
+fn assert_cli_output(command: &str, want: i32, output: &Output) {
+    if output.status.code() != Some(want) {
+        panic!(
+            "{command} exit {:?} want {want} stderr {}",
+            output.status.code(),
+            stderr_text(output)
+        );
+    }
+    if command == "init" && want == 0 {
+        let text = stdout_text(output);
+        if !text.contains("\"created\":") || !text.contains("\"repairs\":") {
+            panic!("init fields {text}");
+        }
+    }
+    if (command == "write" || command == "batch") && want == 0 {
+        let text = stdout_text(output);
+        if !text.contains("\"repairs\":") {
+            panic!("repairs {text}");
+        }
+    }
+    if want != 0 && (command == "write" || command == "batch" || command == "init") {
+        let text = stderr_text(output);
+        if !text.contains("\"repairs\":") {
+            panic!("error repairs {text}");
+        }
+    }
+}
+
+fn run_cli_case(setup: impl Fn(&Path)) {
+    for command in ["init", "write", "batch", "read", "export"] {
+        let temp = TempDir::new();
+        let store = temp.store();
+        setup(&store);
+        let before = snapshot_cli(&store);
+        let state = cli_dir_state(&store);
+        let output = run_cli_command(&store, command);
+        let want = expected_exit(&state, command);
+        assert_cli_output(command, want, &output);
+        if want != 0 && snapshot_cli(&store) != before {
+            panic!("{command} changed disk");
+        }
+    }
+}
+
+#[test]
+fn lifecycle_cli_matrix_matches_oracle() {
+    let complete = cli_complete();
+    let mut torn = complete.clone();
+    torn.extend_from_slice(&[1, 2, 3]);
+    let header = cli_header();
+    let mut header_torn = header.clone();
+    header_torn.extend_from_slice(&[1, 2, 3]);
+    run_cli_case(|_| {});
+    run_cli_case(|dir| {
+        if let Some(parent) = dir.parent()
+            && fs::create_dir_all(parent).is_err()
+        {
+            panic!("parent");
+        }
+    });
+    run_cli_case(|dir| write_cli_store(dir, true, None));
+    run_cli_case(|dir| {
+        write_cli_store(dir, true, None);
+        if fs::write(dir.join("log.tmp"), b"partial").is_err() {
+            panic!("tmp");
+        }
+    });
+    run_cli_case(|dir| write_cli_store(dir, true, Some(&header)));
+    run_cli_case(|dir| write_cli_store(dir, false, Some(&header)));
+    run_cli_case(|dir| write_cli_store(dir, true, Some(&header_torn)));
+    run_cli_case(|dir| write_cli_store(dir, false, Some(&header_torn)));
+    run_cli_case(|dir| write_cli_store(dir, true, Some(&complete)));
+    run_cli_case(|dir| write_cli_store(dir, true, Some(&torn)));
+    run_cli_case(|dir| write_cli_store(dir, false, Some(&complete)));
+    run_cli_case(|dir| write_cli_store(dir, false, Some(&torn)));
+    let mut halted = complete.clone();
+    halted.extend_from_slice(&[0u8; 8]);
+    run_cli_case(|dir| write_cli_store(dir, true, Some(&halted)));
+    run_cli_case(|dir| write_cli_store(dir, true, Some(&[])));
+    let mut v1 = oracle::encode_header_v(1, 1).to_vec();
+    v1.extend(oracle::encode_frame(std::slice::from_ref(
+        &oracle::genesis_event(10),
+    )));
+    run_cli_case(|dir| write_cli_store(dir, true, Some(&v1)));
+    run_cli_case(|dir| {
+        write_cli_store(dir, true, Some(&complete));
+        if fs::write(dir.join("flygraph.db"), b"sqlite").is_err() {
+            panic!("legacy");
+        }
+    });
+    run_cli_case(|dir| {
+        if fs::create_dir_all(dir).is_err() {
+            panic!("dir");
+        }
+        if fs::create_dir(dir.join("log")).is_err() {
+            panic!("log dir");
+        }
+    });
+    run_cli_case(|dir| {
+        if fs::write(dir, b"file").is_err() {
+            panic!("file");
+        }
+    });
+    let temp = TempDir::new();
+    let file = temp.path.join("not-a-dir");
+    if fs::write(&file, b"x").is_err() {
+        panic!("file");
+    }
+    let nested = file.join("store");
+    for command in ["init", "status", "vocab"] {
+        let output = match command {
+            "init" => run(&nested, &["init"]),
+            "status" => run(&nested, &["status"]),
+            _ => run(&nested, &["vocab", "add", "task"]),
+        };
+        if output.status.code() != Some(6) {
+            panic!("enotdir {command} {:?}", output.status.code());
+        }
+    }
+    #[cfg(unix)]
+    {
+        let temp = TempDir::new();
+        let store = temp.store();
+        if fs::create_dir_all(&store).is_err() {
+            panic!("dir");
+        }
+        if std::os::unix::fs::symlink(store.join("missing"), store.join("log")).is_err() {
+            panic!("symlink");
+        }
+        if run(&store, &["status"]).status.code() != Some(6) {
+            panic!("dangling read");
+        }
+        if run(&store, &["init"]).status.code() != Some(6) {
+            panic!("dangling init");
+        }
     }
 }

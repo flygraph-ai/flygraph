@@ -82,3 +82,12 @@ run_meta do
 #print axioms RevisedStore.committed_prefix_stable
 #print axioms RevisedStore.lock_serial_commit
 #print axioms RevisedStore.multi_writer_linearizable
+#print axioms RevisedStore.openRead_never_changes_disk
+#print axioms RevisedStore.open_never_creates_absent
+#print axioms RevisedStore.open_never_creates_headerOnly
+#print axioms RevisedStore.create_from_absent_or_lockOnly
+#print axioms RevisedStore.create_from_headerOnly
+#print axioms RevisedStore.create_on_complete_matches_openWrite
+#print axioms RevisedStore.complete_torn_recovery
+#print axioms RevisedStore.openWrite_repairs_empty_iff_unchanged
+#print axioms RevisedStore.create_silent_iff_unchanged

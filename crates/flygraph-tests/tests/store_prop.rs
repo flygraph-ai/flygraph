@@ -50,7 +50,7 @@ fn arb_payload() -> impl Strategy<Value = Vec<u8>> {
 }
 
 fn arb_batches() -> impl Strategy<Value = Vec<Vec<LogEvent>>> {
-    prop::collection::vec(prop::collection::vec(arb_payload(), 1..3), 0..5).prop_map(|payloads| {
+    prop::collection::vec(prop::collection::vec(arb_payload(), 1..3), 1..5).prop_map(|payloads| {
         let mut seq = 1u64;
         let mut frames = Vec::new();
         for batch in payloads {
@@ -70,11 +70,15 @@ fn arb_batches() -> impl Strategy<Value = Vec<Vec<LogEvent>>> {
 }
 
 fn write_batches(dir: &Path, frames: &[Vec<LogEvent>]) -> Store {
-    let mut store = match Store::open(dir) {
-        Ok(store) => store,
-        Err(_) => panic!("open"),
+    let first = match frames.first() {
+        Some(frame) => frame.as_slice(),
+        None => panic!("frames"),
     };
-    for frame in frames {
+    let mut store = match Store::create(dir, first) {
+        Ok(store) => store,
+        Err(_) => panic!("create"),
+    };
+    for frame in frames.iter().skip(1) {
         if store.append(frame).is_err() {
             panic!("append");
         }

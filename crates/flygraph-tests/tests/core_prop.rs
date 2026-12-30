@@ -1,6 +1,6 @@
 use flygraph_core::{
-    ClaimId, CoreError, EdgeId, EventId, FixedClock, Graph, NodeId, NodeRef, Op, Reject, State,
-    WriteOp, check, replay, step,
+    ClaimId, CoreError, EdgeId, EventId, FixedClock, Graph, NodeId, NodeRef, Op, Reject, Repair,
+    State, WriteOp, check, encode_frame, encode_header, genesis_event, log_header, replay, step,
 };
 use flygraph_store::{Store, log_path};
 use flygraph_tests::oracle::{
@@ -930,9 +930,9 @@ proptest! {
     #[test]
     fn random_ops_match_oracle(choices in prop::collection::vec(arb_choice(), 8..28), times in prop::collection::vec(0i64..16, 8..28), filter_seed in any::<u64>()) {
         let dir = TempDir::new();
-        let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+        let mut graph = match Graph::create_with_clock(dir.path(), FixedClock::new(5)) {
             Ok(graph) => graph,
-            Err(_) => panic!("open"),
+            Err(_) => panic!("create"),
         };
         let mut oracle_state = oracle::genesis(5);
         apply_seed(&mut graph, &mut oracle_state);
@@ -1019,9 +1019,9 @@ proptest! {
         expect_mode in 0u8..3,
     ) {
         let dir = TempDir::new();
-        let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+        let mut graph = match Graph::create_with_clock(dir.path(), FixedClock::new(5)) {
             Ok(graph) => graph,
-            Err(_) => panic!("open"),
+            Err(_) => panic!("create"),
         };
         let mut oracle_state = oracle::genesis(5);
         apply_seed(&mut graph, &mut oracle_state);
@@ -1291,9 +1291,9 @@ fn reject_partial_batch(graph: &mut Graph) {
 #[test]
 fn write_batch_is_atomic_and_exports_payload() {
     let dir = TempDir::new();
-    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+    let mut graph = match Graph::create_with_clock(dir.path(), FixedClock::new(5)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     };
     write_seed_batch(&mut graph);
     reject_partial_batch(&mut graph);
@@ -1343,9 +1343,13 @@ fn frame_event_counts(dir: &Path) -> Vec<usize> {
 #[test]
 fn lock_wait_retries_until_holder_releases() {
     let dir = TempDir::new();
-    let first = match Store::open(dir.path()) {
+    let genesis = match flygraph_core::genesis_event(5) {
+        Ok(event) => event,
+        Err(_) => panic!("genesis"),
+    };
+    let first = match Store::create(dir.path(), &[genesis]) {
         Ok(store) => store,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     };
     let path = dir.path().to_path_buf();
     let waiter = thread::spawn(move || Store::open_wait(&path, 500).is_ok());
@@ -1360,9 +1364,13 @@ fn lock_wait_retries_until_holder_releases() {
 #[test]
 fn open_wait_times_out_while_lock_is_held() {
     let dir = TempDir::new();
-    let first = match Store::open(dir.path()) {
+    let genesis = match flygraph_core::genesis_event(5) {
+        Ok(event) => event,
+        Err(_) => panic!("genesis"),
+    };
+    let first = match Store::create(dir.path(), &[genesis]) {
         Ok(store) => store,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     };
     match Store::open_wait(dir.path(), 20) {
         Err(flygraph_store::StoreError::Locked) => {}
@@ -1380,9 +1388,9 @@ fn open_wait_times_out_while_lock_is_held() {
 #[test]
 fn open_shared_wait_takes_shared_lock() {
     let dir = TempDir::new();
-    let writer = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+    let writer = match Graph::create_with_clock(dir.path(), FixedClock::new(5)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     };
     drop(writer);
     let first = match Graph::open_shared_wait_with_clock(dir.path(), 50, FixedClock::new(5)) {
@@ -1415,9 +1423,9 @@ fn open_shared_wait_takes_shared_lock() {
 #[test]
 fn v1_header_is_rejected() {
     let dir = TempDir::new();
-    let _ = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+    let _ = match Graph::create_with_clock(dir.path(), FixedClock::new(5)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     };
     let v1 = flygraph_core::encode_header_version(1, flygraph_core::log_header());
     if fs::write(log_path(dir.path()), v1).is_err() {
@@ -1661,9 +1669,9 @@ fn node_ref_batch_matches_oracle() {
 
 fn assert_node_ref_batch(use_key: bool, retire: bool) {
     let dir = TempDir::new();
-    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+    let mut graph = match Graph::create_with_clock(dir.path(), FixedClock::new(5)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     };
     write_ok_prop(
         &mut graph,
@@ -1773,9 +1781,9 @@ fn replay_oracle_ops(ops: &[OracleOp]) -> OracleStore {
 #[test]
 fn v2_graph_regressions_match_oracle() {
     let dir = TempDir::new();
-    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+    let mut graph = match Graph::create_with_clock(dir.path(), FixedClock::new(5)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     };
     seed_v2_graph(&mut graph);
     assert_sorted_kinds(&graph);
@@ -1839,9 +1847,9 @@ fn assert_live_expiry(graph: &Graph) {
 #[test]
 fn as_of_claim_observers_use_checkpoint_time() {
     let dir = TempDir::new();
-    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+    let mut graph = match Graph::create_with_clock(dir.path(), FixedClock::new(5)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     };
     let claim = seed_checkpoint_claim(&mut graph);
     assert_checkpoint_slice(&graph, claim);
@@ -1899,9 +1907,9 @@ fn assert_retired_claim_row(graph: &Graph, claim: EventId) {
 #[test]
 fn retiring_node_drops_active_claims_and_keeps_as_of() {
     let dir = TempDir::new();
-    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+    let mut graph = match Graph::create_with_clock(dir.path(), FixedClock::new(5)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     };
     let claim = seed_claimed_task(&mut graph);
     assert_eq!(graph.active_claims(5).len(), 1);
@@ -1944,9 +1952,9 @@ fn replay_oracle_from_graph(state: &State) -> OracleStore {
 #[test]
 fn done_kind_excludes_finished_ready_nodes() {
     let dir = TempDir::new();
-    let mut graph = match Graph::open_with_clock(dir.path(), FixedClock::new(5)) {
+    let mut graph = match Graph::create_with_clock(dir.path(), FixedClock::new(5)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     };
     write_ok(
         &mut graph,
@@ -2004,4 +2012,308 @@ fn done_kind_excludes_finished_ready_nodes() {
     let bare = graph.ready_filtered(5, &["depends"], &[], &[], &[], &[]);
     assert!(bare.iter().all(|node| node.node.get() != 5));
     assert!(bare.iter().any(|node| node.node.get() == 6));
+}
+
+fn genesis_log(now: i64) -> Vec<u8> {
+    let event = match genesis_event(now) {
+        Ok(event) => event,
+        Err(_) => panic!("genesis"),
+    };
+    let mut bytes = encode_header(log_header()).to_vec();
+    match encode_frame(std::slice::from_ref(&event)) {
+        Ok(frame) => bytes.extend(frame),
+        Err(_) => panic!("frame"),
+    }
+    bytes
+}
+
+fn header_bytes() -> Vec<u8> {
+    encode_header(log_header()).to_vec()
+}
+
+fn write_store(dir: &Path, lock: bool, log: Option<&[u8]>) {
+    if fs::create_dir_all(dir).is_err() {
+        panic!("dir");
+    }
+    if lock && fs::write(dir.join("lock"), []).is_err() {
+        panic!("lock");
+    }
+    if let Some(bytes) = log
+        && fs::write(log_path(dir), bytes).is_err()
+    {
+        panic!("log");
+    }
+}
+
+fn disk_bytes(dir: &Path) -> (bool, Option<Vec<u8>>, bool) {
+    let lock = dir.join("lock").is_file();
+    let log = fs::read(log_path(dir)).ok();
+    let tmp = dir.join("log.tmp").exists();
+    (lock, log, tmp)
+}
+
+fn ancestor_is_file(dir: &Path) -> bool {
+    let mut current = dir.to_path_buf();
+    loop {
+        match current.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => {
+                if parent.exists() && !parent.is_dir() {
+                    return true;
+                }
+                if parent.exists() {
+                    return false;
+                }
+                current = parent.to_path_buf();
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn dir_state(dir: &Path) -> oracle::DirState {
+    if dir.as_os_str().is_empty() {
+        return oracle::DirState {
+            lock: false,
+            log: oracle::LogEntry::BadPath,
+        };
+    }
+    if dir.exists() && !dir.is_dir() {
+        return oracle::DirState {
+            lock: false,
+            log: oracle::LogEntry::BadPath,
+        };
+    }
+    if ancestor_is_file(dir) {
+        return oracle::DirState {
+            lock: false,
+            log: oracle::LogEntry::BadPath,
+        };
+    }
+    if dir.join("flygraph.db").is_file() {
+        return oracle::DirState {
+            lock: dir.join("lock").is_file(),
+            log: oracle::LogEntry::Legacy,
+        };
+    }
+    let lock_path = dir.join("lock");
+    if lock_path.exists() && !lock_path.is_file() {
+        return oracle::DirState {
+            lock: false,
+            log: oracle::LogEntry::BadPath,
+        };
+    }
+    let log_path = log_path(dir);
+    if log_path.exists() && !log_path.is_file() {
+        return oracle::DirState {
+            lock: lock_path.is_file(),
+            log: oracle::LogEntry::BadPath,
+        };
+    }
+    let lock = lock_path.is_file();
+    let log = match fs::read(&log_path) {
+        Ok(bytes) => oracle::LogEntry::Bytes(bytes),
+        Err(_) => oracle::LogEntry::Absent,
+    };
+    oracle::DirState { lock, log }
+}
+
+fn map_repair(repair: &Repair) -> oracle::Repair {
+    match repair {
+        Repair::TruncatedTorn { bytes } => oracle::Repair::TruncatedTorn { bytes: *bytes },
+        Repair::RecreatedLock => oracle::Repair::RecreatedLock,
+        Repair::CompletedGenesis => oracle::Repair::CompletedGenesis,
+    }
+}
+
+fn map_error(error: &CoreError) -> oracle::OpenError {
+    match error {
+        CoreError::NotFound { kind: "store", .. } => oracle::OpenError::NotFound,
+        CoreError::HeaderOnly => oracle::OpenError::HeaderOnly,
+        CoreError::LockMissing => oracle::OpenError::LockMissing,
+        CoreError::Torn => oracle::OpenError::Torn,
+        CoreError::Corrupt { offset, damage } => oracle::OpenError::Halted {
+            offset: *offset as usize,
+            damage: map_damage(*damage),
+        },
+        CoreError::CorruptHeader => {
+            oracle::OpenError::BadHeader(oracle::HeaderError::CorruptHeader)
+        }
+        CoreError::BadVersion => oracle::OpenError::BadHeader(oracle::HeaderError::BadVersion),
+        CoreError::Io { .. } => oracle::OpenError::BadPath,
+        CoreError::LegacyStore => oracle::OpenError::Legacy,
+        _ => panic!("error {error}"),
+    }
+}
+
+fn map_damage(damage: flygraph_core::Damage) -> oracle::Damage {
+    match damage {
+        flygraph_core::Damage::BadLengthChecksum => oracle::Damage::BadLengthChecksum,
+        flygraph_core::Damage::BadLength => oracle::Damage::BadLength,
+        flygraph_core::Damage::BadChecksum => oracle::Damage::BadChecksum,
+        flygraph_core::Damage::BadBody => oracle::Damage::BadBody,
+    }
+}
+
+fn assert_create(dir: &Path, now: i64) {
+    let before = dir_state(dir);
+    let expected = oracle::create(&before, now);
+    match Graph::create_with_clock(dir, FixedClock::new(now)) {
+        Ok(graph) => {
+            match &expected.result {
+                Ok(_) => {}
+                Err(_) => panic!("create refused"),
+            }
+            assert_eq!(graph.created(), expected.created);
+            let repairs: Vec<_> = graph.repairs().iter().map(map_repair).collect();
+            assert_eq!(repairs, expected.repairs);
+        }
+        Err(error) => match &expected.result {
+            Err(want) => assert_eq!(map_error(&error), *want),
+            Ok(_) => panic!("create failed {error}"),
+        },
+    }
+    let after = dir_state(dir);
+    assert_eq!(after.lock, expected.dir.lock);
+    assert_eq!(after.log, expected.dir.log);
+}
+
+fn assert_open_write(dir: &Path) {
+    let before = dir_state(dir);
+    let expected = oracle::open_write(&before);
+    match Graph::open_with_clock(dir, FixedClock::new(5)) {
+        Ok(graph) => {
+            match &expected.result {
+                Ok(_) => {}
+                Err(_) => panic!("open refused"),
+            }
+            assert!(!graph.created());
+            let repairs: Vec<_> = graph.repairs().iter().map(map_repair).collect();
+            assert_eq!(repairs, expected.repairs);
+        }
+        Err(error) => match &expected.result {
+            Err(want) => assert_eq!(map_error(&error), *want),
+            Ok(_) => panic!("open failed {error}"),
+        },
+    }
+    let after = dir_state(dir);
+    assert_eq!(after.lock, expected.dir.lock);
+    assert_eq!(after.log, expected.dir.log);
+}
+
+fn assert_open_read(dir: &Path) {
+    let before_disk = disk_bytes(dir);
+    let before = dir_state(dir);
+    let expected = oracle::open_read(&before);
+    match Graph::open_shared_with_clock(dir, FixedClock::new(5)) {
+        Ok(graph) => {
+            match &expected.result {
+                Ok(_) => {}
+                Err(_) => panic!("read refused"),
+            }
+            assert!(!graph.created());
+            assert!(graph.repairs().is_empty());
+        }
+        Err(error) => match &expected.result {
+            Err(want) => assert_eq!(map_error(&error), *want),
+            Ok(_) => panic!("read failed {error}"),
+        },
+    }
+    assert_eq!(disk_bytes(dir), before_disk);
+    let after = dir_state(dir);
+    assert_eq!(after, before);
+}
+
+fn run_lifecycle_case(setup: impl Fn(&Path), now: i64) {
+    let create_dir = TempDir::new();
+    setup(create_dir.path());
+    assert_create(create_dir.path(), now);
+    let write_dir = TempDir::new();
+    setup(write_dir.path());
+    assert_open_write(write_dir.path());
+    let read_dir = TempDir::new();
+    setup(read_dir.path());
+    assert_open_read(read_dir.path());
+}
+
+#[test]
+fn lifecycle_matrix_matches_oracle() {
+    let now = 5;
+    let complete = genesis_log(now);
+    let mut torn = complete.clone();
+    torn.extend_from_slice(&[1, 2, 3]);
+    let header = header_bytes();
+    let mut header_torn = header.clone();
+    header_torn.extend_from_slice(&[1, 2, 3]);
+    run_lifecycle_case(|_| {}, now);
+    run_lifecycle_case(
+        |dir| {
+            if fs::create_dir_all(dir).is_err() {
+                panic!("dir");
+            }
+            if fs::write(dir.join("lock"), []).is_err() {
+                panic!("lock");
+            }
+        },
+        now,
+    );
+    run_lifecycle_case(
+        |dir| {
+            if fs::create_dir_all(dir).is_err() {
+                panic!("dir");
+            }
+            if fs::write(dir.join("lock"), []).is_err() {
+                panic!("lock");
+            }
+            if fs::write(dir.join("log.tmp"), b"partial").is_err() {
+                panic!("tmp");
+            }
+        },
+        now,
+    );
+    run_lifecycle_case(|dir| write_store(dir, true, Some(&header)), now);
+    run_lifecycle_case(|dir| write_store(dir, false, Some(&header)), now);
+    run_lifecycle_case(|dir| write_store(dir, true, Some(&header_torn)), now);
+    run_lifecycle_case(|dir| write_store(dir, false, Some(&header_torn)), now);
+    run_lifecycle_case(|dir| write_store(dir, true, Some(&complete)), now);
+    run_lifecycle_case(|dir| write_store(dir, true, Some(&torn)), now);
+    run_lifecycle_case(|dir| write_store(dir, false, Some(&complete)), now);
+    run_lifecycle_case(|dir| write_store(dir, false, Some(&torn)), now);
+    let mut halted = complete.clone();
+    halted.extend_from_slice(&[0u8; 8]);
+    run_lifecycle_case(|dir| write_store(dir, true, Some(&halted)), now);
+    run_lifecycle_case(|dir| write_store(dir, true, Some(&[])), now);
+    let v1 = flygraph_core::encode_header_version(1, log_header());
+    run_lifecycle_case(|dir| write_store(dir, true, Some(&v1)), now);
+    run_lifecycle_case(
+        |dir| {
+            write_store(dir, true, Some(&complete));
+            if fs::write(dir.join("flygraph.db"), b"sqlite").is_err() {
+                panic!("legacy");
+            }
+        },
+        now,
+    );
+    run_lifecycle_case(
+        |dir| {
+            if fs::create_dir_all(dir).is_err() {
+                panic!("dir");
+            }
+            if fs::create_dir(dir.join("log")).is_err() {
+                panic!("log dir");
+            }
+        },
+        now,
+    );
+    let parent = TempDir::new();
+    if fs::create_dir_all(parent.path()).is_err() {
+        panic!("parent");
+    }
+    let file = parent.path().join("file");
+    if fs::write(&file, b"x").is_err() {
+        panic!("file");
+    }
+    let nested = file.join("store");
+    assert_create(&nested, now);
+    assert_open_write(&nested);
+    assert_open_read(&nested);
 }

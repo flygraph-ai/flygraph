@@ -16,6 +16,9 @@ pub enum StoreError {
     SeqExhausted,
     Poisoned,
     Legacy,
+    NotFound,
+    HeaderOnly,
+    LockMissing,
 }
 
 impl StoreError {
@@ -41,6 +44,9 @@ impl Display for StoreError {
             Self::SeqExhausted => f.write_str("sequence exhausted"),
             Self::Poisoned => f.write_str("poisoned"),
             Self::Legacy => f.write_str("legacyStore"),
+            Self::NotFound => f.write_str("notFound"),
+            Self::HeaderOnly => f.write_str("headerOnly"),
+            Self::LockMissing => f.write_str("lockMissing"),
         }
     }
 }
@@ -59,7 +65,10 @@ impl std::error::Error for StoreError {
             | Self::Sequence { .. }
             | Self::SeqExhausted
             | Self::Poisoned
-            | Self::Legacy => None,
+            | Self::Legacy
+            | Self::NotFound
+            | Self::HeaderOnly
+            | Self::LockMissing => None,
         }
     }
 }

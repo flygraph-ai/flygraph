@@ -1,6 +1,6 @@
 # flygraph guide
 
-This guide describes the `flygraph` command for version 2.
+This guide describes the `flygraph` command for version 3.
 
 Install the `flygraph` agent skill from `https://github.com/flygraph-ai/skills`.
 
@@ -1151,7 +1151,7 @@ The hint names `export-v1`.
 
 A 0.x store uses `flygraph.db`.
 
-Version 2 does not read `flygraph.db`.
+Version 3 does not read `flygraph.db`.
 
 `--version` writes JSON.
 
@@ -1177,7 +1177,7 @@ Lease expiry uses that timestamp.
 
 ## Migration from version 0.2.0
 
-Version 2 does not convert a 0.2.0 `flygraph.db` store.
+Version 3 does not convert a 0.2.0 `flygraph.db` store.
 
 Keep the 0.2.0 program.
 

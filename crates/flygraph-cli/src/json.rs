@@ -1,3 +1,5 @@
+use std::io::{self, Write};
+
 pub fn escape(text: &str) -> String {
     let mut out = String::from("\"");
     for ch in text.chars() {
@@ -5,6 +7,14 @@ pub fn escape(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+pub fn write_escape(out: &mut impl Write, text: &str) -> io::Result<()> {
+    out.write_all(b"\"")?;
+    for ch in text.chars() {
+        write_escaped(out, ch)?;
+    }
+    out.write_all(b"\"")
 }
 
 fn push_escaped(out: &mut String, ch: char) {
@@ -21,6 +31,23 @@ fn push_escaped(out: &mut String, ch: char) {
     }
 }
 
+fn write_escaped(out: &mut impl Write, ch: char) -> io::Result<()> {
+    match ch {
+        '"' => out.write_all(b"\\\""),
+        '\\' => out.write_all(b"\\\\"),
+        '\u{08}' => out.write_all(b"\\b"),
+        '\u{0C}' => out.write_all(b"\\f"),
+        '\n' => out.write_all(b"\\n"),
+        '\r' => out.write_all(b"\\r"),
+        '\t' => out.write_all(b"\\t"),
+        c if c.is_control() => write_hex(out, c),
+        c => {
+            let mut buf = [0; 4];
+            out.write_all(c.encode_utf8(&mut buf).as_bytes())
+        }
+    }
+}
+
 fn push_hex(out: &mut String, ch: char) {
     out.push_str("\\u");
     let code = ch as u32;
@@ -28,6 +55,23 @@ fn push_hex(out: &mut String, ch: char) {
     push_nibble(out, (code >> 8) & 0xF);
     push_nibble(out, (code >> 4) & 0xF);
     push_nibble(out, code & 0xF);
+}
+
+fn write_hex(out: &mut impl Write, ch: char) -> io::Result<()> {
+    out.write_all(b"\\u")?;
+    let code = ch as u32;
+    write_nibble(out, (code >> 12) & 0xF)?;
+    write_nibble(out, (code >> 8) & 0xF)?;
+    write_nibble(out, (code >> 4) & 0xF)?;
+    write_nibble(out, code & 0xF)
+}
+
+fn write_nibble(out: &mut impl Write, value: u32) -> io::Result<()> {
+    let digit = match value {
+        0..=9 => b'0' + value as u8,
+        _ => b'a' + (value as u8 - 10),
+    };
+    out.write_all(&[digit])
 }
 
 fn push_nibble(out: &mut String, value: u32) {
@@ -94,4 +138,15 @@ pub fn opt_string(value: &Option<String>) -> String {
 pub fn string_list(items: &[String]) -> String {
     let encoded: Vec<String> = items.iter().map(|item| escape(item)).collect();
     array(&encoded)
+}
+
+pub fn write_string_list(out: &mut impl Write, items: &[String]) -> io::Result<()> {
+    out.write_all(b"[")?;
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.write_all(b",")?;
+        }
+        write_escape(out, item)?;
+    }
+    out.write_all(b"]")
 }

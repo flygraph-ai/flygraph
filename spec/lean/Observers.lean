@@ -2482,4 +2482,779 @@ theorem activeClaims_sorted (s : Store) (h : Reachable s) (ts : Timestamp) :
     exact hlt
   exact Nat.lt_of_le_of_ne this (fun eq => hne (UInt64.toNat_inj.mp eq).symm)
 
+
+class KindLabel (L : Type) where
+  isEmpty : L → Bool
+  byteLen : L → Nat
+
+instance : KindLabel KindName where
+  isEmpty := String.isEmpty
+  byteLen := String.utf8ByteSize
+
+structure LabelMap (L M : Type) [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M] where
+  toFun : L → M
+  injective : ∀ a b, toFun a = toFun b → a = b
+  preservesEmpty : ∀ a, KindLabel.isEmpty (toFun a) = KindLabel.isEmpty a
+  preservesByteLen : ∀ a, KindLabel.byteLen (toFun a) = KindLabel.byteLen a
+
+def Op.mapLabels {L M : Type} (f : L → M) : Op L → Op M
+  | .addKind k => .addKind (f k)
+  | .retireKind k => .retireKind (f k)
+  | .createNode key k v => .createNode key (f k) v
+  | .setNodeKind n k v => .setNodeKind n (f k) v
+  | .unsetNodeKind n k => .unsetNodeKind n (f k)
+  | .retireNode n => .retireNode n
+  | .createEdge a b k => .createEdge a b (f k)
+  | .labelEdge e k => .labelEdge e (f k)
+  | .retireEdge e => .retireEdge e
+  | .acquireClaim n h x => .acquireClaim n h x
+  | .retireClaim c => .retireClaim c
+  | .transferClaim o h x => .transferClaim o h x
+
+def KindRow.mapLabels {L M : Type} (f : L → M) (r : KindRow L) : KindRow M :=
+  { r with kind := f r.kind }
+
+def NodeKindRow.mapLabels {L M : Type} (f : L → M) (r : NodeKindRow L) : NodeKindRow M :=
+  { r with kind := f r.kind }
+
+def EdgeEntry.mapLabels {L M : Type} (f : L → M) : EdgeEntry L → EdgeEntry M
+  | .linked k => .linked (f k)
+  | .retired => .retired
+
+def EdgeRow.mapLabels {L M : Type} (f : L → M) (r : EdgeRow L) : EdgeRow M :=
+  { r with entry := r.entry.mapLabels f }
+
+def State.mapLabels {L M : Type} (f : L → M) (s : State L) : State M :=
+  { events := s.events
+    kinds := s.kinds.map (KindRow.mapLabels f)
+    nodes := s.nodes
+    nodeKinds := s.nodeKinds.map (NodeKindRow.mapLabels f)
+    edges := s.edges.map (EdgeRow.mapLabels f)
+    claims := s.claims }
+
+def validKindG {L : Type} [KindLabel L] (k : L) : Bool := !KindLabel.isEmpty k
+
+def labelTextSize {L : Type} [KindLabel L] (k : L) : Nat := 4 + KindLabel.byteLen k
+
+def opSizeG {L : Type} [KindLabel L] : Op L → Nat
+  | .addKind k => 1 + labelTextSize k
+  | .retireKind k => 1 + labelTextSize k
+  | .createNode key k v => 1 + valueSize key + labelTextSize k + valueSize v
+  | .setNodeKind _ k v => 1 + 8 + labelTextSize k + valueSize v
+  | .unsetNodeKind _ k => 1 + 8 + labelTextSize k
+  | .retireNode _ => 1 + 8
+  | .createEdge _ _ k => 1 + 8 + 8 + labelTextSize k
+  | .labelEdge _ k => 1 + 8 + labelTextSize k
+  | .retireEdge _ => 1 + 8
+  | .acquireClaim _ h _ => 1 + 8 + textSize h + 8
+  | .retireClaim _ => 1 + 8
+  | .transferClaim _ h _ => 1 + 8 + textSize h + 8
+
+def limitRulesG {L : Type} [KindLabel L] (s : State L) (ts : Timestamp) (op : Op L) : Rules :=
+  [(.tooLarge, decide (maxPayload < opSizeG op)),
+   (.idsExhausted, decide (maxEventId ≤ s.lastId.toNat)),
+   (.clockRewind, decide (ts < s.lastTime))]
+
+def kindRulesG {L : Type} [DecidableEq L] [KindLabel L] (kinds : List (KindRow L)) : Op L → Rules
+  | .addKind k =>
+    [(.emptyKind, !validKindG k), (.kindWasRetired, kindRetired kinds k), (.kindExists, kindKnown kinds k)]
+  | .retireKind k =>
+    [(.emptyKind, !validKindG k), (.kindUnknown, !kindKnown kinds k), (.kindAlreadyRetired, kindRetired kinds k)]
+  | .createNode _ k _ => [(.kindInactive, !kindActive kinds k)]
+  | .setNodeKind _ k _ => [(.kindInactive, !kindActive kinds k)]
+  | .createEdge _ _ k => [(.kindInactive, !kindActive kinds k)]
+  | .labelEdge _ k => [(.kindInactive, !kindActive kinds k)]
+  | _ => []
+
+def keyRulesG {L : Type} (nodes : List NodeRow) : Op L → Rules
+  | .createNode key _ _ =>
+    [(.emptyKey, emptyKey key),
+     (.keyWasRetired, match key with | some k => keyRetired nodes k | none => false),
+     (.keyExists, match key with | some k => keyKnown nodes k | none => false)]
+  | _ => []
+
+def graphRulesG {L : Type} [DecidableEq L] (s : State L) (ts : Timestamp) : Op L → Rules
+  | .addKind _ => []
+  | .retireKind _ => []
+  | .createNode _ _ _ => []
+  | .setNodeKind n _ _ => [(.nodeUnknown, !s.nodeKnown n), (.nodeRetired, s.nodeRetired n)]
+  | .unsetNodeKind n k =>
+    [(.nodeUnknown, !s.nodeKnown n), (.nodeRetired, s.nodeRetired n),
+     (.nodeKindNotPresent, !s.nodeHasKind n k)]
+  | .retireNode n => [(.nodeUnknown, !s.nodeKnown n), (.nodeRetired, s.nodeRetired n)]
+  | .createEdge a b k =>
+    [(.endpointUnknown, !s.nodeKnown a || !s.nodeKnown b),
+     (.endpointRetired, s.nodeRetired a || s.nodeRetired b),
+     (.edgeExists, s.edgeTripleActive a b k)]
+  | .labelEdge e k =>
+    [(.edgeUnknown, !s.edgeKnown e),
+     (.edgeRetired, s.edgeRetired e),
+     (.endpointRetired, s.storedEndpointRetired e),
+     (.edgeExists, match s.edgeEndpoints e with
+       | none => false
+       | some (a, b) => s.edgeTripleActive a b k)]
+  | .retireEdge e => [(.edgeUnknown, !s.edgeKnown e), (.edgeRetired, s.edgeRetired e)]
+  | .acquireClaim n _ x =>
+    [(.claimNodeUnknown, !s.nodeKnown n),
+     (.claimNodeRetired, s.nodeRetired n),
+     (.expiryNotFuture, decide (x ≤ ts)),
+     (.nodeHeld, s.nodeHeld n ts)]
+  | .retireClaim c =>
+    match s.leaseOf c with
+    | none => [(.claimUnknown, true)]
+    | some _ => [(.claimAlreadyRetired, s.claimRetired c)]
+  | .transferClaim o _ x =>
+    match s.leaseOf o with
+    | none => [(.claimUnknown, true)]
+    | some old =>
+      [(.claimAlreadyRetired, s.claimRetired o),
+       (.transferNodeRetired, s.nodeRetired old.node),
+       (.claimExpired, decide (old.expiresAt ≤ ts)),
+       (.expiryNotFuture, decide (x ≤ ts))]
+
+def rulesG {L : Type} [DecidableEq L] [KindLabel L] (s : State L) (ts : Timestamp) (op : Op L) : Rules :=
+  limitRulesG s ts op ++ keyRulesG s.nodes op ++ kindRulesG s.kinds op ++ graphRulesG s ts op
+
+def checkG {L : Type} [DecidableEq L] [KindLabel L] (s : State L) (ts : Timestamp) (op : Op L) : Option Reject :=
+  firstBroken (rulesG s ts op)
+
+def applyNodesG {L : Type} (id : EventId) (s : State L) : Op L → List NodeRow
+  | .createNode key _ _ => ⟨id, id, .create key⟩ :: s.nodes
+  | .retireNode n => ⟨id, n, .retire⟩ :: s.nodes
+  | _ => s.nodes
+
+def applyNodeKindsG {L : Type} (id : EventId) (s : State L) : Op L → List (NodeKindRow L)
+  | .createNode _ k v => ⟨id, id, k, .set v⟩ :: s.nodeKinds
+  | .setNodeKind n k v => ⟨id, n, k, .set v⟩ :: s.nodeKinds
+  | .unsetNodeKind n k => ⟨id, n, k, .unset⟩ :: s.nodeKinds
+  | _ => s.nodeKinds
+
+def applyEdgesG {L : Type} (id : EventId) (s : State L) : Op L → List (EdgeRow L)
+  | .createEdge a b k => ⟨id, id, a, b, .linked k⟩ :: s.edges
+  | .labelEdge e k =>
+    match s.edgeEndpoints e with
+    | none => s.edges
+    | some (a, b) => ⟨id, e, a, b, .linked k⟩ :: s.edges
+  | .retireEdge e =>
+    match s.edgeEndpoints e with
+    | none => s.edges
+    | some (a, b) => ⟨id, e, a, b, .retired⟩ :: s.edges
+  | _ => s.edges
+
+def applyClaimsG {L : Type} (id : EventId) (s : State L) : Op L → List ClaimRow
+  | .acquireClaim n h x => ⟨id, id, n, h, .leased, x⟩ :: s.claims
+  | .retireClaim c =>
+    match s.leaseOf c with
+    | none => s.claims
+    | some old => retiredRow id old :: s.claims
+  | .transferClaim o h x =>
+    match s.leaseOf o with
+    | none => s.claims
+    | some old => ⟨id, id, old.node, h, .leased, x⟩ :: retiredRow id old :: s.claims
+  | _ => s.claims
+
+def applyG {L : Type} (s : State L) (ts : Timestamp) (op : Op L) : State L :=
+  let id := s.lastId + 1
+  { events := ⟨id, ts⟩ :: s.events
+    kinds := applyKinds id s.kinds op
+    nodes := applyNodesG id s op
+    nodeKinds := applyNodeKindsG id s op
+    edges := applyEdgesG id s op
+    claims := applyClaimsG id s op }
+
+def stepG {L : Type} [DecidableEq L] [KindLabel L] (s : State L) (ts : Timestamp) (op : Op L) :
+    Except Reject (State L) :=
+  match checkG s ts op with
+  | some r => .error r
+  | none => .ok (applyG s ts op)
+
+def replayOpsG {L : Type} [DecidableEq L] [KindLabel L] (s : State L) :
+    List (Timestamp × Op L) → Except Reject (State L)
+  | [] => .ok s
+  | (ts, op) :: rest =>
+    match stepG s ts op with
+    | .error r => .error r
+    | .ok s' => replayOpsG s' rest
+
+inductive ReachableG {L : Type} [DecidableEq L] [KindLabel L] : State L → Prop where
+  | genesis (t0 : Timestamp) : ReachableG (genesis t0)
+  | step (s s' : State L) (ts : Timestamp) (op : Op L)
+      (before : ReachableG s) (accepted : stepG s ts op = .ok s') : ReachableG s'
+
+structure InvG {L : Type} [KindLabel L] (s : State L) : Prop where
+  started : s.events ≠ []
+  dense : EventsDense s.events
+  ordered : TimesOrdered s.events
+  bounded : s.lastId.toNat ≤ maxEventId
+  kindIds : ∀ r ∈ s.kinds, 1 < r.eventId.toNat ∧ r.eventId.toNat ≤ s.lastId.toNat
+  nodeIds : ∀ r ∈ s.nodes, 1 < r.eventId.toNat ∧ r.eventId.toNat ≤ s.lastId.toNat
+  nodeKindIds : ∀ r ∈ s.nodeKinds, 1 < r.eventId.toNat ∧ r.eventId.toNat ≤ s.lastId.toNat
+  edgeIds : ∀ r ∈ s.edges, 1 < r.eventId.toNat ∧ r.eventId.toNat ≤ s.lastId.toNat
+  claimIds : ∀ r ∈ s.claims, 1 < r.eventId.toNat ∧ r.eventId.toNat ≤ s.lastId.toNat
+  noEmptyKind : ∀ r ∈ s.kinds, validKindG r.kind = true
+  noEmptyKey : ∀ r ∈ s.nodes, ∀ key, r.action = .create (some key) → key ≠ ""
+  uniqueKey : s.nodes.Pairwise fun newer older =>
+    ∀ k, newer.action = .create (some k) → older.action ≠ .create (some k)
+  kindLife : s.kinds.Pairwise fun newer older =>
+    newer.kind = older.kind → newer.action = .retire ∧ older.action = .add
+  kindBorn : ∀ r ∈ s.kinds, KindIs s.kinds r.kind .add
+  nodeKindsListed : ∀ r ∈ s.nodeKinds, KindListed s.kinds r.kind
+  edgeKinds : ∀ r ∈ s.edges, ∀ k, r.entry = .linked k → KindListed s.kinds k
+  nodeLife : s.nodes.Pairwise fun newer older =>
+    newer.node = older.node → older.action ≠ .retire
+  nodeBorn : ∀ r ∈ s.nodes, ∃ b ∈ s.nodes,
+    b.node = r.node ∧ b.action ≠ .retire ∧ b.eventId = b.node
+  nodeKindNodes : ∀ r ∈ s.nodeKinds, NodeListed s r.node
+  nodeRowsSorted : RowsSortedBy NodeRow.eventId s.nodes
+  nodeKindRowsSorted : RowsSortedBy (fun r : NodeKindRow L => r.eventId) s.nodeKinds
+  edgeLife : s.edges.Pairwise fun newer older =>
+    newer.edge = older.edge →
+      older.entry ≠ .retired ∧ newer.src = older.src ∧ newer.dst = older.dst
+  edgeBorn : ∀ r ∈ s.edges, ∃ b ∈ s.edges,
+    b.edge = r.edge ∧ b.entry ≠ .retired ∧ b.eventId = b.edge
+  edgeEnds : ∀ r ∈ s.edges, NodeListed s r.src ∧ NodeListed s r.dst
+  uniqueActiveEdge : ∀ r1 ∈ s.edges, ∀ r2 ∈ s.edges,
+    r1.eventId = r1.edge → r2.eventId = r2.edge →
+      s.edgeRetired r1.edge = false → s.edgeRetired r2.edge = false →
+        r1.src = r2.src → r1.dst = r2.dst →
+          s.currentEdgeKind r1.edge = s.currentEdgeKind r2.edge →
+            s.currentEdgeKind r1.edge ≠ none → r1.edge = r2.edge
+  claimLife : s.claims.Pairwise fun newer older =>
+    newer.claim = older.claim →
+      older.status = .leased ∧ newer = retiredRow newer.eventId older
+  claimBorn : ∀ r ∈ s.claims, ∃ b ∈ s.claims, b.claim = r.claim ∧ b.status = .leased
+  claimNamed : ∀ r ∈ s.claims, r.status = .leased → r.claim = r.eventId
+  claimNodes : ∀ r ∈ s.claims, NodeListed s r.node
+  oneLease : s.claims.Pairwise fun newer older =>
+    newer.status = .leased → older.status = .leased → newer.node = older.node →
+      ClaimGone s older.claim ∨ older.expiresAt ≤ s.lastTime
+
+def asOfG {L : Type} (s : State L) (atId : EventId) : State L :=
+  { events := s.events.filter fun e => decide (e.id.toNat ≤ atId.toNat)
+    kinds := s.kinds.filter fun r => decide (r.eventId.toNat ≤ atId.toNat)
+    nodes := s.nodes.filter fun r => decide (r.eventId.toNat ≤ atId.toNat)
+    nodeKinds := s.nodeKinds.filter fun r => decide (r.eventId.toNat ≤ atId.toNat)
+    edges := s.edges.filter fun r => decide (r.eventId.toNat ≤ atId.toNat)
+    claims := s.claims.filter fun r => decide (r.eventId.toNat ≤ atId.toNat) }
+
+theorem opSizeG_eq (op : Op KindName) : opSizeG op = opSize op := by
+  cases op <;> rfl
+
+theorem limitRulesG_eq (s : State KindName) (ts : Timestamp) (op : Op KindName) :
+    limitRulesG s ts op = limitRules s ts op := by
+  simp [limitRulesG, limitRules, opSizeG_eq]
+
+theorem kindRulesG_eq (ks : List (KindRow KindName)) (op : Op KindName) :
+    kindRulesG ks op = kindRules ks op := by
+  cases op <;> rfl
+
+theorem keyRulesG_eq (ns : List NodeRow) (op : Op KindName) :
+    keyRulesG ns op = keyRules ns op := by
+  cases op <;> rfl
+
+theorem graphRulesG_eq (s : State KindName) (ts : Timestamp) (op : Op KindName) :
+    graphRulesG s ts op = graphRules s ts op := by
+  cases op <;> rfl
+
+theorem rulesG_eq (s : State KindName) (ts : Timestamp) (op : Op KindName) :
+    rulesG s ts op = rules s ts op := by
+  simp [rulesG, rules, limitRulesG_eq, keyRulesG_eq, kindRulesG_eq, graphRulesG_eq]
+
+theorem checkG_eq (s : State KindName) (ts : Timestamp) (op : Op KindName) :
+    checkG s ts op = check s ts op := by
+  simp [checkG, check, rulesG_eq]
+
+theorem applyG_eq (s : State KindName) (ts : Timestamp) (op : Op KindName) :
+    applyG s ts op = apply s ts op := by
+  cases op <;> rfl
+
+theorem stepG_eq (s : State KindName) (ts : Timestamp) (op : Op KindName) :
+    stepG s ts op = step s ts op := by
+  unfold stepG step
+  rw [checkG_eq, applyG_eq]
+  cases check s ts op <;> rfl
+
+theorem reachableG_iff (s : State KindName) : ReachableG s ↔ Reachable s := by
+  constructor
+  · intro h
+    induction h with
+    | genesis t0 => exact .genesis t0
+    | step s s' ts op _ acc ih =>
+      rw [stepG_eq] at acc
+      exact .step s s' ts op ih acc
+  · intro h
+    induction h with
+    | genesis t0 => exact .genesis t0
+    | step s s' ts op _ acc ih =>
+      rw [← stepG_eq] at acc
+      exact .step s s' ts op ih acc
+
+theorem invG_iff (s : State KindName) : InvG s ↔ Inv s := by
+  constructor
+  · intro h
+    exact
+      { started := h.started
+        dense := h.dense
+        ordered := h.ordered
+        bounded := h.bounded
+        kindIds := h.kindIds
+        nodeIds := h.nodeIds
+        nodeKindIds := h.nodeKindIds
+        edgeIds := h.edgeIds
+        claimIds := h.claimIds
+        noEmptyKind := h.noEmptyKind
+        noEmptyKey := h.noEmptyKey
+        uniqueKey := h.uniqueKey
+        kindLife := h.kindLife
+        kindBorn := h.kindBorn
+        nodeKindsListed := h.nodeKindsListed
+        edgeKinds := h.edgeKinds
+        nodeLife := h.nodeLife
+        nodeBorn := h.nodeBorn
+        nodeKindNodes := h.nodeKindNodes
+        nodeRowsSorted := h.nodeRowsSorted
+        nodeKindRowsSorted := h.nodeKindRowsSorted
+        edgeLife := h.edgeLife
+        edgeBorn := h.edgeBorn
+        edgeEnds := h.edgeEnds
+        uniqueActiveEdge := h.uniqueActiveEdge
+        claimLife := h.claimLife
+        claimBorn := h.claimBorn
+        claimNamed := h.claimNamed
+        claimNodes := h.claimNodes
+        oneLease := h.oneLease }
+  · intro h
+    exact
+      { started := h.started
+        dense := h.dense
+        ordered := h.ordered
+        bounded := h.bounded
+        kindIds := h.kindIds
+        nodeIds := h.nodeIds
+        nodeKindIds := h.nodeKindIds
+        edgeIds := h.edgeIds
+        claimIds := h.claimIds
+        noEmptyKind := h.noEmptyKind
+        noEmptyKey := h.noEmptyKey
+        uniqueKey := h.uniqueKey
+        kindLife := h.kindLife
+        kindBorn := h.kindBorn
+        nodeKindsListed := h.nodeKindsListed
+        edgeKinds := h.edgeKinds
+        nodeLife := h.nodeLife
+        nodeBorn := h.nodeBorn
+        nodeKindNodes := h.nodeKindNodes
+        nodeRowsSorted := h.nodeRowsSorted
+        nodeKindRowsSorted := h.nodeKindRowsSorted
+        edgeLife := h.edgeLife
+        edgeBorn := h.edgeBorn
+        edgeEnds := h.edgeEnds
+        uniqueActiveEdge := h.uniqueActiveEdge
+        claimLife := h.claimLife
+        claimBorn := h.claimBorn
+        claimNamed := h.claimNamed
+        claimNodes := h.claimNodes
+        oneLease := h.oneLease }
+
+theorem asOfG_eq (s : State KindName) (atId : EventId) : asOfG s atId = asOf s atId := rfl
+
+theorem beq_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (a b : L) :
+    (f.toFun a == f.toFun b) = (a == b) := by
+  by_cases h : a = b
+  · subst h; simp
+  · have hne : f.toFun a ≠ f.toFun b := fun eq => h (f.injective a b eq)
+    rw [beq_false_of_ne hne, beq_false_of_ne h]
+
+theorem validKindG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (k : L) :
+    validKindG (f.toFun k) = validKindG k := by
+  simp [validKindG, f.preservesEmpty]
+
+theorem labelTextSize_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (k : L) :
+    labelTextSize (f.toFun k) = labelTextSize k := by
+  simp [labelTextSize, f.preservesByteLen]
+
+theorem opSizeG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (op : Op L) :
+    opSizeG (op.mapLabels f.toFun) = opSizeG op := by
+  cases op <;> simp [Op.mapLabels, opSizeG, labelTextSize_mapLabels]
+
+theorem kindKnown_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (ks : List (KindRow L)) (k : L) :
+    kindKnown (ks.map (KindRow.mapLabels f.toFun)) (f.toFun k) = kindKnown ks k := by
+  induction ks with
+  | nil => rfl
+  | cons r rs ih =>
+    simp [kindKnown, KindRow.mapLabels, beq_mapLabels] at ih ⊢
+    exact congrArg (fun b => (r.kind == k) || b) ih
+
+theorem kindRetired_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (ks : List (KindRow L)) (k : L) :
+    kindRetired (ks.map (KindRow.mapLabels f.toFun)) (f.toFun k) = kindRetired ks k := by
+  induction ks with
+  | nil => rfl
+  | cons r rs ih =>
+    simp [kindRetired, KindRow.mapLabels, beq_mapLabels] at ih ⊢
+    exact congrArg (fun b => ((r.kind == k) && (r.action == .retire)) || b) ih
+
+theorem kindActive_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (ks : List (KindRow L)) (k : L) :
+    kindActive (ks.map (KindRow.mapLabels f.toFun)) (f.toFun k) = kindActive ks k := by
+  simp [kindActive, kindKnown_mapLabels, kindRetired_mapLabels]
+
+theorem find_map_comm {α β : Type} (g : α → β) (p : β → Bool) (q : α → Bool)
+    (hpq : ∀ x, p (g x) = q x) (xs : List α) :
+    (xs.map g).find? p = (xs.find? q).map g := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, List.find?_cons, hpq]
+    cases q x
+    · exact ih
+    · rfl
+
+theorem latestNodeKind_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (n : NodeId) (k : L) :
+    (s.mapLabels f.toFun).latestNodeKind n (f.toFun k) =
+      (s.latestNodeKind n k).map (NodeKindRow.mapLabels f.toFun) := by
+  unfold State.latestNodeKind State.mapLabels
+  exact find_map_comm (NodeKindRow.mapLabels f.toFun)
+    (fun r => r.node == n && r.kind == f.toFun k)
+    (fun r => r.node == n && r.kind == k)
+    (fun r => by simp [NodeKindRow.mapLabels, beq_mapLabels])
+    s.nodeKinds
+
+theorem nodeHasKind_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (n : NodeId) (k : L) :
+    (s.mapLabels f.toFun).nodeHasKind n (f.toFun k) = s.nodeHasKind n k := by
+  unfold State.nodeHasKind
+  rw [latestNodeKind_mapLabels]
+  have hlive : (s.mapLabels f.toFun).nodeLive n = s.nodeLive n := rfl
+  rw [hlive]
+  cases s.latestNodeKind n k <;> rfl
+
+theorem edgeEntry_isRetired_mapLabels {L M : Type} (f : L → M) (e : EdgeEntry L) :
+    (e.mapLabels f).isRetired = e.isRetired := by
+  cases e <;> rfl
+
+theorem edgeKnown_mapLabels {L M : Type} (f : L → M) (s : State L) (e : EdgeId) :
+    (s.mapLabels f).edgeKnown e = s.edgeKnown e := by
+  unfold State.edgeKnown State.mapLabels
+  induction s.edges with
+  | nil => rfl
+  | cons r rs ih =>
+    simp only [List.map_cons, List.any_cons, EdgeRow.mapLabels]
+    exact congrArg (fun b => (r.edge == e) || b) ih
+
+theorem edgeRetired_mapLabels {L M : Type} (f : L → M) (s : State L) (e : EdgeId) :
+    (s.mapLabels f).edgeRetired e = s.edgeRetired e := by
+  unfold State.edgeRetired State.mapLabels
+  induction s.edges with
+  | nil => rfl
+  | cons r rs ih =>
+    simp only [List.map_cons, List.any_cons, EdgeRow.mapLabels, edgeEntry_isRetired_mapLabels]
+    exact congrArg (fun b => ((r.edge == e) && r.entry.isRetired) || b) ih
+
+theorem edgeEndpoints_mapLabels {L M : Type} (f : L → M) (s : State L) (e : EdgeId) :
+    (s.mapLabels f).edgeEndpoints e = s.edgeEndpoints e := by
+  unfold State.edgeEndpoints State.mapLabels
+  rw [find_map_comm (EdgeRow.mapLabels f) (fun r => r.edge == e) (fun r => r.edge == e)
+    (fun r => rfl) s.edges]
+  cases s.edges.find? (fun r => r.edge == e) <;> rfl
+
+theorem storedEndpointRetired_mapLabels {L M : Type} (f : L → M) (s : State L) (e : EdgeId) :
+    (s.mapLabels f).storedEndpointRetired e = s.storedEndpointRetired e := by
+  unfold State.storedEndpointRetired
+  rw [edgeEndpoints_mapLabels]
+  rfl
+
+theorem currentEdgeKind_mapLabels {L M : Type} (f : L → M) (s : State L) (e : EdgeId) :
+    (s.mapLabels f).currentEdgeKind e = (s.currentEdgeKind e).map f := by
+  unfold State.currentEdgeKind
+  have hf : (s.mapLabels f).edges.find? (fun r => r.edge == e) =
+      (s.edges.find? (fun r => r.edge == e)).map (EdgeRow.mapLabels f) :=
+    find_map_comm (EdgeRow.mapLabels f) (fun r => r.edge == e) (fun r => r.edge == e)
+      (fun _ => rfl) s.edges
+  rw [hf, edgeRetired_mapLabels]
+  cases s.edges.find? (fun r => r.edge == e) with
+  | none => rfl
+  | some r =>
+    simp only [Option.map_some, EdgeRow.mapLabels]
+    cases r.entry with
+    | retired => rfl
+    | linked k =>
+      cases s.edgeRetired e <;> rfl
+
+theorem option_beq_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (o : Option L) (k : L) :
+    (o.map f.toFun == some (f.toFun k)) = (o == some k) := by
+  cases o with
+  | none => rfl
+  | some x =>
+    simp [beq_mapLabels]
+
+theorem edgeTripleActive_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (a b : NodeId) (k : L) :
+    (s.mapLabels f.toFun).edgeTripleActive a b (f.toFun k) = s.edgeTripleActive a b k := by
+  unfold State.edgeTripleActive
+  have hcur : ∀ e, ((s.mapLabels f.toFun).currentEdgeKind e == some (f.toFun k)) =
+      (s.currentEdgeKind e == some k) := fun e => by
+    rw [currentEdgeKind_mapLabels, option_beq_mapLabels]
+  change (s.edges.map (EdgeRow.mapLabels f.toFun)).any _ = s.edges.any _
+  rw [List.any_map]
+  congr 1
+  funext r
+  simp [Function.comp_def, EdgeRow.mapLabels, hcur]
+
+theorem limitRulesG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (ts : Timestamp) (op : Op L) :
+    limitRulesG (s.mapLabels f.toFun) ts (op.mapLabels f.toFun) = limitRulesG s ts op := by
+  unfold limitRulesG
+  rw [opSizeG_mapLabels]
+  rfl
+
+theorem kindRulesG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (ks : List (KindRow L)) (op : Op L) :
+    kindRulesG (ks.map (KindRow.mapLabels f.toFun)) (op.mapLabels f.toFun) = kindRulesG ks op := by
+  cases op <;> simp [kindRulesG, Op.mapLabels, validKindG_mapLabels,
+    kindKnown_mapLabels, kindRetired_mapLabels, kindActive_mapLabels]
+
+theorem keyRulesG_mapLabels {L M : Type} (f : L → M) (ns : List NodeRow) (op : Op L) :
+    keyRulesG ns (op.mapLabels f) = keyRulesG ns op := by
+  cases op <;> rfl
+
+theorem graphRulesG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (ts : Timestamp) (op : Op L) :
+    graphRulesG (s.mapLabels f.toFun) ts (op.mapLabels f.toFun) = graphRulesG s ts op := by
+  cases op with
+  | unsetNodeKind n k =>
+    simp only [graphRulesG, Op.mapLabels]
+    rw [nodeHasKind_mapLabels]
+    rfl
+  | createEdge a b k =>
+    simp only [graphRulesG, Op.mapLabels]
+    rw [edgeTripleActive_mapLabels]
+    rfl
+  | labelEdge e k =>
+    simp only [graphRulesG, Op.mapLabels]
+    rw [edgeKnown_mapLabels, edgeRetired_mapLabels, storedEndpointRetired_mapLabels,
+      edgeEndpoints_mapLabels]
+    cases s.edgeEndpoints e with
+    | none => rfl
+    | some p =>
+      simp only [edgeTripleActive_mapLabels]
+  | retireEdge e =>
+    simp only [graphRulesG, Op.mapLabels]
+    rw [edgeKnown_mapLabels, edgeRetired_mapLabels]
+  | addKind _ | retireKind _ | createNode _ _ _ | setNodeKind _ _ _ | retireNode _
+  | acquireClaim _ _ _ | retireClaim _ | transferClaim _ _ _ =>
+    rfl
+
+theorem rulesG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (ts : Timestamp) (op : Op L) :
+    rulesG (s.mapLabels f.toFun) ts (op.mapLabels f.toFun) = rulesG s ts op := by
+  unfold rulesG
+  rw [limitRulesG_mapLabels, graphRulesG_mapLabels]
+  simp only [State.mapLabels, keyRulesG_mapLabels, kindRulesG_mapLabels]
+
+theorem checkG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (ts : Timestamp) (op : Op L) :
+    checkG (s.mapLabels f.toFun) ts (op.mapLabels f.toFun) = checkG s ts op := by
+  simp [checkG, rulesG_mapLabels]
+
+theorem applyG_mapLabels {L M : Type} (f : L → M) (s : State L) (ts : Timestamp) (op : Op L) :
+    applyG (s.mapLabels f) ts (op.mapLabels f) = (applyG s ts op).mapLabels f := by
+  cases op with
+  | labelEdge e k =>
+    simp only [applyG, Op.mapLabels, applyEdgesG]
+    rw [edgeEndpoints_mapLabels]
+    cases s.edgeEndpoints e <;> rfl
+  | retireEdge e =>
+    simp only [applyG, Op.mapLabels, applyEdgesG]
+    rw [edgeEndpoints_mapLabels]
+    cases s.edgeEndpoints e <;> rfl
+  | addKind _ | retireKind _ | createNode _ _ _ | setNodeKind _ _ _ | unsetNodeKind _ _
+  | retireNode _ | createEdge _ _ _ | acquireClaim _ _ _ | retireClaim _ | transferClaim _ _ _ =>
+    rfl
+
+theorem stepG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (ts : Timestamp) (op : Op L) :
+    stepG (s.mapLabels f.toFun) ts (op.mapLabels f.toFun) =
+      (stepG s ts op).map (State.mapLabels f.toFun) := by
+  unfold stepG
+  rw [checkG_mapLabels, applyG_mapLabels]
+  cases checkG s ts op <;> rfl
+
+theorem replayOpsG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (ops : List (Timestamp × Op L)) :
+    replayOpsG (s.mapLabels f.toFun) (ops.map fun p => (p.1, p.2.mapLabels f.toFun)) =
+      (replayOpsG s ops).map (State.mapLabels f.toFun) := by
+  induction ops generalizing s with
+  | nil => rfl
+  | cons p rest ih =>
+    rcases p with ⟨ts, op⟩
+    simp only [List.map_cons, replayOpsG, stepG_mapLabels]
+    cases stepG s ts op with
+    | error r => rfl
+    | ok s' => exact ih s'
+
+theorem reachableG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (h : ReachableG s) :
+    ReachableG (s.mapLabels f.toFun) := by
+  induction h with
+  | genesis t0 => exact .genesis t0
+  | step s s' ts op _ acc ih =>
+    have hstep : stepG (s.mapLabels f.toFun) ts (op.mapLabels f.toFun) =
+        .ok (s'.mapLabels f.toFun) := by
+      rw [stepG_mapLabels, acc]
+      rfl
+    exact .step _ _ ts (op.mapLabels f.toFun) ih hstep
+
+theorem invG_mapLabels {L M : Type} [DecidableEq L] [DecidableEq M] [KindLabel L] [KindLabel M]
+    (f : LabelMap L M) (s : State L) (h : InvG s) :
+    InvG (s.mapLabels f.toFun) := by
+  refine
+    { started := h.started
+      dense := h.dense
+      ordered := h.ordered
+      bounded := h.bounded
+      kindIds := ?_
+      nodeIds := h.nodeIds
+      nodeKindIds := ?_
+      edgeIds := ?_
+      claimIds := h.claimIds
+      noEmptyKind := ?_
+      noEmptyKey := h.noEmptyKey
+      uniqueKey := h.uniqueKey
+      kindLife := ?_
+      kindBorn := ?_
+      nodeKindsListed := ?_
+      edgeKinds := ?_
+      nodeLife := h.nodeLife
+      nodeBorn := h.nodeBorn
+      nodeKindNodes := ?_
+      nodeRowsSorted := h.nodeRowsSorted
+      nodeKindRowsSorted := ?_
+      edgeLife := ?_
+      edgeBorn := ?_
+      edgeEnds := ?_
+      uniqueActiveEdge := ?_
+      claimLife := h.claimLife
+      claimBorn := h.claimBorn
+      claimNamed := h.claimNamed
+      claimNodes := h.claimNodes
+      oneLease := h.oneLease }
+  · intro r hr
+    rcases List.mem_map.mp hr with ⟨r0, hr0, rfl⟩
+    exact h.kindIds r0 hr0
+  · intro r hr
+    rcases List.mem_map.mp hr with ⟨r0, hr0, rfl⟩
+    exact h.nodeKindIds r0 hr0
+  · intro r hr
+    rcases List.mem_map.mp hr with ⟨r0, hr0, rfl⟩
+    exact h.edgeIds r0 hr0
+  · intro r hr
+    rcases List.mem_map.mp hr with ⟨r0, hr0, rfl⟩
+    rw [KindRow.mapLabels, validKindG_mapLabels]
+    exact h.noEmptyKind r0 hr0
+  · rw [State.mapLabels, List.pairwise_map]
+    refine h.kindLife.imp ?_
+    intro newer older hp heq
+    exact hp (f.injective newer.kind older.kind heq)
+  · intro r hr
+    rcases List.mem_map.mp hr with ⟨r0, hr0, rfl⟩
+    obtain ⟨b, hb, hbk, hba⟩ := h.kindBorn r0 hr0
+    exact ⟨b.mapLabels f.toFun, List.mem_map.mpr ⟨b, hb, rfl⟩, congrArg f.toFun hbk, hba⟩
+  · intro r hr
+    rcases List.mem_map.mp hr with ⟨r0, hr0, rfl⟩
+    obtain ⟨b, hb, hbk⟩ := h.nodeKindsListed r0 hr0
+    exact ⟨b.mapLabels f.toFun, List.mem_map.mpr ⟨b, hb, rfl⟩, congrArg f.toFun hbk⟩
+  · intro r hr k he
+    rcases List.mem_map.mp hr with ⟨r0, hr0, rfl⟩
+    cases hre : r0.entry with
+    | retired =>
+      simp [EdgeRow.mapLabels, hre, EdgeEntry.mapLabels] at he
+    | linked k0 =>
+      simp only [EdgeRow.mapLabels, hre, EdgeEntry.mapLabels, EdgeEntry.linked.injEq] at he
+      subst he
+      obtain ⟨b, hb, hbk⟩ := h.edgeKinds r0 hr0 k0 hre
+      exact ⟨b.mapLabels f.toFun, List.mem_map.mpr ⟨b, hb, rfl⟩, congrArg f.toFun hbk⟩
+  · intro r hr
+    rcases List.mem_map.mp hr with ⟨r0, hr0, rfl⟩
+    exact h.nodeKindNodes r0 hr0
+  · unfold RowsSortedBy at *
+    rw [State.mapLabels, List.pairwise_map]
+    exact h.nodeKindRowsSorted
+  · rw [State.mapLabels, List.pairwise_map]
+    refine h.edgeLife.imp ?_
+    intro newer older hp heq
+    obtain ⟨hne, hsrc, hdst⟩ := hp heq
+    refine ⟨?_, hsrc, hdst⟩
+    cases ho : older.entry with
+    | retired => exact absurd ho hne
+    | linked _ => simp [EdgeRow.mapLabels, ho, EdgeEntry.mapLabels]
+  · intro r hr
+    rcases List.mem_map.mp hr with ⟨r0, hr0, rfl⟩
+    obtain ⟨b, hb, hbe, hbn, hbid⟩ := h.edgeBorn r0 hr0
+    refine ⟨b.mapLabels f.toFun, List.mem_map.mpr ⟨b, hb, rfl⟩, hbe, ?_, hbid⟩
+    cases hbe' : b.entry with
+    | retired => exact absurd hbe' hbn
+    | linked _ => simp [EdgeRow.mapLabels, hbe', EdgeEntry.mapLabels]
+  · intro r hr
+    rcases List.mem_map.mp hr with ⟨r0, hr0, rfl⟩
+    exact h.edgeEnds r0 hr0
+  · intro r1 hr1 r2 hr2 h1id h2id h1ret h2ret hsrc hdst hkind hsome
+    rcases List.mem_map.mp hr1 with ⟨a1, ha1, rfl⟩
+    rcases List.mem_map.mp hr2 with ⟨a2, ha2, rfl⟩
+    rw [edgeRetired_mapLabels] at h1ret h2ret
+    rw [currentEdgeKind_mapLabels, currentEdgeKind_mapLabels] at hkind
+    rw [currentEdgeKind_mapLabels] at hsome
+    simp only [EdgeRow.mapLabels] at h1id h2id h1ret h2ret hsrc hdst hkind hsome
+    have hkind0 : s.currentEdgeKind a1.edge = s.currentEdgeKind a2.edge := by
+      cases h1 : s.currentEdgeKind a1.edge <;> cases h2 : s.currentEdgeKind a2.edge
+      · rfl
+      · simp [h1, h2] at hkind
+      · simp [h1, h2] at hkind
+      · simp only [h1, h2, Option.map_some, Option.some.injEq] at hkind
+        exact congrArg some (f.injective _ _ hkind)
+    have hsome0 : s.currentEdgeKind a1.edge ≠ none := by
+      intro hnone
+      rw [hnone] at hsome
+      exact hsome rfl
+    exact h.uniqueActiveEdge a1 ha1 a2 ha2 h1id h2id h1ret h2ret hsrc hdst hkind0 hsome0
+
+theorem asOfG_mapLabels {L M : Type} (f : L → M) (s : State L) (atId : EventId) :
+    asOfG (s.mapLabels f) atId = (asOfG s atId).mapLabels f := by
+  simp only [asOfG, State.mapLabels, List.filter_map]
+  rfl
+
+theorem step_relabel {M : Type} [DecidableEq M] [KindLabel M]
+    (f : LabelMap KindName M) (s : State KindName) (ts : Timestamp) (op : Op KindName) :
+    stepG (s.mapLabels f.toFun) ts (op.mapLabels f.toFun) =
+      (step s ts op).map (State.mapLabels f.toFun) := by
+  rw [stepG_mapLabels, stepG_eq]
+
+theorem stepFacts_relabel {M : Type} [DecidableEq M] [KindLabel M]
+    (f : LabelMap KindName M) (s : State KindName) (h : Inv s) (ts : Timestamp) (op : Op KindName) :
+    stepG (s.mapLabels f.toFun) ts (op.mapLabels f.toFun) =
+      (stepFacts s ts op).map (State.mapLabels f.toFun) := by
+  rw [stepFacts_eq_step s h ts op, step_relabel]
+
+theorem reachable_relabel {M : Type} [DecidableEq M] [KindLabel M]
+    (f : LabelMap KindName M) (s : State KindName) (h : Reachable s) :
+    ReachableG (s.mapLabels f.toFun) :=
+  reachableG_mapLabels f s ((reachableG_iff s).mpr h)
+
+theorem inv_relabel {M : Type} [DecidableEq M] [KindLabel M]
+    (f : LabelMap KindName M) (s : State KindName) (h : Inv s) :
+    InvG (s.mapLabels f.toFun) :=
+  invG_mapLabels f s ((invG_iff s).mpr h)
+
+theorem asOf_relabel {M : Type} [DecidableEq M] [KindLabel M]
+    (f : LabelMap KindName M) (s : State KindName) (atId : EventId) :
+    asOfG (s.mapLabels f.toFun) atId = (asOf s atId).mapLabels f.toFun :=
+  asOfG_mapLabels f.toFun s atId
+
 end RevisedAlgebra

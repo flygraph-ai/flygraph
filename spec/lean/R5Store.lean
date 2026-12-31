@@ -824,4 +824,84 @@ theorem create_silent_iff_unchanged (d : DirState) (now : RevisedAlgebra.Timesta
             simp at ho
           · simp [ho, hfit]
 
+
+def sliceBytes (bs : Bytes) (offset len : Nat) : Bytes :=
+  (bs.drop offset).take len
+
+theorem sliceBytes_append_left (p tail : Bytes) (o n : Nat) (h : o + n ≤ p.length) :
+    sliceBytes (p ++ tail) o n = sliceBytes p o n := by
+  unfold sliceBytes
+  have ho : o ≤ p.length := by omega
+  rw [List.drop_append_of_le_length ho]
+  have hn : n ≤ (p.drop o).length := by
+    rw [List.length_drop]
+    omega
+  rw [List.take_append_of_le_length hn]
+
+theorem sliceBytes_of_isPrefix (p log : Bytes) (o n : Nat)
+    (hp : p.IsPrefix log) (h : o + n ≤ p.length) :
+    sliceBytes log o n = sliceBytes p o n := by
+  rcases hp with ⟨tail, rfl⟩
+  exact sliceBytes_append_left p tail o n h
+
+theorem sliceBytes_exact (pre target post : Bytes) :
+    sliceBytes (pre ++ target ++ post) pre.length target.length = target := by
+  unfold sliceBytes
+  rw [List.append_assoc, List.drop_left, List.take_left]
+
+theorem readFrame_at_offset_of_prefix (p log : Bytes) (o n : Nat) (events : List Event)
+    (hp : p.IsPrefix log) (hbound : o + n ≤ p.length)
+    (hframe : sliceBytes p o n = encodeFrame events) (hfits : FrameFits events) :
+    readFrame (sliceBytes log o n) = .got events [] := by
+  rw [sliceBytes_of_isPrefix p log o n hp hbound, hframe]
+  simpa using frame_roundtrip events hfits []
+
+theorem readFrame_at_offset_of_decoded (p log : Bytes) (o n : Nat) (events : List Event)
+    (hp : p.IsPrefix log) (hbound : o + n ≤ p.length)
+    (hread : readFrame (sliceBytes p o n) = .got events []) :
+    readFrame (sliceBytes log o n) = .got events [] := by
+  have ⟨hframe, hfits⟩ := frame_sound (sliceBytes p o n) events [] hread
+  rw [List.append_nil] at hframe
+  exact readFrame_at_offset_of_prefix p log o n events hp hbound hframe hfits
+
+theorem readFrame_at_offset_committed (before after more : List (List Event)) (events : List Event)
+    (h : ∀ b ∈ (before ++ [events] ++ after) ++ more, FrameFits b) :
+    let p := encodeFile (before ++ [events] ++ after)
+    let o := (encodeFile before).length
+    let n := (encodeFrame events).length
+    o + n ≤ p.length ∧
+      p.IsPrefix (encodeFile ((before ++ [events] ++ after) ++ more)) ∧
+      readFrame (sliceBytes (encodeFile ((before ++ [events] ++ after) ++ more)) o n) =
+        .got events [] := by
+  intro p o n
+  have hsplit : p = encodeFile before ++ encodeFrame events ++ encodeFrames after := by
+    simp [p, encodeFile, encodeFrames_append, encodeFrames, List.append_assoc]
+  have hbound : o + n ≤ p.length := by
+    rw [hsplit]
+    simp [o, n]
+  have hpref : p.IsPrefix (encodeFile ((before ++ [events] ++ after) ++ more)) :=
+    (committed_prefix_stable (before ++ [events] ++ after) more h).2
+  have hslice : sliceBytes p o n = encodeFrame events := by
+    rw [hsplit]
+    exact sliceBytes_exact (encodeFile before) (encodeFrame events) (encodeFrames after)
+  have hfits : FrameFits events := by
+    apply h events
+    simp
+  exact ⟨hbound, hpref,
+    readFrame_at_offset_of_prefix p (encodeFile ((before ++ [events] ++ after) ++ more))
+      o n events hpref hbound hslice hfits⟩
+
+theorem decodeEvent_at_offset_of_prefix (p log : Bytes) (o n : Nat) (e : Event)
+    (hp : p.IsPrefix log) (hbound : o + n ≤ p.length)
+    (hev : sliceBytes p o n = encodeEvent e) (hlen : e.payload.length < 4294967296) :
+    decodeEvent (sliceBytes log o n) = some (e, []) := by
+  rw [sliceBytes_of_isPrefix p log o n hp hbound, hev]
+  simpa using decodeEvent_encode e hlen []
+
+theorem payload_at_offset_of_prefix (p log : Bytes) (o n : Nat) (payload : Bytes)
+    (hp : p.IsPrefix log) (hbound : o + n ≤ p.length)
+    (hpay : sliceBytes p o n = payload) :
+    sliceBytes log o n = payload := by
+  rw [sliceBytes_of_isPrefix p log o n hp hbound, hpay]
+
 end RevisedStore

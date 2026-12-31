@@ -135,6 +135,16 @@ def markdown(report):
             f"| {name} | {len(item['samples'])} | {s['rss_kib']['median']} | {s['rss_kib']['spread']} | "
             f"{s['ratio']['median']:.3f} | {s['wall_ms']['median']:.2f} | {s['wall_ms']['spread']:.2f} |"
         )
+    limits = report.get("limits")
+    if limits:
+        lines.append("")
+        for name, item in report["commands"].items():
+            s = item["summary"]
+            rule = limits[name]
+            lines.append(
+                f"{name}: measured {s['rss_kib']['median']} KiB, limit {rule['max_rss_kib']} KiB, "
+                f"ratio {s['ratio']['median']:.4f}, limit {rule['max_ratio']}"
+            )
     for failure in report["failures"]:
         lines.append("")
         lines.append(f"FAIL: {failure}")
@@ -180,6 +190,15 @@ def run(args, work):
         "commands": {
             name: {"args": all_commands[name], "samples": values, "summary": summarize(values)}
             for name, values in samples.items()
+        },
+        "limits": None
+        if limits is None
+        else {
+            name: {
+                "max_rss_kib": limits["commands"][name]["max_rss_kib"],
+                "max_ratio": limits["commands"][name]["max_ratio"],
+            }
+            for name in all_commands
         },
         "failures": failures,
     }

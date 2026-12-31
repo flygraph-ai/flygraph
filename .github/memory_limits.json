@@ -7,28 +7,28 @@
   },
   "commands": {
     "as_of": {
-      "max_rss_kib": 36864,
-      "max_ratio": 14.9,
+      "max_rss_kib": 37376,
+      "max_ratio": 14.95,
       "output_sha256": "0b5897ae990d891e466085f3d3c84a61341e4067c265c255d3dd0a65842c3f51"
     },
     "event_list": {
-      "max_rss_kib": 29696,
-      "max_ratio": 12.01,
+      "max_rss_kib": 30208,
+      "max_ratio": 12.16,
       "output_sha256": "299cc94c24a4e06f1580eb1a248b894ff0c8ab2389b9e83308eab61af496ca43"
     },
     "node_list": {
-      "max_rss_kib": 46592,
-      "max_ratio": 18.83,
+      "max_rss_kib": 47104,
+      "max_ratio": 18.94,
       "output_sha256": "ded8754f0c319129c2235bfc4c4f703cb545501e761fa3e240b5d1f38866b326"
     },
     "node_ready": {
       "max_rss_kib": 49664,
-      "max_ratio": 20.08,
+      "max_ratio": 19.97,
       "output_sha256": "d58009c6ec63a4cca448e257ae99082eec13b14849afc0fa2bd8d1314fb7d045"
     },
     "status": {
-      "max_rss_kib": 43520,
-      "max_ratio": 17.59,
+      "max_rss_kib": 44032,
+      "max_ratio": 17.61,
       "output_sha256": "38916d657fbe45ae7fa3c53871619d670848192c12d32724a5f4ca6453b00350"
     }
   }

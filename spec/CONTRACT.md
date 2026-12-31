@@ -193,7 +193,7 @@ Lean 4.37.1, no Lake, no Mathlib. Compile in this order: `Frame`, `R1Rules`, `R2
 | `lean/R2Facts.lean` | `ea95cc5d3c83bfc27c8ed5b654aba4d1b3677fbcf727f6056f82ce57175e9e2c` |
 | `lean/R3Codec.lean` | `e45d71f8f3270370f336d7fb5f4ce0bab60fe072f17c85828cecf21c462b7b71` |
 | `lean/R4Replay.lean` | `9901d6e61a65cdba3df99254bd730669c9a04853d12881e7c305beb2c1333c6a` |
-| `lean/R5Store.lean` | `45ddc245bab144bd066c871541b38bbb278fd12ab20bba845e7cc7fc9f22c26b` |
+| `lean/R5Store.lean` | `548833b6aeb3573cc38fb43d9922e75dd59c1232dc3c8b5a71b3f4e3085a28e4` |
 | `lean/R7Header.lean` | `ac3c9303cd216e86ed9c0eaef279d5974864b7aa45330da832c2d0d75d381a33` |
-| `lean/Observers.lean` | `de1d8ab1f997666bbb3859d3f46d74007d9e55fd6152b417b8df42b02bd2da6d` |
+| `lean/Observers.lean` | `38700a4501681e3092f87c66e4dacdb0967e6a25f300e842ac89ba0f8609a3d8` |
 | `lean/R8Trace.lean` | `4918fa3c82e6a56494a2e55ddcc3a1165bb418c978cf3c6a323253b97485c1cb` |

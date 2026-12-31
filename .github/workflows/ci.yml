@@ -229,6 +229,17 @@ jobs:
         run: cargo clippy --workspace --locked --all-targets -- -D warnings -W clippy::unwrap_used -W clippy::expect_used -W clippy::cognitive_complexity
       - name: cargo test
         run: cargo test --workspace --locked --no-fail-fast
+      - name: build flygraph for memory check
+        if: matrix.rust == 'stable'
+        timeout-minutes: 2
+        run: cargo build --release --locked -p flygraph-cli --bin flygraph
+      - name: peak memory check
+        if: matrix.rust == 'stable'
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/time
+          python3 -B .github/memory_check.py --bin "$PWD/target/release/flygraph" --json-out "$RUNNER_TEMP/memory-check.json"
 
   cross-platform:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

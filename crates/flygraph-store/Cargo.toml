@@ -9,4 +9,4 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-flygraph-spec = { path = "../flygraph-spec", version = "2.2.1" }
+flygraph-spec = { path = "../flygraph-spec", version = "3.0.0" }

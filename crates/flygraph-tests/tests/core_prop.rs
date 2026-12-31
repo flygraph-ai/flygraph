@@ -12,7 +12,8 @@ use flygraph_tests::oracle::{
 use proptest::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -2015,16 +2016,76 @@ fn done_kind_excludes_finished_ready_nodes() {
 }
 
 fn genesis_log(now: i64) -> Vec<u8> {
+    let mut bytes = encode_header(log_header()).to_vec();
+    bytes.extend(genesis_frame_bytes(now));
+    bytes
+}
+
+fn genesis_frame_bytes(now: i64) -> Vec<u8> {
     let event = match genesis_event(now) {
         Ok(event) => event,
         Err(_) => panic!("genesis"),
     };
-    let mut bytes = encode_header(log_header()).to_vec();
     match encode_frame(std::slice::from_ref(&event)) {
-        Ok(frame) => bytes.extend(frame),
+        Ok(frame) => frame,
         Err(_) => panic!("frame"),
     }
-    bytes
+}
+
+fn later_frame_bytes(now: i64) -> Vec<u8> {
+    let store = oracle::genesis(now);
+    let op = OracleOp::AddKind {
+        kind: String::from("task"),
+    };
+    let (event, _) = match oracle::write_event(&store, now, &op) {
+        Ok(pair) => pair,
+        Err(_) => panic!("later"),
+    };
+    oracle::encode_frame(std::slice::from_ref(&event))
+}
+
+fn assert_header_torn_prefix(bytes: &[u8], extra: usize, now: i64) {
+    let temp = TempDir::new();
+    write_store(temp.path(), true, Some(bytes));
+    assert_torn_not_halted(temp.path());
+    match Graph::create_report(temp.path(), FixedClock::new(now)) {
+        Ok(graph) => {
+            assert!(graph.created());
+            assert_truncated_bytes(graph.repairs(), extra as u64);
+        }
+        Err(fail) => panic!("create torn {}", fail.error),
+    }
+}
+
+fn assert_complete_torn_prefix(bytes: &[u8], extra: usize, now: i64) {
+    let temp = TempDir::new();
+    write_store(temp.path(), true, Some(bytes));
+    assert_torn_not_halted(temp.path());
+    match Graph::open_report(temp.path(), FixedClock::new(now)) {
+        Ok(graph) => assert_truncated_bytes(graph.repairs(), extra as u64),
+        Err(fail) => panic!("open torn {}", fail.error),
+    }
+}
+
+fn assert_torn_not_halted(dir: &Path) {
+    match Graph::open_shared_with_clock(dir, FixedClock::new(5)) {
+        Err(CoreError::Torn) => {}
+        Err(CoreError::Corrupt { damage, .. }) => panic!("halted {damage}"),
+        Err(error) => panic!("torn class {error}"),
+        Ok(_) => panic!("opened torn"),
+    }
+}
+
+fn assert_truncated_bytes(repairs: &[Repair], extra: u64) {
+    let found = repairs.iter().any(|repair| {
+        matches!(
+            repair,
+            Repair::TruncatedTorn { bytes } if *bytes == extra
+        )
+    });
+    if !found {
+        panic!("truncatedTorn {extra} {repairs:?}");
+    }
 }
 
 fn header_bytes() -> Vec<u8> {
@@ -2309,17 +2370,25 @@ fn lifecycle_matrix_matches_oracle() {
     }
     run_lifecycle_case(|dir| write_store(dir, true, Some(&bad_checksum)), now);
     run_lifecycle_case(|dir| write_store(dir, false, Some(&bad_checksum)), now);
-    let frame_len = complete.len() - header.len();
-    for extra in 1..=frame_len {
+    let genesis_frame = genesis_frame_bytes(now);
+    if genesis_frame.len() != 37 {
+        panic!("genesis frame {}", genesis_frame.len());
+    }
+    for extra in 1..genesis_frame.len() {
+        let mut torn_first = header.clone();
+        torn_first.extend_from_slice(&genesis_frame[..extra]);
+        run_lifecycle_case(|dir| write_store(dir, true, Some(&torn_first)), now);
+        run_lifecycle_case(|dir| write_store(dir, false, Some(&torn_first)), now);
+        assert_header_torn_prefix(&torn_first, extra, now);
+    }
+    let later = later_frame_bytes(now);
+    for extra in 1..later.len() {
         let mut torn_tail = complete.clone();
-        torn_tail.extend(std::iter::repeat_n(1u8, extra));
+        torn_tail.extend_from_slice(&later[..extra]);
         run_lifecycle_case(|dir| write_store(dir, true, Some(&torn_tail)), now);
         run_lifecycle_case(|dir| write_store(dir, false, Some(&torn_tail)), now);
+        assert_complete_torn_prefix(&torn_tail, extra, now);
     }
-    let mut torn_first = header.clone();
-    torn_first.extend_from_slice(&[1, 2, 3]);
-    run_lifecycle_case(|dir| write_store(dir, true, Some(&torn_first)), now);
-    run_lifecycle_case(|dir| write_store(dir, false, Some(&torn_first)), now);
     run_lifecycle_case(
         |dir| {
             write_store(dir, true, Some(&complete));
@@ -2378,6 +2447,13 @@ fn lifecycle_matrix_matches_oracle() {
     }
     write_fails_after_repair(now);
     racing_writers_report_one_lock();
+    lock_fail_after_create_reports_recreated();
+    entry_kind_fail_after_lock_reports_recreated();
+    #[cfg(unix)]
+    {
+        readonly_open_reports_recreated_lock();
+        truncate_sync_fail_reports_truncated();
+    }
 }
 
 fn write_fails_after_repair(now: i64) {
@@ -2446,4 +2522,192 @@ fn recreated_count(repairs: &[Repair]) -> usize {
         .iter()
         .filter(|repair| matches!(repair, Repair::RecreatedLock))
         .count()
+}
+
+fn lock_fail_after_create_reports_recreated() {
+    let mut caught = false;
+    for _ in 0..256 {
+        if try_lock_fail_after_create() {
+            caught = true;
+            break;
+        }
+    }
+    if !caught {
+        panic!("lock fail after create");
+    }
+}
+
+fn try_lock_fail_after_create() -> bool {
+    let temp = TempDir::new();
+    let path = temp.path().to_path_buf();
+    write_store(&path, false, Some(&genesis_log(5)));
+    let child_path = path.clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&done);
+    let child = thread::spawn(move || {
+        let result = Store::try_open_reported(&child_path);
+        flag.store(true, Ordering::Relaxed);
+        result
+    });
+    let held = hold_lock_when_created(&path, &done);
+    let result = match child.join() {
+        Ok(result) => result,
+        Err(_) => panic!("join"),
+    };
+    match (held, result) {
+        (Some(_file), Err(fail)) => {
+            assert_lock_fail_repairs(&fail);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn hold_lock_when_created(dir: &Path, done: &AtomicBool) -> Option<fs::File> {
+    let lock = dir.join("lock");
+    while !done.load(Ordering::Relaxed) {
+        if lock.is_file()
+            && let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(&lock)
+            && file.try_lock().is_ok()
+        {
+            return Some(file);
+        }
+        thread::yield_now();
+    }
+    None
+}
+
+fn assert_lock_fail_repairs(fail: &flygraph_store::StoreOpenError) {
+    match fail.error {
+        flygraph_store::StoreError::Locked => {}
+        ref error => panic!("lock fail {error}"),
+    }
+    if recreated_count(&fail.repairs) != 1 {
+        panic!("lock fail repairs {:?}", fail.repairs);
+    }
+}
+
+fn entry_kind_fail_after_lock_reports_recreated() {
+    let mut caught = false;
+    for _ in 0..256 {
+        if try_entry_kind_fail_after_lock() {
+            caught = true;
+            break;
+        }
+    }
+    if !caught {
+        panic!("entry_kind fail after lock");
+    }
+}
+
+fn try_entry_kind_fail_after_lock() -> bool {
+    let temp = TempDir::new();
+    let path = temp.path().to_path_buf();
+    write_store(&path, false, Some(&genesis_log(5)));
+    let child_path = path.clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&done);
+    let child = thread::spawn(move || {
+        let result = Store::open_reported(&child_path);
+        flag.store(true, Ordering::Relaxed);
+        result
+    });
+    let held = hold_lock_when_created(&path, &done);
+    if held.is_some() && replace_log_with_dir(&path) {
+        drop(held);
+        let result = match child.join() {
+            Ok(result) => result,
+            Err(_) => panic!("join"),
+        };
+        return match result {
+            Err(fail) if recreated_count(&fail.repairs) == 1 => true,
+            Ok(_) => false,
+            Err(_) => false,
+        };
+    }
+    drop(held);
+    let _ = child.join();
+    false
+}
+
+fn replace_log_with_dir(dir: &Path) -> bool {
+    let log = log_path(dir);
+    if fs::remove_file(&log).is_err() {
+        return false;
+    }
+    fs::create_dir(&log).is_ok()
+}
+
+#[cfg(unix)]
+fn readonly_open_reports_recreated_lock() {
+    if unix_root() {
+        return;
+    }
+    let temp = TempDir::new();
+    write_store(temp.path(), false, Some(&genesis_log(5)));
+    set_mode(&log_path(temp.path()), 0o444);
+    match Graph::open_report(temp.path(), FixedClock::new(5)) {
+        Err(fail) => {
+            set_mode(&log_path(temp.path()), 0o644);
+            if !temp.path().join("lock").is_file() {
+                panic!("readonly lock");
+            }
+            if recreated_count(&fail.repairs) != 1 {
+                panic!("readonly repairs {:?}", fail.repairs);
+            }
+        }
+        Ok(_) => {
+            set_mode(&log_path(temp.path()), 0o644);
+            panic!("readonly open");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn truncate_sync_fail_reports_truncated() {
+    if unix_root() {
+        return;
+    }
+    let temp = TempDir::new();
+    let complete = genesis_log(5);
+    let mut torn = complete.clone();
+    torn.extend_from_slice(&later_frame_bytes(5)[..8]);
+    write_store(temp.path(), true, Some(&torn));
+    set_mode(temp.path(), 0o300);
+    let result = Graph::open_report(temp.path(), FixedClock::new(5));
+    set_mode(temp.path(), 0o755);
+    match result {
+        Err(fail) => {
+            assert_truncated_bytes(&fail.repairs, 8);
+            let kept = match fs::read(log_path(temp.path())) {
+                Ok(bytes) => bytes,
+                Err(_) => panic!("log"),
+            };
+            if kept != complete {
+                panic!("truncated bytes");
+            }
+        }
+        Ok(_) => panic!("dir sync"),
+    }
+}
+
+#[cfg(unix)]
+fn unix_root() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find(|line| line.starts_with("Uid:"))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .map(|uid| uid == "0")
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    if fs::set_permissions(path, fs::Permissions::from_mode(mode)).is_err() {
+        panic!("chmod");
+    }
 }

@@ -80,9 +80,17 @@ The code is `notFound`.
 
 The error object writes `detail` as `headerOnly`.
 
-If a version 2 log holds a header and a torn tail, a read command and a write command return exit code 6.
+If a version 2 log holds a header, no complete frame, and a torn tail, a read command and a write command return exit code 6.
 
 The code is `torn`.
+
+If a version 2 log holds one or more complete frames and a torn tail, a read command returns exit code 6.
+
+The code is `torn`.
+
+If a version 2 log holds one or more complete frames and a torn tail, a write command truncates the torn tail and returns exit code 0.
+
+A write command on a halted log or a bad header returns exit code 6.
 
 If a version 2 `log` exists and `lock` is absent, a read command returns exit code 6.
 
@@ -250,11 +258,11 @@ Every result of a write command, including `init`, writes `repairs`.
 
 A repair is `recreatedLock`, `truncatedTorn` with `bytes`, or `completedGenesis`.
 
-On a write open, the repair list is empty exactly when the disk did not change.
+The `repairs` list is empty exactly when the open made no repair.
 
-On `init`, the repair list is empty and `created` is `true` when `init` creates the store.
+A successful `init` that creates a new store changes the disk and reports `created: true`.
 
-Otherwise the repair list is empty exactly when the disk did not change.
+A header-only `init` returns `created: true` and `[completedGenesis]`.
 
 `created` appears only on a successful `init`.
 

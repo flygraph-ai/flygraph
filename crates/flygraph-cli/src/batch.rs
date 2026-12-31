@@ -36,6 +36,9 @@ fn parse_array(text: &str, replay: bool) -> CliResult<Vec<(Option<i64>, WriteOp)
     let value = parse_json(text, None)?;
     match value {
         Json::Array(items) => {
+            if items.is_empty() {
+                return Err(Fail::batch_parse(None, None, "empty", "empty", false));
+            }
             let mut ops = Vec::new();
             for (index, item) in items.into_iter().enumerate() {
                 ops.push(op_from_json(item, index, replay)?);

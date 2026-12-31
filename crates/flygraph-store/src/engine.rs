@@ -58,6 +58,44 @@ enum LockWait {
     Wait(u64),
 }
 
+struct Progress {
+    repairs: Vec<Repair>,
+}
+
+impl Progress {
+    fn new() -> Self {
+        Self {
+            repairs: Vec::new(),
+        }
+    }
+
+    fn lock_created(&mut self) {
+        self.repairs.push(Repair::RecreatedLock);
+    }
+
+    fn truncated(&mut self, bytes: u64) {
+        self.repairs.push(Repair::TruncatedTorn { bytes });
+    }
+
+    fn genesis(&mut self) {
+        self.repairs.push(Repair::CompletedGenesis);
+    }
+
+    fn fail(&self, error: StoreError) -> crate::StoreOpenError {
+        crate::StoreOpenError {
+            error,
+            repairs: self.repairs.clone(),
+        }
+    }
+}
+
+fn keep_progress<T>(
+    progress: &Progress,
+    result: Result<T, StoreError>,
+) -> Result<T, crate::StoreOpenError> {
+    result.map_err(|error| progress.fail(error))
+}
+
 impl Store {
     pub fn create(dir: &Path, first: &[LogEvent]) -> Result<Self, StoreError> {
         create_store(dir, first, LockWait::Block).map_err(|fail| fail.error)
@@ -220,12 +258,10 @@ fn create_absent(
 ) -> Result<Store, crate::StoreOpenError> {
     prepare_dir(dir)?;
     refuse_legacy(dir)?;
-    let (lock, created_lock) = take_exclusive_lock(dir, true, wait)?;
-    match entry_kind(&dir.join(LOG_NAME))? {
-        Entry::Absent => {
-            write_new_log(dir, first, lock).map_err(|error| race_refuse(error, created_lock))
-        }
-        Entry::Regular => create_locked(dir, first, lock, created_lock),
+    let (lock, progress) = take_exclusive_lock(dir, true, wait)?;
+    match keep_progress(&progress, entry_kind(&dir.join(LOG_NAME)))? {
+        Entry::Absent => keep_progress(&progress, write_new_log(dir, first, lock)),
+        Entry::Regular => create_locked(dir, first, lock, progress),
     }
 }
 
@@ -237,39 +273,38 @@ fn create_present(
     let bytes = read_log_bytes(dir)?;
     refuse_unrepairable_create(&bytes)?;
     inspect_named_entry(&dir.join(LOCK_NAME), "open lock")?;
-    let (lock, created_lock) = take_exclusive_lock(dir, true, wait)?;
-    create_locked(dir, first, lock, created_lock)
+    let (lock, progress) = take_exclusive_lock(dir, true, wait)?;
+    create_locked(dir, first, lock, progress)
 }
 
 fn create_locked(
     dir: &Path,
     first: &[LogEvent],
     lock: File,
-    created_lock: bool,
+    progress: Progress,
 ) -> Result<Store, crate::StoreOpenError> {
     let path = dir.join(LOG_NAME);
-    match entry_kind(&path)? {
-        Entry::Absent => {
-            write_new_log(dir, first, lock).map_err(|error| race_refuse(error, created_lock))
+    match keep_progress(&progress, entry_kind(&path))? {
+        Entry::Absent => keep_progress(&progress, write_new_log(dir, first, lock)),
+        Entry::Regular => create_locked_regular(dir, path, first, lock, progress),
+    }
+}
+
+fn create_locked_regular(
+    dir: &Path,
+    path: PathBuf,
+    first: &[LogEvent],
+    lock: File,
+    progress: Progress,
+) -> Result<Store, crate::StoreOpenError> {
+    let mut log = keep_progress(&progress, open_existing_log(&path, true))?;
+    let bytes = keep_progress(&progress, read_all(&mut log))?;
+    match classify_bytes(&bytes) {
+        ByteClass::HeaderOnly { torn } => {
+            complete_header_only(dir, log, lock, first, &bytes, torn, progress)
         }
-        Entry::Regular => {
-            let mut log =
-                open_existing_log(&path, true).map_err(|error| race_refuse(error, created_lock))?;
-            let bytes = read_all(&mut log).map_err(|error| race_refuse(error, created_lock))?;
-            match classify_bytes(&bytes) {
-                ByteClass::HeaderOnly { torn } => {
-                    complete_header_only(dir, log, lock, first, &bytes, torn, created_lock)
-                        .map_err(|error| race_refuse(error, created_lock))
-                }
-                ByteClass::Complete { .. } => {
-                    load_writable(dir, log, lock, &bytes, created_lock, false)
-                        .map_err(|error| race_refuse(error, created_lock))
-                }
-                ByteClass::Halted | ByteClass::Bad(_) => {
-                    Err(race_refuse(classify_error(&bytes), created_lock))
-                }
-            }
-        }
+        ByteClass::Complete { .. } => load_writable(dir, log, lock, &bytes, progress, false),
+        ByteClass::Halted | ByteClass::Bad(_) => Err(progress.fail(classify_error(&bytes))),
     }
 }
 
@@ -292,15 +327,6 @@ fn classify_error(bytes: &[u8]) -> StoreError {
         ByteClass::HeaderOnly { torn: false } => StoreError::HeaderOnly,
         ByteClass::Complete { .. } => StoreError::CorruptHeader,
     }
-}
-
-fn race_refuse(error: StoreError, created_lock: bool) -> crate::StoreOpenError {
-    let repairs = if created_lock {
-        vec![Repair::RecreatedLock]
-    } else {
-        Vec::new()
-    };
-    crate::StoreOpenError { error, repairs }
 }
 
 fn write_new_log(dir: &Path, first: &[LogEvent], lock: File) -> Result<Store, StoreError> {
@@ -329,26 +355,13 @@ fn complete_header_only(
     first: &[LogEvent],
     bytes: &[u8],
     torn: bool,
-    created_lock: bool,
-) -> Result<Store, StoreError> {
-    let mut repairs = Vec::new();
-    if created_lock {
-        repairs.push(Repair::RecreatedLock);
-    }
-    let kept = if torn {
-        let kept_len = kept_len(bytes);
-        truncate_torn(dir, &log, kept_len)?;
-        repairs.push(Repair::TruncatedTorn {
-            bytes: (bytes.len() - kept_len) as u64,
-        });
-        kept_len
-    } else {
-        bytes.len()
-    };
-    let frame = encode_frame(first).map_err(StoreError::Frame)?;
-    check_sequence(first, 0)?;
-    write_frame(&mut log, kept as u64, &frame)?;
-    repairs.push(Repair::CompletedGenesis);
+    mut progress: Progress,
+) -> Result<Store, crate::StoreOpenError> {
+    let kept = keep_header_bytes(dir, &log, bytes, torn, &mut progress)?;
+    let frame = keep_progress(&progress, encode_frame(first).map_err(StoreError::Frame))?;
+    keep_progress(&progress, check_sequence(first, 0))?;
+    keep_progress(&progress, write_frame(&mut log, kept as u64, &frame))?;
+    progress.genesis();
     Ok(Store {
         log,
         lock,
@@ -359,8 +372,25 @@ fn complete_header_only(
         writable: true,
         poisoned: false,
         created: true,
-        repairs,
+        repairs: progress.repairs,
     })
+}
+
+fn keep_header_bytes(
+    dir: &Path,
+    log: &File,
+    bytes: &[u8],
+    torn: bool,
+    progress: &mut Progress,
+) -> Result<usize, crate::StoreOpenError> {
+    if !torn {
+        return Ok(bytes.len());
+    }
+    let kept = kept_len(bytes);
+    let removed = (bytes.len() - kept) as u64;
+    let truncated = truncate_torn(dir, log, kept, removed, progress);
+    keep_progress(progress, truncated)?;
+    Ok(kept)
 }
 
 fn open_write(dir: &Path, wait: LockWait) -> Result<Store, crate::StoreOpenError> {
@@ -369,18 +399,18 @@ fn open_write(dir: &Path, wait: LockWait) -> Result<Store, crate::StoreOpenError
     require_log(dir)?;
     match entry_kind(&dir.join(LOCK_NAME))? {
         Entry::Absent => open_write_without_lock(dir, wait),
-        Entry::Regular => open_write_with_lock(dir, wait).map_err(Into::into),
+        Entry::Regular => open_write_with_lock(dir, wait),
     }
 }
 
 fn open_write_without_lock(dir: &Path, wait: LockWait) -> Result<Store, crate::StoreOpenError> {
     let bytes = read_log_bytes(dir)?;
     refuse_without_lock(&bytes)?;
-    let (lock, created_lock) = take_exclusive_lock(dir, true, wait)?;
+    let (lock, progress) = take_exclusive_lock(dir, true, wait)?;
     let path = dir.join(LOG_NAME);
-    match entry_kind(&path)? {
-        Entry::Absent => Err(race_refuse(StoreError::NotFound, created_lock)),
-        Entry::Regular => open_locked_complete(dir, path, lock, created_lock),
+    match keep_progress(&progress, entry_kind(&path))? {
+        Entry::Absent => Err(progress.fail(StoreError::NotFound)),
+        Entry::Regular => open_locked_complete(dir, path, lock, progress),
     }
 }
 
@@ -388,29 +418,34 @@ fn open_locked_complete(
     dir: &Path,
     path: PathBuf,
     lock: File,
-    created_lock: bool,
+    progress: Progress,
 ) -> Result<Store, crate::StoreOpenError> {
-    let mut log =
-        open_existing_log(&path, true).map_err(|error| race_refuse(error, created_lock))?;
-    let bytes = read_all(&mut log).map_err(|error| race_refuse(error, created_lock))?;
+    let mut log = keep_progress(&progress, open_existing_log(&path, true))?;
+    let bytes = keep_progress(&progress, read_all(&mut log))?;
     match classify_bytes(&bytes) {
-        ByteClass::Complete { .. } => load_writable(dir, log, lock, &bytes, created_lock, false)
-            .map_err(|error| race_refuse(error, created_lock)),
-        _ => Err(race_refuse(classify_error(&bytes), created_lock)),
+        ByteClass::Complete { .. } => load_writable(dir, log, lock, &bytes, progress, false),
+        _ => Err(progress.fail(classify_error(&bytes))),
     }
 }
 
-fn open_write_with_lock(dir: &Path, wait: LockWait) -> Result<Store, StoreError> {
-    let (lock, created_lock) = take_exclusive_lock(dir, false, wait)?;
+fn open_write_with_lock(dir: &Path, wait: LockWait) -> Result<Store, crate::StoreOpenError> {
+    let (lock, progress) = take_exclusive_lock(dir, false, wait)?;
     let path = dir.join(LOG_NAME);
-    match entry_kind(&path)? {
-        Entry::Absent => Err(StoreError::NotFound),
-        Entry::Regular => {
-            let mut log = open_existing_log(&path, true)?;
-            let bytes = read_all(&mut log)?;
-            load_writable(dir, log, lock, &bytes, created_lock, false)
-        }
+    match keep_progress(&progress, entry_kind(&path))? {
+        Entry::Absent => Err(progress.fail(StoreError::NotFound)),
+        Entry::Regular => open_write_locked_log(dir, path, lock, progress),
     }
+}
+
+fn open_write_locked_log(
+    dir: &Path,
+    path: PathBuf,
+    lock: File,
+    progress: Progress,
+) -> Result<Store, crate::StoreOpenError> {
+    let mut log = keep_progress(&progress, open_existing_log(&path, true))?;
+    let bytes = keep_progress(&progress, read_all(&mut log))?;
+    load_writable(dir, log, lock, &bytes, progress, false)
 }
 
 fn open_read(dir: &Path, wait: LockWait) -> Result<Store, StoreError> {
@@ -434,23 +469,31 @@ fn load_writable(
     log: File,
     lock: File,
     bytes: &[u8],
-    created_lock: bool,
+    progress: Progress,
     created: bool,
-) -> Result<Store, StoreError> {
+) -> Result<Store, crate::StoreOpenError> {
     match classify_bytes(bytes) {
-        ByteClass::Bad(error) => Err(error),
-        ByteClass::HeaderOnly { torn: false } => Err(StoreError::HeaderOnly),
-        ByteClass::HeaderOnly { torn: true } => Err(StoreError::Torn),
+        ByteClass::Bad(error) => Err(progress.fail(error)),
+        ByteClass::HeaderOnly { torn: false } => Err(progress.fail(StoreError::HeaderOnly)),
+        ByteClass::HeaderOnly { torn: true } => Err(progress.fail(StoreError::Torn)),
         ByteClass::Halted | ByteClass::Complete { torn: false } => {
-            let mut store = load_existing(log, lock, true, bytes)?;
-            store.created = created;
-            if created_lock {
-                store.repairs.push(Repair::RecreatedLock);
-            }
-            Ok(store)
+            finish_writable(log, lock, bytes, progress, created)
         }
-        ByteClass::Complete { torn: true } => recover_complete(dir, log, lock, bytes, created_lock),
+        ByteClass::Complete { torn: true } => recover_complete(dir, log, lock, bytes, progress),
     }
+}
+
+fn finish_writable(
+    log: File,
+    lock: File,
+    bytes: &[u8],
+    progress: Progress,
+    created: bool,
+) -> Result<Store, crate::StoreOpenError> {
+    let mut store = keep_progress(&progress, load_existing(log, lock, true, bytes))?;
+    store.created = created;
+    store.repairs = progress.repairs;
+    Ok(store)
 }
 
 fn recover_complete(
@@ -458,19 +501,13 @@ fn recover_complete(
     log: File,
     lock: File,
     bytes: &[u8],
-    created_lock: bool,
-) -> Result<Store, StoreError> {
+    mut progress: Progress,
+) -> Result<Store, crate::StoreOpenError> {
     let kept = kept_len(bytes);
-    truncate_torn(dir, &log, kept)?;
-    let mut store = load_existing(log, lock, true, &bytes[..kept])?;
-    store.created = false;
-    if created_lock {
-        store.repairs.push(Repair::RecreatedLock);
-    }
-    store.repairs.push(Repair::TruncatedTorn {
-        bytes: (bytes.len() - kept) as u64,
-    });
-    Ok(store)
+    let removed = (bytes.len() - kept) as u64;
+    let truncated = truncate_torn(dir, &log, kept, removed, &mut progress);
+    keep_progress(&progress, truncated)?;
+    finish_writable(log, lock, &bytes[..kept], progress, false)
 }
 
 fn load_readable(log: File, lock: File, bytes: &[u8]) -> Result<Store, StoreError> {
@@ -598,9 +635,16 @@ fn write_new_tmp(tmp: &Path, first: &[LogEvent]) -> Result<(), StoreError> {
         .map_err(|source| StoreError::io("sync header", source))
 }
 
-fn truncate_torn(dir: &Path, log: &File, keep: usize) -> Result<(), StoreError> {
+fn truncate_torn(
+    dir: &Path,
+    log: &File,
+    keep: usize,
+    removed: u64,
+    progress: &mut Progress,
+) -> Result<(), StoreError> {
     log.set_len(keep as u64)
         .map_err(|source| StoreError::io("truncate torn", source))?;
+    progress.truncated(removed);
     log.sync_all()
         .map_err(|source| StoreError::io("sync torn", source))?;
     sync_dir(dir)
@@ -610,15 +654,23 @@ fn take_exclusive_lock(
     dir: &Path,
     create: bool,
     wait: LockWait,
-) -> Result<(File, bool), StoreError> {
+) -> Result<(File, Progress), crate::StoreOpenError> {
     let path = dir.join(LOCK_NAME);
     let (file, created) = open_lock_for_write(&path, create)?;
-    match wait {
-        LockWait::Block => lock::lock_exclusive(&file)?,
-        LockWait::Try => lock::try_lock_exclusive(&file)?,
-        LockWait::Wait(wait_ms) => lock::lock_exclusive_wait(&file, wait_ms)?,
+    let mut progress = Progress::new();
+    if created {
+        progress.lock_created();
     }
-    Ok((file, created))
+    keep_progress(&progress, apply_exclusive(&file, wait))?;
+    Ok((file, progress))
+}
+
+fn apply_exclusive(file: &File, wait: LockWait) -> Result<(), StoreError> {
+    match wait {
+        LockWait::Block => lock::lock_exclusive(file),
+        LockWait::Try => lock::try_lock_exclusive(file),
+        LockWait::Wait(wait_ms) => lock::lock_exclusive_wait(file, wait_ms),
+    }
 }
 
 fn open_lock_for_write(path: &Path, create: bool) -> Result<(File, bool), StoreError> {

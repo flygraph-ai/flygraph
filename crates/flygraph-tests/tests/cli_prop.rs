@@ -2629,6 +2629,110 @@ fn lifecycle_cli_matrix_matches_oracle() {
             }
         });
     }
+    frame_prefix_torn_samples();
+}
+
+fn frame_prefix_torn_samples() {
+    let header = cli_header();
+    let genesis = oracle::encode_frame(std::slice::from_ref(&oracle::genesis_event(10)));
+    if genesis.len() != 37 {
+        panic!("genesis frame {}", genesis.len());
+    }
+    for extra in [1usize, 7, 8, 16, genesis.len() - 1] {
+        let mut torn = header.clone();
+        torn.extend_from_slice(&genesis[..extra]);
+        assert_cli_header_torn_prefix(&torn, extra);
+    }
+    let complete = cli_complete();
+    let later = cli_later_frame();
+    for extra in [1usize, 7, 8, 16, later.len() - 1] {
+        let mut torn = complete.clone();
+        torn.extend_from_slice(&later[..extra]);
+        assert_cli_complete_torn_prefix(&torn, extra);
+    }
+}
+
+fn cli_later_frame() -> Vec<u8> {
+    let store = oracle::genesis(10);
+    let op = oracle::Op::AddKind {
+        kind: String::from("task"),
+    };
+    let (event, _) = match oracle::write_event(&store, 10, &op) {
+        Ok(pair) => pair,
+        Err(_) => panic!("later"),
+    };
+    oracle::encode_frame(std::slice::from_ref(&event))
+}
+
+fn assert_cli_header_torn_prefix(bytes: &[u8], extra: usize) {
+    let read_dir = TempDir::new();
+    let read_store = read_dir.store();
+    write_cli_store(&read_store, true, Some(bytes));
+    let read = run(&read_store, &["status"]);
+    if read.status.code() != Some(6) {
+        panic!("header torn read {:?}", read.status.code());
+    }
+    let read_err = stderr_text(&read);
+    if !read_err.contains("\"code\":\"torn\"") {
+        panic!("header torn class {read_err}");
+    }
+    let init_dir = TempDir::new();
+    let init_store = init_dir.store();
+    write_cli_store(&init_store, true, Some(bytes));
+    let init = run(&init_store, &["init"]);
+    if init.status.code() != Some(0) {
+        panic!("header torn init {}", stderr_text(&init));
+    }
+    let body = stdout_text(&init);
+    let needle = format!("\"kind\":\"truncatedTorn\",\"bytes\":{extra}");
+    if !body.contains(&needle) {
+        panic!("header torn repairs {body}");
+    }
+}
+
+fn assert_cli_complete_torn_prefix(bytes: &[u8], extra: usize) {
+    let read_dir = TempDir::new();
+    let read_store = read_dir.store();
+    write_cli_store(&read_store, true, Some(bytes));
+    let read = run(&read_store, &["status"]);
+    if read.status.code() != Some(6) {
+        panic!("complete torn read {:?}", read.status.code());
+    }
+    let read_err = stderr_text(&read);
+    if !read_err.contains("\"code\":\"torn\"") {
+        panic!("complete torn class {read_err}");
+    }
+    let write_dir = TempDir::new();
+    let write_store = write_dir.store();
+    write_cli_store(&write_store, true, Some(bytes));
+    let write = run(&write_store, &["vocab", "add", "task"]);
+    if write.status.code() != Some(0) {
+        panic!("complete torn write {}", stderr_text(&write));
+    }
+    let body = stdout_text(&write);
+    let needle = format!("\"kind\":\"truncatedTorn\",\"bytes\":{extra}");
+    if !body.contains(&needle) {
+        panic!("complete torn repairs {body}");
+    }
+}
+
+#[test]
+fn empty_batch_exits_before_open() {
+    let absent = TempDir::new();
+    let missing = absent.store();
+    let absent_out = run_stdin(&missing, &["batch"], "[]");
+    if absent_out.status.code() != Some(2) {
+        panic!("absent empty batch {:?}", absent_out.status.code());
+    }
+    let temp = TempDir::new();
+    let store = temp.store();
+    if run(&store, &["init"]).status.code() != Some(0) {
+        panic!("init");
+    }
+    let complete_out = run_stdin(&store, &["batch"], "[]");
+    if complete_out.status.code() != Some(2) {
+        panic!("complete empty batch {:?}", complete_out.status.code());
+    }
 }
 
 #[test]
@@ -2639,6 +2743,7 @@ fn input_errors_leave_torn_store_unchanged() {
     input_error_case(&torn, false, &["batch"], Some("{"));
     input_error_case(&torn, false, &["batch"], Some("[{\"op\":\"nope\"}]"));
     input_error_case(&torn, false, &["batch"], Some(""));
+    input_error_case(&torn, false, &["batch"], Some("[]"));
     input_error_case(&torn, false, &["node", "create"], None);
     input_error_case(
         &torn,
@@ -2769,7 +2874,10 @@ fn assert_readonly_repair(store: &Path, output: &Output) {
         panic!("readonly exit {:?}", output.status.code());
     }
     let err = stderr_text(output);
-    if store.join("lock").is_file() && !err.contains("\"kind\":\"recreatedLock\"") {
+    if !store.join("lock").is_file() {
+        panic!("readonly lock");
+    }
+    if !err.contains("\"kind\":\"recreatedLock\"") {
         panic!("readonly repairs {err}");
     }
 }

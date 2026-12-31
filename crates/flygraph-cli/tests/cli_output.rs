@@ -1196,3 +1196,202 @@ fn query_failure_writes_no_stdout() {
         );
     }
 }
+
+fn check_text_and_json_lists(dir: &Path) {
+    check_vocab(dir, None);
+    check_nodes(dir, &["node", "list"], None, None, None, false);
+    check_nodes(dir, &["node", "list"], None, None, None, true);
+    check_nodes(dir, &["node", "ready"], None, None, None, false);
+    check_nodes(dir, &["node", "unclaimed"], None, None, None, false);
+    check_edges(dir, None, None, None, false);
+    check_edges(dir, None, None, None, true);
+    check_claims(dir, None);
+    check_events(dir, None, None, None, None);
+    check_unknown_named(dir, "missing\n");
+}
+
+fn check_unknown_named(dir: &Path, kind: &str) {
+    let graph = open_graph(dir);
+    let state = view_state(&graph, None);
+    let unknown = unknown_kinds(&state, &[kind]);
+    both_formats(
+        dir,
+        &["unknown-kinds", "--kind", kind],
+        &kinds_json(&unknown),
+        &text_kinds(&unknown),
+    );
+}
+
+fn seed_newline_nodes(dir: &Path, values: &[&str]) {
+    assert_ok(&run(dir, &["init"]));
+    assert_ok(&run(dir, &["vocab", "add", "task\n"]));
+    for value in values {
+        assert_ok(&run(
+            dir,
+            &["node", "create", "--kind", "task\n", "--value", value],
+        ));
+    }
+}
+
+fn seed_newline_graph(dir: &Path, last_value: &str, middle_value: &str) {
+    assert_ok(&run(dir, &["init"]));
+    assert_ok(&run(dir, &["vocab", "add", "task\n"]));
+    assert_ok(&run(dir, &["vocab", "add", "rel\n"]));
+    assert_ok(&run(
+        dir,
+        &[
+            "node",
+            "create",
+            "--key",
+            "a\n",
+            "--kind",
+            "task\n",
+            "--value",
+            middle_value,
+        ],
+    ));
+    assert_ok(&run(
+        dir,
+        &[
+            "node", "create", "--key", "b\n", "--kind", "task\n", "--value", last_value,
+        ],
+    ));
+    assert_ok(&run(
+        dir,
+        &[
+            "edge",
+            "record",
+            "--src-key",
+            "a\n",
+            "--dst-key",
+            "b\n",
+            "rel\n",
+        ],
+    ));
+    assert_ok(&run(
+        dir,
+        &[
+            "claim",
+            "acquire",
+            "--node-key",
+            "b\n",
+            "hold\n",
+            "--expires-at",
+            "1000",
+        ],
+    ));
+}
+
+fn check_seeded_histories(dir: &Path) {
+    let (node, edge, claim) = first_ids(dir);
+    check_histories(dir, node, edge, claim);
+}
+
+#[test]
+fn trailing_newline_only_item_matches_legacy_renderer() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed_newline_nodes(store.as_path(), &["only\n"]);
+    check_text_and_json_lists(store.as_path());
+    let graph = open_graph(store.as_path());
+    let state = view_state(&graph, None);
+    let node = match state.nodes().first() {
+        Some(row) => row.node.get(),
+        None => panic!("node"),
+    };
+    check_histories_node_only(store.as_path(), node);
+}
+
+fn check_histories_node_only(dir: &Path, node: u64) {
+    let graph = open_graph(dir);
+    let state = view_state(&graph, None);
+    let rows: Vec<_> = state
+        .nodes()
+        .iter()
+        .filter(|row| row.node.get() == node)
+        .cloned()
+        .collect();
+    let kinds: Vec<_> = state
+        .node_kinds()
+        .iter()
+        .filter(|row| row.node.get() == node)
+        .cloned()
+        .collect();
+    let node_id = node.to_string();
+    both_formats(
+        dir,
+        &["node", "history", node_id.as_str()],
+        &node_history_json(&rows, &kinds),
+        &text_node_history(&rows, &kinds),
+    );
+}
+
+#[test]
+fn trailing_newline_last_item_matches_legacy_renderer() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed_newline_graph(store.as_path(), "last\n", "mid");
+    check_text_and_json_lists(store.as_path());
+    check_seeded_histories(store.as_path());
+}
+
+#[test]
+fn trailing_newline_middle_item_matches_legacy_renderer() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    seed_newline_graph(store.as_path(), "last", "mid\n");
+    check_text_and_json_lists(store.as_path());
+    check_seeded_histories(store.as_path());
+}
+
+#[test]
+fn escaped_and_utf8_values_match_legacy_renderer() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    assert_ok(&run(store.as_path(), &["init"]));
+    assert_ok(&run(store.as_path(), &["vocab", "add", "task"]));
+    let value = "q\"b\\\t\u{7}é優先😀";
+    assert_ok(&run(
+        store.as_path(),
+        &[
+            "node", "create", "--key", "k\"\\\t", "--kind", "task", "--value", value,
+        ],
+    ));
+    check_text_and_json_lists(store.as_path());
+    let graph = open_graph(store.as_path());
+    let state = view_state(&graph, None);
+    let node = match state.nodes().first() {
+        Some(row) => row.node.get(),
+        None => panic!("node"),
+    };
+    check_histories_node_only(store.as_path(), node);
+}
+
+#[test]
+fn large_list_output_matches_legacy_renderer() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    assert_ok(&run(store.as_path(), &["init"]));
+    assert_ok(&run(store.as_path(), &["vocab", "add", "task"]));
+    let value = "v".repeat(200);
+    let mut index = 0usize;
+    while index < 60 {
+        assert_ok(&run(
+            store.as_path(),
+            &["node", "create", "--kind", "task", "--value", &value],
+        ));
+        index += 1;
+    }
+    let json = run(store.as_path(), &["node", "list"]);
+    assert_ok(&json);
+    if json.stdout.len() <= 8192 {
+        panic!("json bytes {}", json.stdout.len());
+    }
+    let text = run(store.as_path(), &["--format", "text", "node", "list"]);
+    assert_ok(&text);
+    if text.stdout.len() <= 8192 {
+        panic!("text bytes {}", text.stdout.len());
+    }
+    check_nodes(store.as_path(), &["node", "list"], None, None, None, false);
+    check_events(store.as_path(), None, None, None, None);
+}

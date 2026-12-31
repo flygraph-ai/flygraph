@@ -500,6 +500,19 @@ fn text_line(body: &str) -> String {
     out
 }
 
+fn rich_list_value() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just(String::from("plain")),
+        Just(String::from("end\n")),
+        Just(String::from("mid\ndle")),
+        Just(String::from("q\"b\\")),
+        Just(String::from("tab\there")),
+        Just(String::from("\u{7}bell")),
+        Just(String::from("é優先😀")),
+        "[a-z]{0,6}",
+    ]
+}
+
 fn text_node(view: &NodeView) -> String {
     let kinds = view
         .kinds
@@ -959,6 +972,33 @@ proptest! {
         let needle = format!("\"lastId\":{last}");
         prop_assert!(status.contains(&needle));
         prop_assert_eq!(state.last_id(), last);
+    }
+
+    #[test]
+    fn streamed_list_bytes_match_legacy_renderer(
+        values in prop::collection::vec(rich_list_value(), 1..4)
+    ) {
+        let temp = TempDir::new();
+        let store = temp.store();
+        prop_assert_eq!(run(&store, &["init"]).status.code(), Some(0));
+        prop_assert_eq!(run(&store, &["vocab", "add", "task"]).status.code(), Some(0));
+        for value in &values {
+            let created = run(
+                &store,
+                &["node", "create", "--kind", "task", "--value", value],
+            );
+            prop_assert_eq!(created.status.code(), Some(0));
+        }
+        let state = oracle_state(&store);
+        let nodes = oracle::active_nodes(&state);
+        prop_assert_eq!(nodes.len(), values.len());
+        assert_nodes(&store, &["node", "list"], &nodes, &[]);
+        assert_nodes(&store, &["node", "ready"], &nodes, &[]);
+        assert_nodes(&store, &["node", "unclaimed"], &nodes, &[]);
+        let events_ok = ok(&store, &["event", "list"]);
+        prop_assert!(events_ok.ends_with('\n'));
+        let text = ok(&store, &["--format", "text", "node", "list"]);
+        prop_assert_eq!(text, text_line(&text_nodes(&nodes)));
     }
 
     #[test]

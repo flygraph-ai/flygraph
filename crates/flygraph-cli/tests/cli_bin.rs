@@ -129,7 +129,7 @@ fn version_flag_writes_json() {
     if !stdout.contains("flygraph") {
         panic!("name {stdout}");
     }
-    if !stdout.contains("\"version\":\"2.2.1\"") {
+    if !stdout.contains("\"version\":\"3.0.0\"") {
         panic!("version {stdout}");
     }
 }

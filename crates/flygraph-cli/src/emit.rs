@@ -409,11 +409,14 @@ fn timed_op_json(item: &V1TimedOp) -> String {
 
 pub fn write_export_v1_text(out: &mut impl Write, exported: &V1Export) -> io::Result<()> {
     out.write_all(format!("genesisTime {}", exported.genesis_time).as_bytes())?;
+    let mut trailing = false;
     for item in &exported.ops {
         out.write_all(b"\n")?;
-        out.write_all(timed_op_json(item).as_bytes())?;
+        let line = timed_op_json(item);
+        trailing = line.ends_with('\n');
+        out.write_all(line.as_bytes())?;
     }
-    out.write_all(b"\n")
+    write_text_end(out, false, trailing)
 }
 
 pub fn entity_json(id: u64, kind: &str) -> String {
@@ -625,13 +628,23 @@ fn write_text_items<T>(
     items: &[T],
     encode: impl Fn(&T) -> String,
 ) -> io::Result<()> {
+    let mut trailing = false;
     for (index, item) in items.iter().enumerate() {
         if index > 0 {
             out.write_all(b"\n")?;
         }
-        out.write_all(encode(item).as_bytes())?;
+        let text = encode(item);
+        trailing = text.ends_with('\n');
+        out.write_all(text.as_bytes())?;
     }
-    out.write_all(b"\n")
+    write_text_end(out, items.is_empty(), trailing)
+}
+
+fn write_text_end(out: &mut impl Write, empty: bool, trailing: bool) -> io::Result<()> {
+    if empty || !trailing {
+        out.write_all(b"\n")?;
+    }
+    Ok(())
 }
 
 pub fn text_ok_id(id: u64, repairs: &[flygraph_core::Repair]) -> String {
@@ -778,8 +791,9 @@ pub fn write_text_ids_line(
     repairs: &[flygraph_core::Repair],
 ) -> io::Result<()> {
     write_text_id_lines(out, ids)?;
-    out.write_all(text_repairs(repairs).as_bytes())?;
-    out.write_all(b"\n")
+    let repairs = text_repairs(repairs);
+    out.write_all(repairs.as_bytes())?;
+    write_text_end(out, false, repairs.ends_with('\n'))
 }
 
 fn write_text_id_lines(out: &mut impl Write, ids: &[u64]) -> io::Result<()> {

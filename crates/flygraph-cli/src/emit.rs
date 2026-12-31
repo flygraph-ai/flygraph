@@ -1,10 +1,13 @@
-use crate::args::Format;
-use crate::json::{array, bool_text, escape, i64_text, object, opt_string, string_list, u64_text};
+use crate::json::{
+    array, bool_text, escape, i64_text, object, opt_string, u64_text, write_escape,
+    write_string_list,
+};
 use flygraph_core::{
     ClaimRow, ClaimStatus, EdgeEntry, EdgeRow, EdgeView, LogEvent, NodeAction, NodeKindAction,
     NodeKindRow, NodeRow, NodeView, Op, Record, State, V1Export, V1TimedOp, decode_record,
     node_key, observed_claim_status,
 };
+use std::io::{self, Write};
 
 pub fn ok_id(id: u64, repairs: &[flygraph_core::Repair]) -> String {
     object(&[
@@ -55,8 +58,25 @@ pub fn init_json(
 }
 
 pub fn repairs_json(repairs: &[flygraph_core::Repair]) -> String {
-    let items: Vec<String> = repairs.iter().map(repair_json).collect();
+    let mut items = Vec::new();
+    for repair in repairs {
+        items.push(repair_json(repair));
+    }
     array(&items)
+}
+
+pub fn write_repairs_json(
+    out: &mut impl Write,
+    repairs: &[flygraph_core::Repair],
+) -> io::Result<()> {
+    out.write_all(b"[")?;
+    for (index, repair) in repairs.iter().enumerate() {
+        if index > 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(repair_json(repair).as_bytes())?;
+    }
+    out.write_all(b"]")
 }
 
 fn repair_json(repair: &flygraph_core::Repair) -> String {
@@ -91,8 +111,10 @@ pub fn version_json() -> String {
     ])
 }
 
-pub fn kinds_json(kinds: &[String]) -> String {
-    object(&[("ok", bool_text(true)), ("kinds", string_list(kinds))])
+pub fn write_kinds_json(out: &mut impl Write, kinds: &[String]) -> io::Result<()> {
+    out.write_all(b"{\"ok\":true,\"kinds\":")?;
+    write_string_list(out, kinds)?;
+    out.write_all(b"}\n")
 }
 
 pub struct ListMeta<'a> {
@@ -101,28 +123,62 @@ pub struct ListMeta<'a> {
     pub unknown_kinds: &'a [String],
 }
 
-pub fn nodes_json(nodes: &[NodeView], meta: ListMeta<'_>) -> String {
-    let items: Vec<String> = nodes.iter().map(node_json).collect();
-    list_json("nodes", array(&items), meta)
+pub fn write_nodes_json(
+    out: &mut impl Write,
+    nodes: &[NodeView],
+    meta: ListMeta<'_>,
+) -> io::Result<()> {
+    write_list_json(out, "nodes", nodes, meta, node_json)
 }
 
-pub fn ids_json(ids: &[u64], meta: ListMeta<'_>) -> String {
-    let items: Vec<String> = ids.iter().map(|id| u64_text(*id)).collect();
-    list_json("ids", array(&items), meta)
+pub fn write_ids_json(out: &mut impl Write, ids: &[u64], meta: ListMeta<'_>) -> io::Result<()> {
+    write_list_json(out, "ids", ids, meta, |id| u64_text(*id))
 }
 
-fn list_json(key: &'static str, items: String, meta: ListMeta<'_>) -> String {
-    let mut fields = vec![("ok", bool_text(true)), (key, items)];
+fn write_list_json<T>(
+    out: &mut impl Write,
+    key: &str,
+    items: &[T],
+    meta: ListMeta<'_>,
+    encode: impl Fn(&T) -> String,
+) -> io::Result<()> {
+    out.write_all(b"{\"ok\":true,")?;
+    write_escape(out, key)?;
+    out.write_all(b":[")?;
+    write_json_items(out, items, encode)?;
+    out.write_all(b"]")?;
+    write_list_meta(out, meta)?;
+    out.write_all(b"}\n")
+}
+
+fn write_json_items<T>(
+    out: &mut impl Write,
+    items: &[T],
+    encode: impl Fn(&T) -> String,
+) -> io::Result<()> {
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(encode(item).as_bytes())?;
+    }
+    Ok(())
+}
+
+fn write_list_meta(out: &mut impl Write, meta: ListMeta<'_>) -> io::Result<()> {
     if let Some(total) = meta.total {
-        fields.push(("total", u64_text(total)));
+        out.write_all(b",\"total\":")?;
+        out.write_all(u64_text(total).as_bytes())?;
     }
     if let Some(truncated) = meta.truncated {
-        fields.push(("truncated", bool_text(truncated)));
+        out.write_all(b",\"truncated\":")?;
+        out.write_all(bool_text(truncated).as_bytes())?;
     }
     if !meta.unknown_kinds.is_empty() {
-        fields.push(("unknownKinds", string_list(meta.unknown_kinds)));
+        out.write_all(b",\"unknownKinds\":")?;
+        write_string_list(out, meta.unknown_kinds)?;
     }
-    object(&fields)
+    Ok(())
 }
 
 pub fn node_json(view: &NodeView) -> String {
@@ -150,9 +206,13 @@ fn kinds_json_array(kinds: &[(String, Option<String>)]) -> String {
     array(&items)
 }
 
-pub fn edges_json(state: &State, edges: &[EdgeView], meta: ListMeta<'_>) -> String {
-    let items: Vec<String> = edges.iter().map(|view| edge_json(state, view)).collect();
-    list_json("edges", array(&items), meta)
+pub fn write_edges_json(
+    out: &mut impl Write,
+    state: &State,
+    edges: &[EdgeView],
+    meta: ListMeta<'_>,
+) -> io::Result<()> {
+    write_list_json(out, "edges", edges, meta, |view| edge_json(state, view))
 }
 
 pub fn edge_json(state: &State, view: &EdgeView) -> String {
@@ -178,13 +238,17 @@ pub fn edge_get_json(state: &State, view: &EdgeView) -> String {
     ])
 }
 
-pub fn claims_json(claims: &[ClaimRow], unknown_kinds: &[String]) -> String {
-    let items: Vec<String> = claims.iter().map(claim_json).collect();
-    let mut fields = vec![("ok", bool_text(true)), ("claims", array(&items))];
-    if !unknown_kinds.is_empty() {
-        fields.push(("unknownKinds", string_list(unknown_kinds)));
-    }
-    object(&fields)
+pub fn write_claims_json(
+    out: &mut impl Write,
+    claims: &[ClaimRow],
+    unknown_kinds: &[String],
+) -> io::Result<()> {
+    let meta = ListMeta {
+        total: None,
+        truncated: None,
+        unknown_kinds,
+    };
+    write_list_json(out, "claims", claims, meta, claim_json)
 }
 
 pub fn claim_json(row: &ClaimRow) -> String {
@@ -217,9 +281,12 @@ fn claim_status(status: ClaimStatus) -> &'static str {
     }
 }
 
-pub fn events_json(events: &[LogEvent], meta: ListMeta<'_>) -> String {
-    let items: Vec<String> = events.iter().map(event_json).collect();
-    list_json("events", array(&items), meta)
+pub fn write_events_json(
+    out: &mut impl Write,
+    events: &[LogEvent],
+    meta: ListMeta<'_>,
+) -> io::Result<()> {
+    write_list_json(out, "events", events, meta, event_json)
 }
 
 fn event_json(event: &LogEvent) -> String {
@@ -314,22 +381,24 @@ fn push_op_fields(fields: &mut Vec<(&'static str, String)>, op: &Op) {
     }
 }
 
-pub fn batch_json(ids: &[u64], repairs: &[flygraph_core::Repair]) -> String {
-    let items: Vec<String> = ids.iter().map(|id| u64_text(*id)).collect();
-    object(&[
-        ("ok", bool_text(true)),
-        ("ids", array(&items)),
-        ("repairs", repairs_json(repairs)),
-    ])
+pub fn write_batch_json(
+    out: &mut impl Write,
+    ids: &[u64],
+    repairs: &[flygraph_core::Repair],
+) -> io::Result<()> {
+    out.write_all(b"{\"ok\":true,\"ids\":[")?;
+    write_json_items(out, ids, |id| u64_text(*id))?;
+    out.write_all(b"],\"repairs\":")?;
+    write_repairs_json(out, repairs)?;
+    out.write_all(b"}\n")
 }
 
-pub fn export_v1_json(exported: &V1Export) -> String {
-    let items: Vec<String> = exported.ops.iter().map(timed_op_json).collect();
-    object(&[
-        ("ok", bool_text(true)),
-        ("genesisTime", i64_text(exported.genesis_time)),
-        ("ops", array(&items)),
-    ])
+pub fn write_export_v1_json(out: &mut impl Write, exported: &V1Export) -> io::Result<()> {
+    out.write_all(b"{\"ok\":true,\"genesisTime\":")?;
+    out.write_all(i64_text(exported.genesis_time).as_bytes())?;
+    out.write_all(b",\"ops\":[")?;
+    write_json_items(out, &exported.ops, timed_op_json)?;
+    out.write_all(b"]}\n")
 }
 
 fn timed_op_json(item: &V1TimedOp) -> String {
@@ -338,12 +407,16 @@ fn timed_op_json(item: &V1TimedOp) -> String {
     object(&fields)
 }
 
-pub fn export_v1_text(exported: &V1Export) -> String {
-    let mut lines = vec![format!("genesisTime {}", exported.genesis_time)];
+pub fn write_export_v1_text(out: &mut impl Write, exported: &V1Export) -> io::Result<()> {
+    out.write_all(format!("genesisTime {}", exported.genesis_time).as_bytes())?;
+    let mut trailing = false;
     for item in &exported.ops {
-        lines.push(timed_op_json(item));
+        out.write_all(b"\n")?;
+        let line = timed_op_json(item);
+        trailing = line.ends_with('\n');
+        out.write_all(line.as_bytes())?;
     }
-    lines.join("\n")
+    write_text_end(out, false, trailing)
 }
 
 pub fn entity_json(id: u64, kind: &str) -> String {
@@ -371,7 +444,18 @@ fn hex_digit(n: u8) -> char {
     }
 }
 
-pub fn node_history_json(rows: &[NodeRow], kinds: &[NodeKindRow]) -> String {
+pub fn write_node_history_json(
+    out: &mut impl Write,
+    rows: &[NodeRow],
+    kinds: &[NodeKindRow],
+) -> io::Result<()> {
+    let items = node_history_items(rows, kinds);
+    out.write_all(b"{\"ok\":true,\"history\":[")?;
+    write_json_items(out, &items, |item| item.1.clone())?;
+    out.write_all(b"]}\n")
+}
+
+fn node_history_items(rows: &[NodeRow], kinds: &[NodeKindRow]) -> Vec<(u64, String)> {
     let mut items: Vec<(u64, String)> = rows
         .iter()
         .map(|row| (row.event_id.get(), node_row_json(row)))
@@ -380,8 +464,7 @@ pub fn node_history_json(rows: &[NodeRow], kinds: &[NodeKindRow]) -> String {
         items.push((row.event_id.get(), node_kind_row_json(row)));
     }
     items.sort_by_key(|item| item.0);
-    let encoded: Vec<String> = items.into_iter().map(|item| item.1).collect();
-    object(&[("ok", bool_text(true)), ("history", array(&encoded))])
+    items
 }
 
 fn node_kind_row_json(row: &NodeKindRow) -> String {
@@ -418,7 +501,11 @@ fn node_row_json(row: &NodeRow) -> String {
     }
 }
 
-pub fn text_node_history(rows: &[NodeRow], kinds: &[NodeKindRow]) -> String {
+pub fn write_text_node_history(
+    out: &mut impl Write,
+    rows: &[NodeRow],
+    kinds: &[NodeKindRow],
+) -> io::Result<()> {
     let mut lines: Vec<(u64, String)> = rows
         .iter()
         .map(|row| (row.event_id.get(), text_node_row(row)))
@@ -427,11 +514,7 @@ pub fn text_node_history(rows: &[NodeRow], kinds: &[NodeKindRow]) -> String {
         lines.push((row.event_id.get(), text_node_kind_row(row)));
     }
     lines.sort_by_key(|item| item.0);
-    lines
-        .into_iter()
-        .map(|item| item.1)
-        .collect::<Vec<_>>()
-        .join("\n")
+    write_text_items(out, &lines, |item| item.1.clone())
 }
 
 fn text_node_row(row: &NodeRow) -> String {
@@ -471,14 +554,16 @@ fn text_node_kind_row(row: &NodeKindRow) -> String {
     }
 }
 
-pub fn claim_history_json(rows: &[ClaimRow]) -> String {
-    let items: Vec<String> = rows.iter().map(claim_json).collect();
-    object(&[("ok", bool_text(true)), ("history", array(&items))])
+pub fn write_claim_history_json(out: &mut impl Write, rows: &[ClaimRow]) -> io::Result<()> {
+    out.write_all(b"{\"ok\":true,\"history\":[")?;
+    write_json_items(out, rows, claim_json)?;
+    out.write_all(b"]}\n")
 }
 
-pub fn edge_history_json(rows: &[EdgeRow]) -> String {
-    let items: Vec<String> = rows.iter().map(edge_row_json).collect();
-    object(&[("ok", bool_text(true)), ("history", array(&items))])
+pub fn write_edge_history_json(out: &mut impl Write, rows: &[EdgeRow]) -> io::Result<()> {
+    out.write_all(b"{\"ok\":true,\"history\":[")?;
+    write_json_items(out, rows, edge_row_json)?;
+    out.write_all(b"]}\n")
 }
 
 fn edge_row_json(row: &EdgeRow) -> String {
@@ -501,44 +586,65 @@ fn edge_row_json(row: &EdgeRow) -> String {
     }
 }
 
-pub fn text_edge_history(rows: &[EdgeRow]) -> String {
-    rows.iter()
-        .map(|row| match &row.entry {
-            EdgeEntry::Linked { kind } => format!(
-                "{} {} {} {} linked {}",
-                row.event_id.get(),
-                row.edge.get(),
-                row.src.get(),
-                row.dst.get(),
-                kind
-            ),
-            EdgeEntry::Retired => format!(
-                "{} {} {} {} retired",
-                row.event_id.get(),
-                row.edge.get(),
-                row.src.get(),
-                row.dst.get()
-            ),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+pub fn write_text_edge_history(out: &mut impl Write, rows: &[EdgeRow]) -> io::Result<()> {
+    write_text_items(out, rows, text_edge_row)
 }
 
-pub fn render(format: Format, json: &str, text: &str) -> String {
-    match format {
-        Format::Json => {
-            let mut out = String::from(json);
-            out.push('\n');
-            out
-        }
-        Format::Text => {
-            let mut out = String::from(text);
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out
-        }
+fn text_edge_row(row: &EdgeRow) -> String {
+    match &row.entry {
+        EdgeEntry::Linked { kind } => format!(
+            "{} {} {} {} linked {}",
+            row.event_id.get(),
+            row.edge.get(),
+            row.src.get(),
+            row.dst.get(),
+            kind
+        ),
+        EdgeEntry::Retired => format!(
+            "{} {} {} {} retired",
+            row.event_id.get(),
+            row.edge.get(),
+            row.src.get(),
+            row.dst.get()
+        ),
     }
+}
+
+pub fn write_json_body(out: &mut impl Write, json: &str) -> io::Result<()> {
+    out.write_all(json.as_bytes())?;
+    out.write_all(b"\n")
+}
+
+pub fn write_text_body(out: &mut impl Write, text: &str) -> io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    if !text.ends_with('\n') {
+        out.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+fn write_text_items<T>(
+    out: &mut impl Write,
+    items: &[T],
+    encode: impl Fn(&T) -> String,
+) -> io::Result<()> {
+    let mut trailing = false;
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.write_all(b"\n")?;
+        }
+        let text = encode(item);
+        trailing = text.ends_with('\n');
+        out.write_all(text.as_bytes())?;
+    }
+    write_text_end(out, items.is_empty(), trailing)
+}
+
+fn write_text_end(out: &mut impl Write, empty: bool, trailing: bool) -> io::Result<()> {
+    if empty || !trailing {
+        out.write_all(b"\n")?;
+    }
+    Ok(())
 }
 
 pub fn text_ok_id(id: u64, repairs: &[flygraph_core::Repair]) -> String {
@@ -589,19 +695,16 @@ pub fn text_clock(now: i64, effective: i64, last_time: i64) -> String {
     format!("now {now}\neffectiveTime {effective}\nlastTime {last_time}")
 }
 
-pub fn text_kinds(kinds: &[String]) -> String {
-    kinds.join("\n")
+pub fn write_text_kinds(out: &mut impl Write, kinds: &[String]) -> io::Result<()> {
+    write_text_items(out, kinds, |kind| kind.clone())
 }
 
-pub fn text_ids(ids: &[u64]) -> String {
-    ids.iter()
-        .map(|id| id.to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
+pub fn write_text_ids(out: &mut impl Write, ids: &[u64]) -> io::Result<()> {
+    write_text_items(out, ids, |id| id.to_string())
 }
 
-pub fn text_nodes(nodes: &[NodeView]) -> String {
-    nodes.iter().map(text_node).collect::<Vec<_>>().join("\n")
+pub fn write_text_nodes(out: &mut impl Write, nodes: &[NodeView]) -> io::Result<()> {
+    write_text_items(out, nodes, text_node)
 }
 
 pub fn text_node(view: &NodeView) -> String {
@@ -620,12 +723,8 @@ pub fn text_node(view: &NodeView) -> String {
     }
 }
 
-pub fn text_edges(state: &State, edges: &[EdgeView]) -> String {
-    edges
-        .iter()
-        .map(|view| text_edge(state, view))
-        .collect::<Vec<_>>()
-        .join("\n")
+pub fn write_text_edges(out: &mut impl Write, state: &State, edges: &[EdgeView]) -> io::Result<()> {
+    write_text_items(out, edges, |view| text_edge(state, view))
 }
 
 pub fn text_edge(state: &State, view: &EdgeView) -> String {
@@ -647,21 +746,19 @@ fn text_key(key: Option<String>) -> String {
     }
 }
 
-pub fn text_claims(claims: &[ClaimRow]) -> String {
-    claims
-        .iter()
-        .map(|row| {
-            format!(
-                "{} {} {} {} {}",
-                row.claim.get(),
-                row.node.get(),
-                row.holder,
-                claim_status(row.status),
-                row.expires_at
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+pub fn write_text_claims(out: &mut impl Write, claims: &[ClaimRow]) -> io::Result<()> {
+    write_text_items(out, claims, text_claim_row)
+}
+
+fn text_claim_row(row: &ClaimRow) -> String {
+    format!(
+        "{} {} {} {} {}",
+        row.claim.get(),
+        row.node.get(),
+        row.holder,
+        claim_status(row.status),
+        row.expires_at
+    )
 }
 
 pub fn text_claim(row: &ClaimRow, ts: i64) -> String {
@@ -675,23 +772,39 @@ pub fn text_claim(row: &ClaimRow, ts: i64) -> String {
     )
 }
 
-pub fn text_events(events: &[LogEvent]) -> String {
-    events
-        .iter()
-        .map(|event| {
-            format!(
-                "{} {} {}",
-                event.seq,
-                event.timestamp,
-                payload_hex(&event.payload)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+pub fn write_text_events(out: &mut impl Write, events: &[LogEvent]) -> io::Result<()> {
+    write_text_items(out, events, text_event)
 }
 
-pub fn text_ids_line(ids: &[u64], repairs: &[flygraph_core::Repair]) -> String {
-    format!("{}\n{}", text_ids(ids), text_repairs(repairs))
+fn text_event(event: &LogEvent) -> String {
+    format!(
+        "{} {} {}",
+        event.seq,
+        event.timestamp,
+        payload_hex(&event.payload)
+    )
+}
+
+pub fn write_text_ids_line(
+    out: &mut impl Write,
+    ids: &[u64],
+    repairs: &[flygraph_core::Repair],
+) -> io::Result<()> {
+    write_text_id_lines(out, ids)?;
+    let repairs = text_repairs(repairs);
+    out.write_all(repairs.as_bytes())?;
+    write_text_end(out, false, repairs.ends_with('\n'))
+}
+
+fn write_text_id_lines(out: &mut impl Write, ids: &[u64]) -> io::Result<()> {
+    if ids.is_empty() {
+        return out.write_all(b"\n");
+    }
+    for id in ids {
+        out.write_all(id.to_string().as_bytes())?;
+        out.write_all(b"\n")?;
+    }
+    Ok(())
 }
 
 pub fn text_entity(id: u64, kind: &str) -> String {

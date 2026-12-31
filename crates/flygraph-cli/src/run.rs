@@ -17,7 +17,7 @@ use flygraph_core::{
     unknown_kinds,
 };
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
 const HINT_LEGACY: &str =
@@ -61,11 +61,16 @@ fn run(args: &[String]) -> CliResult<()> {
     };
     if invocation.help {
         let text = help_for(&invocation.help_topic);
-        return write_ok(invocation.format, &emit::help_json(&text), &text);
+        return write_chosen(
+            invocation.format,
+            || emit::help_json(&text),
+            || text.clone(),
+        );
     }
     if invocation.version {
-        let json = emit::version_json();
-        return write_ok(invocation.format, &json, env!("CARGO_PKG_VERSION"));
+        return write_chosen(invocation.format, emit::version_json, || {
+            String::from(env!("CARGO_PKG_VERSION"))
+        });
     }
     execute(&invocation)
 }
@@ -455,10 +460,10 @@ fn run_write(invocation: &Invocation, command: &Command, clock: CliClock) -> Cli
         Some(id) => id.get(),
         None => return Err(Fail::usage("write", "id")),
     };
-    write_ok_repairs(
+    write_chosen_repairs(
         invocation.format,
-        &emit::ok_id(id, graph.repairs()),
-        &emit::text_ok_id(id, graph.repairs()),
+        || emit::ok_id(id, graph.repairs()),
+        || emit::text_ok_id(id, graph.repairs()),
         graph.repairs(),
     )
 }
@@ -508,12 +513,22 @@ fn run_batch(invocation: &Invocation, graph: &mut Graph, parsed: ParsedBatch) ->
         }
     };
     let raw: Vec<u64> = ids.iter().map(|id| id.get()).collect();
-    write_ok_repairs(
-        invocation.format,
-        &emit::batch_json(&raw, graph.repairs()),
-        &emit::text_ids_line(&raw, graph.repairs()),
-        graph.repairs(),
-    )
+    write_batch_out(invocation.format, &raw, graph.repairs())
+}
+
+fn write_batch_out(
+    format: Format,
+    ids: &[u64],
+    repairs: &[flygraph_core::Repair],
+) -> CliResult<()> {
+    match format {
+        Format::Json => {
+            write_stream_repairs(repairs, |out| emit::write_batch_json(out, ids, repairs))
+        }
+        Format::Text => {
+            write_stream_repairs(repairs, |out| emit::write_text_ids_line(out, ids, repairs))
+        }
+    }
 }
 
 fn attach_graph_repairs(mut fail: Box<Fail>, graph: &Graph) -> Box<Fail> {
@@ -557,11 +572,10 @@ fn shape_create(invocation: &Invocation) -> CliResult<()> {
 fn run_export_v1(invocation: &Invocation, dir: Option<&Path>) -> CliResult<()> {
     let path = export_dir(invocation, dir)?;
     let exported = export_v1_store(&path).map_err(|error| export_fail(&path, error))?;
-    write_ok(
-        invocation.format,
-        &emit::export_v1_json(&exported),
-        &emit::export_v1_text(&exported),
-    )
+    match invocation.format {
+        Format::Json => write_stream(|out| emit::write_export_v1_json(out, &exported)),
+        Format::Text => write_stream(|out| emit::write_export_v1_text(out, &exported)),
+    }
 }
 
 fn export_dir(invocation: &Invocation, dir: Option<&Path>) -> CliResult<std::path::PathBuf> {
@@ -1011,70 +1025,88 @@ fn historical_as_of(invocation: &Invocation, state: &State) -> bool {
 fn write_init(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let dir = invocation.dir.to_string_lossy();
-    let json = emit::init_json(
-        dir.as_ref(),
-        state.last_id(),
-        state.last_time(),
-        graph.now_ms(),
-        view_ts(invocation, &state, graph),
-        graph.created(),
+    write_chosen_repairs(
+        invocation.format,
+        || {
+            emit::init_json(
+                dir.as_ref(),
+                state.last_id(),
+                state.last_time(),
+                graph.now_ms(),
+                view_ts(invocation, &state, graph),
+                graph.created(),
+                graph.repairs(),
+            )
+        },
+        || {
+            emit::text_init(
+                dir.as_ref(),
+                state.last_id(),
+                state.last_time(),
+                graph.now_ms(),
+                view_ts(invocation, &state, graph),
+                graph.created(),
+                graph.repairs(),
+            )
+        },
         graph.repairs(),
-    );
-    let text = emit::text_init(
-        dir.as_ref(),
-        state.last_id(),
-        state.last_time(),
-        graph.now_ms(),
-        view_ts(invocation, &state, graph),
-        graph.created(),
-        graph.repairs(),
-    );
-    write_ok_repairs(invocation.format, &json, &text, graph.repairs())
+    )
 }
 
 fn write_status(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let dir = invocation.dir.to_string_lossy();
-    let json = emit::status_json(
-        dir.as_ref(),
-        state.last_id(),
-        state.last_time(),
-        graph.now_ms(),
-        view_ts(invocation, &state, graph),
-    );
-    let text = emit::text_status(
-        dir.as_ref(),
-        state.last_id(),
-        state.last_time(),
-        graph.now_ms(),
-        view_ts(invocation, &state, graph),
-    );
-    write_ok(invocation.format, &json, &text)
+    write_chosen(
+        invocation.format,
+        || {
+            emit::status_json(
+                dir.as_ref(),
+                state.last_id(),
+                state.last_time(),
+                graph.now_ms(),
+                view_ts(invocation, &state, graph),
+            )
+        },
+        || {
+            emit::text_status(
+                dir.as_ref(),
+                state.last_id(),
+                state.last_time(),
+                graph.now_ms(),
+                view_ts(invocation, &state, graph),
+            )
+        },
+    )
 }
 
 fn write_clock(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
-    let json = emit::clock_json(
-        graph.now_ms(),
-        view_ts(invocation, &state, graph),
-        state.last_time(),
-    );
-    let text = emit::text_clock(
-        graph.now_ms(),
-        view_ts(invocation, &state, graph),
-        state.last_time(),
-    );
-    write_ok(invocation.format, &json, &text)
+    write_chosen(
+        invocation.format,
+        || {
+            emit::clock_json(
+                graph.now_ms(),
+                view_ts(invocation, &state, graph),
+                state.last_time(),
+            )
+        },
+        || {
+            emit::text_clock(
+                graph.now_ms(),
+                view_ts(invocation, &state, graph),
+                state.last_time(),
+            )
+        },
+    )
 }
 
 fn read_kinds(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let kinds = kinds_of(&state);
-    write_ok(
-        invocation.format,
-        &emit::kinds_json(&kinds),
-        &emit::text_kinds(&kinds),
-    )
+    match invocation.format {
+        Format::Json => write_stream(|out| emit::write_kinds_json(out, &kinds)),
+        Format::Text => write_stream(|out| emit::write_text_kinds(out, &kinds)),
+    }
 }
 
 fn kind_refs(kinds: &[String]) -> Vec<&str> {
@@ -1149,19 +1181,21 @@ fn write_nodes(
     };
     if invocation.ids_only {
         let ids: Vec<u64> = nodes.iter().map(|view| view.node.get()).collect();
-        write_ok(
-            invocation.format,
-            &emit::ids_json(&ids, meta),
-            &emit::text_ids(&ids),
-        )?;
+        write_ids(invocation.format, &ids, meta)?;
         return warn_unknown(invocation, unknown);
     }
-    write_ok(
-        invocation.format,
-        &emit::nodes_json(nodes, meta),
-        &emit::text_nodes(nodes),
-    )?;
+    match invocation.format {
+        Format::Json => write_stream(|out| emit::write_nodes_json(out, nodes, meta))?,
+        Format::Text => write_stream(|out| emit::write_text_nodes(out, nodes))?,
+    }
     warn_unknown(invocation, unknown)
+}
+
+fn write_ids(format: Format, ids: &[u64], meta: ListMeta<'_>) -> CliResult<()> {
+    match format {
+        Format::Json => write_stream(|out| emit::write_ids_json(out, ids, meta)),
+        Format::Text => write_stream(|out| emit::write_text_ids(out, ids)),
+    }
 }
 
 fn warn_unknown(invocation: &Invocation, unknown: &[String]) -> CliResult<()> {
@@ -1253,10 +1287,10 @@ fn read_node(invocation: &Invocation, graph: &Graph, node: Option<u64>) -> CliRe
         (None, None) => return Err(Fail::usage("missingArg", "id")),
     };
     match view {
-        Some(view) => write_ok(
+        Some(view) => write_chosen(
             invocation.format,
-            &emit::node_get_json(&view),
-            &emit::text_node(&view),
+            || emit::node_get_json(&view),
+            || emit::text_node(&view),
         ),
         None => match node {
             Some(id) => Err(read_fail(&state, "node", id)),
@@ -1268,10 +1302,10 @@ fn read_node(invocation: &Invocation, graph: &Graph, node: Option<u64>) -> CliRe
 fn read_node_key(invocation: &Invocation, state: &State, key: &str) -> CliResult<()> {
     match key_lookup(state, key) {
         KeyLookup::Active(id) => match node_view(state, id) {
-            Some(view) => write_ok(
+            Some(view) => write_chosen(
                 invocation.format,
-                &emit::node_get_json(&view),
-                &emit::text_node(&view),
+                || emit::node_get_json(&view),
+                || emit::text_node(&view),
             ),
             None => Err(Fail::missing_key(key)),
         },
@@ -1317,11 +1351,10 @@ fn read_node_history(invocation: &Invocation, graph: &Graph, node: Option<u64>) 
         .filter(|row| row.node.get() == node)
         .cloned()
         .collect();
-    write_ok(
-        invocation.format,
-        &emit::node_history_json(&rows, &kinds),
-        &emit::text_node_history(&rows, &kinds),
-    )
+    match invocation.format {
+        Format::Json => write_stream(|out| emit::write_node_history_json(out, &rows, &kinds)),
+        Format::Text => write_stream(|out| emit::write_text_node_history(out, &rows, &kinds)),
+    }
 }
 
 fn edge_list_endpoint(
@@ -1374,18 +1407,13 @@ fn write_edges(
     };
     if invocation.ids_only {
         let ids: Vec<u64> = edges.iter().map(|view| view.edge.get()).collect();
-        write_ok(
-            invocation.format,
-            &emit::ids_json(&ids, meta),
-            &emit::text_ids(&ids),
-        )?;
+        write_ids(invocation.format, &ids, meta)?;
         return warn_unknown(invocation, unknown);
     }
-    write_ok(
-        invocation.format,
-        &emit::edges_json(state, edges, meta),
-        &emit::text_edges(state, edges),
-    )?;
+    match invocation.format {
+        Format::Json => write_stream(|out| emit::write_edges_json(out, state, edges, meta))?,
+        Format::Text => write_stream(|out| emit::write_text_edges(out, state, edges))?,
+    }
     warn_unknown(invocation, unknown)
 }
 
@@ -1408,20 +1436,19 @@ fn read_edge_history(invocation: &Invocation, graph: &Graph, edge: u64) -> CliRe
     if rows.is_empty() {
         return Err(read_fail(&state, "edge", edge));
     }
-    write_ok(
-        invocation.format,
-        &emit::edge_history_json(&rows),
-        &emit::text_edge_history(&rows),
-    )
+    match invocation.format {
+        Format::Json => write_stream(|out| emit::write_edge_history_json(out, &rows)),
+        Format::Text => write_stream(|out| emit::write_text_edge_history(out, &rows)),
+    }
 }
 
 fn read_edge(invocation: &Invocation, graph: &Graph, edge: u64) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     match flygraph_core::edge_view(&state, EdgeId::new(edge)) {
-        Some(view) => write_ok(
+        Some(view) => write_chosen(
             invocation.format,
-            &emit::edge_get_json(&state, &view),
-            &emit::text_edge(&state, &view),
+            || emit::edge_get_json(&state, &view),
+            || emit::text_edge(&state, &view),
         ),
         None => Err(read_fail(&state, "edge", edge)),
     }
@@ -1435,11 +1462,10 @@ fn read_claims(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     if !invocation.kinds.is_empty() {
         claims.retain(|row| claim_has_kind(&state, row.node, &invocation.kinds));
     }
-    write_ok(
-        invocation.format,
-        &emit::claims_json(&claims, &unknown),
-        &emit::text_claims(&claims),
-    )?;
+    match invocation.format {
+        Format::Json => write_stream(|out| emit::write_claims_json(out, &claims, &unknown))?,
+        Format::Text => write_stream(|out| emit::write_text_claims(out, &claims))?,
+    }
     warn_unknown(invocation, &unknown)
 }
 
@@ -1455,10 +1481,10 @@ fn claim_has_kind(state: &State, node: NodeId, kinds: &[String]) -> bool {
 fn read_claim(invocation: &Invocation, graph: &Graph, claim: u64) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     match flygraph_core::claim_of(&state, ClaimId::new(claim)) {
-        Some(row) => write_ok(
+        Some(row) => write_chosen(
             invocation.format,
-            &emit::claim_get_json(row, view_ts(invocation, &state, graph)),
-            &emit::text_claim(row, view_ts(invocation, &state, graph)),
+            || emit::claim_get_json(row, view_ts(invocation, &state, graph)),
+            || emit::text_claim(row, view_ts(invocation, &state, graph)),
         ),
         None => Err(read_fail(&state, "claim", claim)),
     }
@@ -1475,11 +1501,10 @@ fn read_claim_history(invocation: &Invocation, graph: &Graph, claim: u64) -> Cli
     if rows.is_empty() {
         return Err(read_fail(&state, "claim", claim));
     }
-    write_ok(
-        invocation.format,
-        &emit::claim_history_json(&rows),
-        &emit::text_claims(&rows),
-    )
+    match invocation.format {
+        Format::Json => write_stream(|out| emit::write_claim_history_json(out, &rows)),
+        Format::Text => write_stream(|out| emit::write_text_claims(out, &rows)),
+    }
 }
 
 fn filter_events(invocation: &Invocation, graph: &Graph) -> Vec<LogEvent> {
@@ -1501,20 +1526,19 @@ fn read_events(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
         truncated,
         unknown_kinds: &[],
     };
-    write_ok(
-        invocation.format,
-        &emit::events_json(&events, meta),
-        &emit::text_events(&events),
-    )
+    match invocation.format {
+        Format::Json => write_stream(|out| emit::write_events_json(out, &events, meta)),
+        Format::Text => write_stream(|out| emit::write_text_events(out, &events)),
+    }
 }
 
 fn read_entity(invocation: &Invocation, graph: &Graph, id: u64) -> CliResult<()> {
     let state = view_state(graph, invocation.as_of)?;
     let kind = entity_type(&state, EventId::new(id));
-    write_ok(
+    write_chosen(
         invocation.format,
-        &emit::entity_json(id, kind.as_str()),
-        &emit::text_entity(id, kind.as_str()),
+        || emit::entity_json(id, kind.as_str()),
+        || emit::text_entity(id, kind.as_str()),
     )
 }
 
@@ -1524,31 +1548,53 @@ fn read_unknown_cmd(invocation: &Invocation, graph: &Graph) -> CliResult<()> {
     if invocation.strict && !unknown.is_empty() {
         return Err(Fail::unknown_kinds(unknown));
     }
-    write_ok(
-        invocation.format,
-        &emit::kinds_json(&unknown),
-        &emit::text_kinds(&unknown),
-    )?;
+    match invocation.format {
+        Format::Json => write_stream(|out| emit::write_kinds_json(out, &unknown))?,
+        Format::Text => write_stream(|out| emit::write_text_kinds(out, &unknown))?,
+    }
     warn_unknown(invocation, &unknown)
 }
 
-fn write_ok(format: Format, json: &str, text: &str) -> CliResult<()> {
-    let body = emit::render(format, json, text);
-    io::stdout()
-        .write_all(body.as_bytes())
-        .map_err(|_| io_fail())
+fn write_chosen(
+    format: Format,
+    json: impl FnOnce() -> String,
+    text: impl FnOnce() -> String,
+) -> CliResult<()> {
+    match format {
+        Format::Json => write_stream(|out| emit::write_json_body(out, &json())),
+        Format::Text => write_stream(|out| emit::write_text_body(out, &text())),
+    }
 }
 
-fn write_ok_repairs(
+fn write_chosen_repairs(
     format: Format,
-    json: &str,
-    text: &str,
+    json: impl FnOnce() -> String,
+    text: impl FnOnce() -> String,
     repairs: &[flygraph_core::Repair],
 ) -> CliResult<()> {
-    match write_ok(format, json, text) {
+    match write_chosen(format, json, text) {
         Ok(()) => Ok(()),
         Err(fail) => Err(attach_repairs(fail, repairs)),
     }
+}
+
+fn write_stream_repairs(
+    repairs: &[flygraph_core::Repair],
+    write: impl FnOnce(&mut BufWriter<io::StdoutLock<'_>>) -> io::Result<()>,
+) -> CliResult<()> {
+    match write_stream(write) {
+        Ok(()) => Ok(()),
+        Err(fail) => Err(attach_repairs(fail, repairs)),
+    }
+}
+
+fn write_stream(
+    write: impl FnOnce(&mut BufWriter<io::StdoutLock<'_>>) -> io::Result<()>,
+) -> CliResult<()> {
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+    write(&mut out).map_err(|_| io_fail())?;
+    out.flush().map_err(|_| io_fail())
 }
 
 fn attach_repairs(mut fail: Box<Fail>, repairs: &[flygraph_core::Repair]) -> Box<Fail> {

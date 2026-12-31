@@ -642,7 +642,7 @@ fn enotdir_read_and_init() {
     if fs::write(&file, b"x").is_err() {
         panic!("write file");
     }
-    assert_fail(&run(&file, &["status"]), 3, "notFound");
-    assert_fail(&run(&file, &["vocab", "add", "task"]), 3, "notFound");
+    assert_fail(&run(&file, &["status"]), 6, "io");
+    assert_fail(&run(&file, &["vocab", "add", "task"]), 6, "io");
     assert_fail(&run(&file, &["init"]), 6, "io");
 }

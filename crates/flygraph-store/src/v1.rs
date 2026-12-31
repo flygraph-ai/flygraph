@@ -1,4 +1,4 @@
-use crate::LOG_NAME;
+use crate::engine::require_log_path;
 use crate::error::StoreError;
 use flygraph_spec::{
     FrameRead, HEADER_LEN, Header, LogEvent, MAGIC, encode_header_version, read_frame,
@@ -15,7 +15,7 @@ pub fn read_v1_events(dir: &Path) -> Result<Vec<LogEvent>, StoreError> {
 }
 
 fn read_v1_bytes(dir: &Path) -> Result<Vec<u8>, StoreError> {
-    let path = dir.join(LOG_NAME);
+    let path = require_log_path(dir)?;
     fs::read(&path).map_err(|source| StoreError::io("open log", source))
 }
 

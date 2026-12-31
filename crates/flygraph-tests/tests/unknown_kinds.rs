@@ -141,9 +141,9 @@ fn shared_kind_predicate_filters_list_ready_and_unclaimed() {
 }
 
 fn open_graph(dir: &Path) -> Graph {
-    match Graph::open_with_clock(dir, FixedClock::new(10)) {
+    match Graph::create_with_clock(dir, FixedClock::new(10)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open"),
+        Err(_) => panic!("create"),
     }
 }
 

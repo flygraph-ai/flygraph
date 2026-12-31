@@ -4,12 +4,11 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub(crate) fn open_lock_file(path: &Path) -> Result<File, StoreError> {
+pub(crate) fn create_lock_file(path: &Path) -> Result<File, StoreError> {
     OpenOptions::new()
         .read(true)
         .write(true)
-        .create(true)
-        .truncate(false)
+        .create_new(true)
         .open(path)
         .map_err(|source| StoreError::io("open lock", source))
 }

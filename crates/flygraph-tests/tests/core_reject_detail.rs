@@ -34,9 +34,9 @@ impl Drop for TempDir {
 }
 
 fn open_graph(dir: &Path) -> Graph {
-    match Graph::open_with_clock(dir, FixedClock::new(10)) {
+    match Graph::create_with_clock(dir, FixedClock::new(10)) {
         Ok(graph) => graph,
-        Err(_) => panic!("open graph"),
+        Err(_) => panic!("create graph"),
     }
 }
 

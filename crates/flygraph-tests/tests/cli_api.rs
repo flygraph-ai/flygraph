@@ -958,7 +958,7 @@ fn missing_lock_fails_read_and_is_recreated_on_write() {
         panic!("remove lock");
     }
     let output = run(&store, &["status"]);
-    assert_fail(&output, 6, "storage", "io");
+    assert_fail(&output, 6, "storage", "lockMissing");
     if lock.exists() {
         panic!("read created lock");
     }
@@ -1238,7 +1238,7 @@ fn regular_file_dir_is_not_found_on_read() {
         panic!("write file");
     }
     let output = run(&file, &["status"]);
-    assert_fail(&output, 3, "notFound", "notFound");
+    assert_fail(&output, 6, "storage", "io");
 }
 
 #[test]
@@ -1253,7 +1253,7 @@ fn directory_log_is_not_found_on_read() {
         panic!("log dir");
     }
     let output = run(&store, &["status"]);
-    assert_fail(&output, 3, "notFound", "notFound");
+    assert_fail(&output, 6, "storage", "io");
 }
 
 #[test]

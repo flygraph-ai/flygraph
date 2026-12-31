@@ -10,7 +10,7 @@ use crate::replay::{effective_time, genesis_event, replay};
 use crate::state::{ClaimRow, Event, State, genesis};
 use crate::write::{WriteOp, apply_timed_write_ops, apply_write_ops, write_ops_from_ops};
 use flygraph_spec::{ClaimId, EdgeId, EventId, LogEvent, NodeId, Op, Reject};
-use flygraph_store::Store;
+use flygraph_store::{Repair, Store};
 use std::path::Path;
 
 pub struct Graph {
@@ -20,7 +20,25 @@ pub struct Graph {
     writable: bool,
 }
 
+pub struct GraphFail {
+    pub error: CoreError,
+    pub created: bool,
+    pub repairs: Vec<Repair>,
+}
+
 impl Graph {
+    pub fn create(dir: &Path) -> Result<Self, CoreError> {
+        Self::create_with_clock(dir, SystemClock)
+    }
+
+    pub fn try_create(dir: &Path) -> Result<Self, CoreError> {
+        Self::try_create_with_clock(dir, SystemClock)
+    }
+
+    pub fn create_wait(dir: &Path, wait_ms: u64) -> Result<Self, CoreError> {
+        Self::create_wait_with_clock(dir, wait_ms, SystemClock)
+    }
+
     pub fn open(dir: &Path) -> Result<Self, CoreError> {
         Self::open_with_clock(dir, SystemClock)
     }
@@ -39,6 +57,53 @@ impl Graph {
 
     pub fn open_shared_wait(dir: &Path, wait_ms: u64) -> Result<Self, CoreError> {
         Self::open_shared_wait_with_clock(dir, wait_ms, SystemClock)
+    }
+
+    pub fn create_with_clock(dir: &Path, clock: impl Clock + 'static) -> Result<Self, CoreError> {
+        Self::create_report(dir, clock).map_err(|fail| fail.error)
+    }
+
+    pub fn try_create_with_clock(
+        dir: &Path,
+        clock: impl Clock + 'static,
+    ) -> Result<Self, CoreError> {
+        Self::try_create_report(dir, clock).map_err(|fail| fail.error)
+    }
+
+    pub fn create_wait_with_clock(
+        dir: &Path,
+        wait_ms: u64,
+        clock: impl Clock + 'static,
+    ) -> Result<Self, CoreError> {
+        Self::create_wait_report(dir, wait_ms, clock).map_err(|fail| fail.error)
+    }
+
+    pub fn create_report(dir: &Path, clock: impl Clock + 'static) -> Result<Self, GraphFail> {
+        let clock = Box::new(clock) as Box<dyn Clock>;
+        let first = genesis_from_clock(clock.as_ref())?;
+        let store =
+            Store::create_reported(dir, std::slice::from_ref(&first)).map_err(store_fail_open)?;
+        Self::finish_report(store, clock, true)
+    }
+
+    pub fn try_create_report(dir: &Path, clock: impl Clock + 'static) -> Result<Self, GraphFail> {
+        let clock = Box::new(clock) as Box<dyn Clock>;
+        let first = genesis_from_clock(clock.as_ref())?;
+        let store = Store::try_create_reported(dir, std::slice::from_ref(&first))
+            .map_err(store_fail_open)?;
+        Self::finish_report(store, clock, true)
+    }
+
+    pub fn create_wait_report(
+        dir: &Path,
+        wait_ms: u64,
+        clock: impl Clock + 'static,
+    ) -> Result<Self, GraphFail> {
+        let clock = Box::new(clock) as Box<dyn Clock>;
+        let first = genesis_from_clock(clock.as_ref())?;
+        let store = Store::create_wait_reported(dir, std::slice::from_ref(&first), wait_ms)
+            .map_err(store_fail_open)?;
+        Self::finish_report(store, clock, true)
     }
 
     pub fn open_with_clock(dir: &Path, clock: impl Clock + 'static) -> Result<Self, CoreError> {
@@ -90,41 +155,90 @@ impl Graph {
         Self::finish(store, Box::new(clock), false)
     }
 
+    pub fn open_report(dir: &Path, clock: impl Clock + 'static) -> Result<Self, GraphFail> {
+        let store = Store::open_reported(dir).map_err(store_fail_open)?;
+        Self::finish_report(store, Box::new(clock), true)
+    }
+
+    pub fn try_open_report(dir: &Path, clock: impl Clock + 'static) -> Result<Self, GraphFail> {
+        let store = Store::try_open_reported(dir).map_err(store_fail_open)?;
+        Self::finish_report(store, Box::new(clock), true)
+    }
+
+    pub fn try_open_wait_report(
+        dir: &Path,
+        wait_ms: u64,
+        clock: impl Clock + 'static,
+    ) -> Result<Self, GraphFail> {
+        let store = Store::open_wait_reported(dir, wait_ms).map_err(store_fail_open)?;
+        Self::finish_report(store, Box::new(clock), true)
+    }
+
+    pub fn open_shared_report(dir: &Path, clock: impl Clock + 'static) -> Result<Self, GraphFail> {
+        let store = Store::open_shared(dir).map_err(store_fail)?;
+        Self::finish_report(store, Box::new(clock), false)
+    }
+
+    pub fn open_shared_wait_report(
+        dir: &Path,
+        wait_ms: u64,
+        clock: impl Clock + 'static,
+    ) -> Result<Self, GraphFail> {
+        let store = Store::open_shared_wait(dir, wait_ms).map_err(store_fail)?;
+        Self::finish_report(store, Box::new(clock), false)
+    }
+
     fn finish(store: Store, clock: Box<dyn Clock>, writable: bool) -> Result<Self, CoreError> {
+        Self::finish_report(store, clock, writable).map_err(|fail| fail.error)
+    }
+
+    fn finish_report(
+        store: Store,
+        clock: Box<dyn Clock>,
+        writable: bool,
+    ) -> Result<Self, GraphFail> {
+        let created = store.created();
+        let repairs = store.repairs().to_vec();
         let events: Vec<_> = store.events().cloned().collect();
         let outcome = replay(&events);
         if let Some((expected_seq, reason)) = outcome.fault {
-            return Err(CoreError::Replay {
-                expected_seq,
-                reason,
+            return Err(GraphFail {
+                error: CoreError::Replay {
+                    expected_seq,
+                    reason,
+                },
+                created,
+                repairs,
             });
         }
         if let Some((offset, damage)) = store.halt() {
-            return Err(CoreError::Corrupt { offset, damage });
+            return Err(GraphFail {
+                error: CoreError::Corrupt { offset, damage },
+                created,
+                repairs,
+            });
         }
-        let mut graph = Self {
+        if outcome.state.is_none() {
+            return Err(GraphFail {
+                error: CoreError::HeaderOnly,
+                created,
+                repairs,
+            });
+        }
+        Ok(Self {
             store,
             state: outcome.state,
             clock,
             writable,
-        };
-        if graph.state.is_none() && writable {
-            graph.write_genesis()?;
-        }
-        Ok(graph)
+        })
     }
 
-    fn write_genesis(&mut self) -> Result<(), CoreError> {
-        let ts = self.clock.now_ms();
-        let event = genesis_event(ts).map_err(|reject| CoreError::Rejected {
-            reject,
-            detail: None,
-        })?;
-        self.store
-            .append(std::slice::from_ref(&event))
-            .map_err(map_store)?;
-        self.state = Some(genesis(ts));
-        Ok(())
+    pub fn created(&self) -> bool {
+        self.store.created()
+    }
+
+    pub fn repairs(&self) -> &[Repair] {
+        self.store.repairs()
     }
 
     pub fn write(&mut self, op: Op) -> Result<EventId, CoreError> {
@@ -509,6 +623,33 @@ impl Graph {
             }),
             None => Ok(()),
         }
+    }
+}
+
+fn genesis_from_clock(clock: &dyn Clock) -> Result<flygraph_spec::LogEvent, GraphFail> {
+    genesis_event(clock.now_ms()).map_err(|reject| GraphFail {
+        error: CoreError::Rejected {
+            reject,
+            detail: None,
+        },
+        created: false,
+        repairs: Vec::new(),
+    })
+}
+
+fn store_fail(error: flygraph_store::StoreError) -> GraphFail {
+    GraphFail {
+        error: map_store(error),
+        created: false,
+        repairs: Vec::new(),
+    }
+}
+
+fn store_fail_open(fail: flygraph_store::StoreOpenError) -> GraphFail {
+    GraphFail {
+        error: map_store(fail.error),
+        created: false,
+        repairs: fail.repairs,
     }
 }
 

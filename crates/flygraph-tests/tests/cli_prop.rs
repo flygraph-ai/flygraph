@@ -2913,17 +2913,21 @@ fn closed_stdout_keeps_repairs() {
     if fs::remove_file(store.join("lock")).is_err() {
         panic!("lock");
     }
+    let (reader, writer) = match std::io::pipe() {
+        Ok(pair) => pair,
+        Err(_) => panic!("pipe"),
+    };
+    drop(reader);
     let mut command = Command::new(flygraph_bin());
     command.arg("--dir").arg(&store);
     command.args(["vocab", "add", "task"]);
     command.env("FLYGRAPH_NOW", "10");
-    command.stdout(Stdio::piped());
+    command.stdout(writer);
     command.stderr(Stdio::piped());
-    let mut child = match command.spawn() {
+    let child = match command.spawn() {
         Ok(child) => child,
         Err(_) => panic!("spawn"),
     };
-    drop(child.stdout.take());
     let output = match child.wait_with_output() {
         Ok(output) => output,
         Err(_) => panic!("wait"),

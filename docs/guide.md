@@ -90,6 +90,8 @@ The code is `torn`.
 
 If a version 2 log holds one or more complete frames and a torn tail, a write command truncates the torn tail and returns exit code 0.
 
+If that write is rejected after the repair, the command exits 5 and reports the repairs.
+
 A write command on a halted log or a bad header returns exit code 6.
 
 If a version 2 `log` exists and `lock` is absent, a read command returns exit code 6.
@@ -262,7 +264,9 @@ The `repairs` list is empty exactly when the open made no repair.
 
 A successful `init` that creates a new store changes the disk and reports `created: true`.
 
-A header-only `init` returns `created: true` and `[completedGenesis]`.
+A header-only `init` returns `created: true` and reports `completedGenesis`.
+
+That `init` also reports `recreatedLock` when it creates `lock`, and `truncatedTorn` when it truncates a torn tail, before `completedGenesis`.
 
 `created` appears only on a successful `init`.
 

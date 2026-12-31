@@ -360,8 +360,9 @@ fn complete_header_only(
     let kept = keep_header_bytes(dir, &log, bytes, torn, &mut progress)?;
     let frame = keep_progress(&progress, encode_frame(first).map_err(StoreError::Frame))?;
     keep_progress(&progress, check_sequence(first, 0))?;
-    keep_progress(&progress, write_frame(&mut log, kept as u64, &frame))?;
+    keep_progress(&progress, write_frame_bytes(&mut log, kept as u64, &frame))?;
     progress.genesis();
+    keep_progress(&progress, sync_frame(&log))?;
     Ok(Store {
         log,
         lock,
@@ -932,13 +933,20 @@ fn next_seq(seq: u64) -> Result<u64, StoreError> {
 }
 
 fn write_frame(log: &mut File, offset: u64, frame: &[u8]) -> Result<(), StoreError> {
+    write_frame_bytes(log, offset, frame)?;
+    sync_frame(log)
+}
+
+fn write_frame_bytes(log: &mut File, offset: u64, frame: &[u8]) -> Result<(), StoreError> {
     log.seek(SeekFrom::Start(offset))
         .map_err(|source| StoreError::io("seek append", source))?;
     log.write_all(frame)
-        .map_err(|source| StoreError::io("write frame", source))?;
+        .map_err(|source| StoreError::io("write frame", source))
+}
+
+fn sync_frame(log: &File) -> Result<(), StoreError> {
     log.sync_all()
-        .map_err(|source| StoreError::io("sync frame", source))?;
-    Ok(())
+        .map_err(|source| StoreError::io("sync frame", source))
 }
 
 #[cfg(unix)]
